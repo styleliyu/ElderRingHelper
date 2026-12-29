@@ -1,44 +1,104 @@
+import { element, textLink } from "../dom";
 import type { ApiClient } from "../api/client";
 import type { EntryDetailResponse } from "../api/types";
 import type { TopicId } from "../api/wiki-topics";
 import { collectionHash } from "../home/topics";
-import { t } from "../i18n";
+import { getLocale, t } from "../i18n";
 import { topicHash } from "../router";
+import { catalogOnly, relatedEntry } from "./catalog-reading";
 import { questStageAnchor } from "./quest-text";
+import { prepareTopicGroups, reopenTopic } from "./topic-related";
 
 function jump(topic: TopicId, pick: string, text: string) {
-  const link = document.createElement("a");
-  link.href = topicHash(topic, new URLSearchParams({ pick }));
-  link.className = "text-link entry-topic-link";
-  link.textContent = text + " →";
-  return link;
+  return textLink(topicHash(topic, new URLSearchParams({ pick })), text, "text-link entry-topic-link");
 }
 
 export async function attachTopicLinks(
-  root: HTMLElement, api: Pick<ApiClient, "datasetId" | "readTopic" | "wikiCollections">, detail: EntryDetailResponse, signal: AbortSignal,
+  root: HTMLElement, api: Pick<ApiClient, "datasetId" | "readTopic" | "wikiCollections" | "entrySummaries">,
+  detail: EntryDetailResponse, signal: AbortSignal,
   readingOnly = false,
 ) {
   if (signal.aborted || api.datasetId !== "eldenring" || detail.status !== "found") return;
   const article = detail.entry.entity_id;
   const intro = root.querySelector('[data-section-kind="overview"], [data-section-kind="biography"]')
-    ?? root.querySelector('[data-section-kind="evidence"]') ?? (readingOnly ? root : null);
-  if (intro && api.wikiCollections) {
-    void api.wikiCollections(signal, detail.build_id, readingOnly).then(data => {
-      if (signal.aborted || data.dataset_id !== api.datasetId || data.build_id !== detail.build_id) return;
-      for (const item of data.items) {
+    ?? root.querySelector('section[data-section-kind="skill"]') ?? root;
+  if (api.wikiCollections) {
+    const local = !readingOnly && detail.profile === "local-full" && !detail.catalog_navigation
+      && !catalogOnly(detail) && ["available", "partial"].includes(detail.entry.availability);
+    const locale = getLocale();
+    const build = detail.build_id;
+    const current = () => !signal.aborted && api.datasetId === "eldenring" && getLocale() === locale
+      && detail.build_id === build && detail.entry.entity_id === article;
+    void api.wikiCollections(signal, detail.build_id, readingOnly, article).then(async data => {
+      if (!current() || data.dataset_id !== api.datasetId || data.build_id !== build) return;
+      const topics = data.items.flatMap(item => {
         const chapter = item.chapters.find(ch => ch.entries.includes(article));
-        if (!chapter) continue;
-        const link = document.createElement("a");
-        link.className = "text-link entry-topic-link";
-        link.href = collectionHash(item.slug, article);
-        link.textContent = t("专题 · ", "Topic · ") + t(item.title, item.title_en) + " →";
-        if (readingOnly && detail.catalog_navigation) {
-          const lead = document.createElement("p");
-          lead.append(link, t(chapter.blurb, chapter.blurb_en));
-          intro.append(lead);
-        } else intro.append(link);
+        return chapter ? [{ item, chapter }] : [];
+      });
+      let groups: Map<string, HTMLDetailsElement> | undefined;
+      if (local) {
+        try {
+          groups = await prepareTopicGroups(api, topics, article, build, signal);
+        } catch { /* Keep the verified topic links if summaries are unavailable. */ }
+        if (!current()) return;
       }
-    }).catch(() => {});
+      let lead: HTMLElement | undefined;
+      let extra: HTMLDetailsElement | undefined;
+      let linked = 0;
+      const passages: { text: HTMLElement; slug: string; ids: string[] }[] = [];
+      for (const { item, chapter } of topics) {
+        const link = textLink(
+          collectionHash(item.slug, article),
+          t("专题 · ", "Topic · ") + t(item.title, item.title_en),
+          "text-link entry-topic-link",
+        );
+        if (++linked === 3) {
+          extra = element("details", "more-topics");
+          extra.append(element("summary", undefined, t("更多相关专题", "More related topics")));
+          (lead ?? intro).append(extra);
+        }
+        if (readingOnly && detail.catalog_navigation) {
+          if (!lead) {
+            lead = document.createElement("div");
+            lead.className = "catalog-reading";
+            intro.insertBefore(lead, intro.querySelector(":scope > h3, :scope > a"));
+          }
+          const text = element("p", undefined, t(chapter.blurb, chapter.blurb_en));
+          (extra ?? lead).append(link, text);
+          const ids = chapter.entries.filter(id => id !== article);
+          if (ids.length) passages.push({ text, slug: item.slug, ids });
+        } else {
+          const host = extra ?? intro;
+          host.append(link);
+          if (local) {
+            link.dataset.passage = item.slug;
+            const group = groups?.get(item.slug);
+            if (group) host.append(group);
+            reopenTopic(detail, link, group, extra);
+          }
+        }
+      }
+      if (!passages.length) return;
+      const entries = await api.entrySummaries(passages.flatMap(p => p.ids), signal, detail.build_id);
+      if (!current()) return;
+      for (const { text, slug, ids } of passages) {
+        const rows = ids.map(id => {
+          const entry = entries.get(id);
+          if (entry?.entity_id !== id || !entry.entity_type) return;
+          const name = t(entry.name_zh ?? "", entry.name_en ?? "").trim();
+          if (!name || name === id) return;
+          return relatedEntry(id, name, entry.entity_type);
+        });
+        if (!rows.every(row => row !== undefined)) continue;
+        const group = element("div", "topic-siblings");
+        group.dataset.passage = slug;
+        const heading = element("small", "muted", t("同节阅读", "In this section"));
+        group.append(heading, ...rows);
+        text.after(group);
+      }
+    }).catch(() => {}).finally(() => {
+      if ((readingOnly || local) && current()) root.dispatchEvent(new Event("entry-topics-ready", { bubbles: true }));
+    });
   }
   if (readingOnly) return;
   const exchange = root.querySelector(".remembrance-rewards");
@@ -72,9 +132,11 @@ export async function attachTopicLinks(
     for (const group of data.items) {
       if (!group.characters.some(actor => actor.member_id === article)) continue;
       const source = [...risks].find(stage => stage.id === questStageAnchor(group.source.stage_id));
-      source?.querySelector(".quest-step__body")?.append(jump(
-        data.id, group.source.stage_id, t("对照这一步的分支", "Compare choices at this step"),
-      ));
+      const risk = source?.querySelector<HTMLElement>(".quest-step__risk");
+      if (!risk || risk.querySelector("a")) continue;
+      const link = jump(data.id, group.source.stage_id, t("分支对照", "Compare choices"));
+      if (risk.hasAttribute("data-missable")) risk.append(" · ", link);
+      else risk.replaceChildren(link);
     }
   }
 }

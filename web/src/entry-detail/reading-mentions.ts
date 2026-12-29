@@ -1,16 +1,23 @@
+import { element, textLink } from "../dom";
 import type { ApiClient } from "../api/client";
 import type { ReadingMention, ReadingMentions } from "../api/reading-mentions";
+import { hydrateEntryThumbnails } from "../components/entry-image";
 import type { PanelHistory } from "../entry-reading";
-import { displayEntryNames, isEn, t } from "../i18n";
+import { getLocale, isEn, t, type Locale } from "../i18n";
 import { entryHash } from "../router";
-import { entryTypeLabel } from "./entry-controls";
+import { chapterPassages } from "./chapter-mentions";
+import { mentionPreview, mountMentionList, PAGE_SIZE } from "./mention-list";
+import { guideMentionBody } from "./mention-preview";
+import { rememberMention, type MentionOrigin } from "./mounted-mentions";
 
-const PAGE_SIZE = 20;
-const SUMMARY_SIZE = 3;
-
-interface View {
+export interface MentionView {
   expanded: boolean;
   cursors: string[];
+  lang?: Locale;
+  query?: string;
+  sourceType?: string;
+  field?: string;
+  page?: number;
 }
 
 interface Options {
@@ -18,37 +25,40 @@ interface Options {
   entityId: string;
   build: string;
   sections: HTMLElement;
+  guideSummary?: HTMLElement;
   signal: AbortSignal;
   history?: PanelHistory;
   highlight: string | null;
+  anchor?: string | null;
+  canReveal?(): boolean;
   attach(section: HTMLElement): void;
 }
 
-function action(label: string, run?: () => void) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "button button--quiet";
-  button.textContent = label;
-  if (run) button.onclick = run;
-  return button;
+function revealMention(body: HTMLElement, options: Options) {
+  if (!options.highlight || !body.isConnected || options.canReveal?.() === false
+    || body.closest("[hidden], .detail-section--collapsed")) return;
+  const target = body.querySelector<HTMLElement>('.reading-mention[aria-current="location"]')
+    ?? (body.nextElementSibling?.matches(".reading-mention-note") ? body.nextElementSibling : null);
+  if (!target) return;
+  const excerpts = body.closest<HTMLDetailsElement>("details.biography-excerpts");
+  if (excerpts) excerpts.open = true;
+  if (body.closest("details:not([open])")) return;
+  const focus = target instanceof HTMLParagraphElement ? target : body;
+  focus.tabIndex = -1;
+  focus.focus({ preventScroll: true });
+  target.scrollIntoView?.({ block: "center", behavior: "instant" });
 }
 
-function preview(id: string, name: string, inline = false) {
-  const button = action(inline ? "" : t("预览", "Preview"));
-  button.dataset.previewId = id;
-  button.setAttribute("aria-label", t("预览" + name, "Preview " + name));
-  button.setAttribute("aria-haspopup", "dialog");
-  if (inline) button.className = "reading-mention-peek";
-  return button;
-}
-
-// Offsets belong to one translation of one trimmed description. Never search for a replacement span.
-export function linkDescription(body: HTMLElement, outgoing: ReadingMention[], highlight: string | null): void {
+// Offsets belong to one translation of one text node. Never search for a replacement span.
+export function linkDescription(
+  body: HTMLElement, outgoing: ReadingMention[], highlight: string | null, origin?: MentionOrigin,
+): void {
   if (body.childElementCount || !outgoing.length) return;
   const original = body.textContent ?? "";
   const text = original.trim();
   const leading = original.length - original.trimStart().length;
-  const matching = outgoing.filter(({ start, text: literal }) => text.slice(start, start + literal.length) === literal);
+  const matching = outgoing.filter(({ start, text: literal }) => Number.isSafeInteger(start) && start >= 0
+    && literal.length && text.slice(start, start + literal.length) === literal);
   const preferred = matching.filter(item => item.language === (isEn() ? "en" : "zh"));
   const spans = (preferred.length ? preferred : matching).sort((a, b) => a.start - b.start);
   const fragment = document.createDocumentFragment();
@@ -58,16 +68,14 @@ export function linkDescription(body: HTMLElement, outgoing: ReadingMention[], h
     if (spans.some(other => other !== span && other.start < span.start + span.text.length
       && span.start < other.start + other.text.length)) continue;
     const start = leading + span.start;
-    const link = document.createElement("a");
-    link.className = "reading-mention";
-    link.href = entryHash(span.id);
-    link.textContent = span.text;
+    const link = textLink(entryHash(span.id), span.text, "reading-mention");
     link.title = t("阅读词条 · " + span.text, "Read entry · " + span.text);
     if (span.id === highlight) {
       highlighted = true;
       link.setAttribute("aria-current", "location");
     }
-    fragment.append(original.slice(end, start), link, preview(span.id, span.text, true));
+    fragment.append(original.slice(end, start), link, mentionPreview(span.id, span.text, true));
+    if (origin) rememberMention(link, origin, body, original, span);
     end = start + span.text.length;
   }
   if (end) {
@@ -76,114 +84,93 @@ export function linkDescription(body: HTMLElement, outgoing: ReadingMention[], h
   }
   const alternate = outgoing.find(item => item.id === highlight && item.language !== (isEn() ? "en" : "zh"));
   if (!highlighted && alternate) {
-    const note = document.createElement("p");
-    note.className = "muted reading-mention-note";
-    note.textContent = t("英文说明中提到「" + alternate.text + "」。", "Mentioned in the Chinese description as “" + alternate.text + "”.");
+    const note = element("p", "muted reading-mention-note", t("英文说明中提到「" + alternate.text + "」。", "Mentioned in the Chinese description as “" + alternate.text + "”."));
     body.after(note);
   }
 }
 
+async function linkGuideFields(
+  options: Options, outgoing: ReadingMention[], current: () => boolean, origin: MentionOrigin,
+): Promise<void> {
+  const { sections, highlight } = options;
+  const fields = outgoing.filter(link => link.field);
+  if (!fields.length || !globalThis.crypto?.subtle) return;
+  const profiles = sections.querySelectorAll<HTMLElement>(':scope > .guide-profile[data-section-kind="overview"]');
+  const overview = profiles[0];
+  if (profiles.length !== 1 || !overview) return;
+  await Promise.all([...new Set(fields.map(link => link.field!.label))].map(async label => {
+    const links = fields.filter(link => link.field?.label === label);
+    const field = links[0]?.field;
+    if (!field || links.some(link => link.field?.sha256 !== field.sha256)) return;
+    const body = await guideMentionBody(overview, field);
+    if (!body || !current() || !sections.contains(body)) return;
+    linkDescription(body, links, highlight, origin);
+    revealMention(body, options);
+  }));
+}
+
 export async function mountReadingMentions(options: Options): Promise<void> {
-  const { api, build, entityId, signal, history, sections, highlight } = options;
+  const { api, build, entityId, signal, history, sections, anchor } = options;
   const dataset = api.datasetId;
-  const current = () => !signal.aborted && dataset === api.datasetId;
+  const locale = getLocale();
+  const lang = dataset.endsWith("-guide") ? locale : undefined;
+  const current = () => !signal.aborted && dataset === api.datasetId && locale === getLocale();
   if (!current()) return;
-  const area = document.createElement("section");
-  area.className = "detail-section reading-mentions";
-  area.dataset.sectionKind = "mentions";
-  const header = document.createElement("h2");
-  header.tabIndex = -1;
-  const note = document.createElement("p");
-  note.className = "muted";
-  note.textContent = t("按中英文说明中的名称收录，仅供延伸阅读。", "Collected from names in Chinese and English descriptions for further reading.");
-  const list = document.createElement("ul");
-  const nav = document.createElement("div");
-  nav.className = "reading-mentions__nav";
-  const status = document.createElement("div");
-  status.setAttribute("role", "status");
-  area.append(header, note, list, nav, status);
   const saved = history?.read("mentions");
-  const initial: View = saved?.expanded && Array.isArray(saved.cursors)
+  const initial: MentionView = saved?.expanded === true && saved.lang === lang && Array.isArray(saved.cursors)
     && saved.cursors.every(item => typeof item === "string" && item.length > 0 && item.length <= 2048)
     ? saved : { expanded: false, cursors: [] };
-  let attached = false;
-  let loading = false;
-  let first: ReadingMentions | undefined;
-
-  function render(page: ReadingMentions, view: View, focus: boolean) {
-    const { total, items, next_cursor } = page.incoming;
-    header.textContent = t(`其他词条中的提及（${total}）`, `Mentioned in ${total} ${total === 1 ? "entry" : "entries"}`);
-    list.replaceChildren();
-    nav.replaceChildren();
-    for (const item of view.expanded ? items : items.slice(0, SUMMARY_SIZE)) {
-      const row = document.createElement("li");
-      const type = document.createElement("small");
-      type.textContent = entryTypeLabel(item.entity_type);
-      const name = displayEntryNames(item.name, item.name_en).primary;
-      const link = document.createElement("a");
-      link.className = "text-link";
-      link.href = entryHash(item.id) + "?anchor=section-overview&mention=" + encodeURIComponent(entityId);
-      link.textContent = name;
-      row.append(type, link, preview(item.id, name));
-      list.append(row);
+  const read = async (cursor?: string, limit = PAGE_SIZE) => {
+    const page = await api.readingMentions(entityId, build, limit, cursor, signal);
+    if (page.entity_id !== entityId || page.build_id !== build || page.dataset_id !== dataset) {
+      throw new Error("Mention source changed");
     }
-    if (view.expanded && total > PAGE_SIZE) {
-      const previous = action(t("上一页", "Previous"), () => void load({ expanded: true, cursors: view.cursors.slice(0, -1) }, true));
-      previous.disabled = !view.cursors.length;
-      const next = action(t("下一页", "Next"), () => {
-        if (next_cursor) void load({ expanded: true, cursors: [...view.cursors, next_cursor] }, true);
-      });
-      next.disabled = !next_cursor;
-      const count = document.createElement("span");
-      count.textContent = `${view.cursors.length + 1} / ${Math.ceil(total / PAGE_SIZE)}`;
-      nav.append(previous, count, next);
-    }
-    if (total > SUMMARY_SIZE) {
-      const label = view.expanded ? t("收起", "Show fewer") : t(`查看全部 ${total} 篇`, `View all ${total}`);
-      const toggle = action(label, () => void load({ expanded: !view.expanded, cursors: [] }, true));
-      toggle.setAttribute("aria-expanded", String(view.expanded));
-      nav.append(toggle);
-    }
-    if (!attached) {
-      attached = true;
-      options.attach(area);
-    }
-    history?.write("mentions", view);
-    if (focus) {
-      header.focus({ preventScroll: true });
-      header.scrollIntoView?.({ block: "start" });
+    return page;
+  };
+  let result: ReadingMentions;
+  let cursor = initial.cursors.at(-1);
+  try {
+    result = await read(cursor);
+  } catch {
+    if (!cursor || !current()) return;
+    cursor = undefined;
+    result = await read();
+  }
+  if (!current() || result.availability !== "available") return;
+  const origin = {
+    article: sections.closest<HTMLElement>(".entry-detail-content") ?? sections,
+    dataset, entityId, build, locale, signal,
+  };
+  const highlight = !anchor || anchor === "section-overview" ? options.highlight : null;
+  const description = lang ? options.guideSummary
+    : sections.querySelector<HTMLElement>('[data-section-kind="overview"] > .detail-description');
+  if (description && !description.closest("[hidden]")) {
+    linkDescription(description, result.outgoing.filter(link => !link.field), highlight, origin);
+    if (highlight) revealMention(description, options);
+  }
+  if (lang) await linkGuideFields({ ...options, highlight }, result.outgoing, current, origin).catch(() => undefined);
+  else if (result.outgoing.some(link => link.field)) {
+    const passages = await chapterPassages(sections, result.outgoing).catch(() => []);
+    for (const passage of passages) {
+      if (!current()) return;
+      const { body, links, text } = passage;
+      if (!sections.contains(body) || body.textContent?.trim() !== text) continue;
+      const selected = !anchor || anchor === passage.anchor ? options.highlight : null;
+      linkDescription(body, links, selected, origin);
+      if (selected) revealMention(body, options);
     }
   }
-
-  async function load(view: View, focus = false): Promise<void> {
-    if (loading || !current()) return;
-    loading = true;
-    area.setAttribute("aria-busy", "true");
-    status.replaceChildren();
-    const cursor = view.cursors.at(-1);
-    try {
-      const result = !cursor && first ? first : await api.readingMentions(entityId, build, PAGE_SIZE, cursor, signal);
-      if (!current()) return;
-      if (!cursor) first = result;
-      if (!attached) {
-        const description = sections.querySelector<HTMLElement>(':scope > [data-section-kind="overview"] > .detail-description');
-        if (description) linkDescription(description, result.outgoing, highlight);
-      }
-      if (result.incoming.total) render(result, view, focus);
-    } catch {
-      if (!current()) return;
-      if (cursor && !attached) {
-        loading = false;
-        return load({ expanded: true, cursors: [] });
-      }
-      if (attached) {
-        status.append(t("这一页暂时无法读取。", "Could not load this page."),
-          action(t("重试", "Retry"), () => void load(view, true)));
-      }
-    } finally {
-      area.removeAttribute("aria-busy");
-      loading = false;
-    }
+  if (!current() || !result.incoming.total) return;
+  // Old history may start in the middle of an opaque cursor chain.
+  if (cursor && result.incoming.items.length < result.incoming.total) {
+    result = await read();
+    if (!current() || !result.incoming.total) return;
   }
-  await load(initial);
+  await mountMentionList({
+    first: result.incoming, entityId, lang, initial, history, current, attach: options.attach,
+    hydrate: targets => {
+      if (current()) hydrateEntryThumbnails(targets, api, signal, build);
+    },
+    more: async (next, limit) => (await read(next, limit)).incoming,
+  });
 }

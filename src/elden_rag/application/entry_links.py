@@ -51,6 +51,7 @@ class EntryLinks(StrictModel):
     items: tuple[LinkedArticle, ...] = ()
     next_cursor: str | None = None
     weapon_types: tuple[int, ...] = ()
+    ash_ids: tuple[str, ...] = ()
 
 
 def _article_type(catalog: CatalogService, article: str | None) -> str | None:
@@ -103,7 +104,8 @@ def read_entry_links(
         return result
     incoming, compatible = direction == "in", kind == "ash_compatible"
     allowed = {"skill", "ash_of_war"} if compatible else {"skill"}
-    if _article_type(catalog, center) not in (allowed if incoming else {"weapon", "shield"}):
+    center_type = _article_type(catalog, center)
+    if center_type not in (allowed if incoming else {"weapon", "shield"}):
         return result.model_copy(update={"availability": "not_applicable"})
 
     members = set(catalog.member_ids[center]) if center == entity_id else {entity_id}
@@ -112,6 +114,8 @@ def read_entry_links(
         return result
     groups: dict[str, list[SkillBinding]] = defaultdict(list)
     categories: set[int] = set()
+    collect_ashes = incoming and compatible and center_type == "skill"
+    ash_ids: set[str] = set()
     for row in rows:
         pair = _visible_pair(catalog, row)
         if pair is None:
@@ -121,6 +125,9 @@ def read_entry_links(
             categories.add(category)
         if weapon_type is None or weapon_type == category:
             groups[pair[0] if incoming else pair[1]].append(row)
+            # Keep exact ash members across all matching equipment, before paging primary articles.
+            if collect_ashes and row.hit.ash_id:
+                ash_ids.add(row.hit.ash_id)
     page = paginate(
         groups, limit=limit, cursor=cursor, build_id=repository.build_id,
         group="entry-links", key=lambda article: (article,),
@@ -141,4 +148,5 @@ def read_entry_links(
     return result.model_copy(update={
         "availability": "available" if page.total else "empty", "total": page.total,
         "items": tuple(items), "next_cursor": page.next_cursor, "weapon_types": tuple(sorted(categories)),
+        "ash_ids": tuple(sorted(ash_ids)),
     })

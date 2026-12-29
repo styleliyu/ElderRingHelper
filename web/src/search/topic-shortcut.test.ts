@@ -77,6 +77,89 @@ it("links unambiguous themes and complete lists without taking over ordinary art
   expect(await link(render("辉剑专题").form)).toBeNull();
 });
 
+const styles = [
+  { slug: "storm-skills", title: "乘着史东薇尔的风", title_en: "Riding the Winds of Stormveil" },
+  { slug: "shield-offense", title: "当盾牌飞出手", title_en: "When the Shield Takes Flight" },
+  { slug: "whip-tricks", title: "鞭梢上的剑尖与锤头", title_en: "A Blade or a Hammer at the End of a Lash" },
+  { slug: "scarlet-rot", title: "针尖与花心的猩红腐败", title_en: "The Sting and Bloom of Scarlet Rot" },
+  { slug: "saint-trinas-sleep", title: "托莉娜的梦有多深？", title_en: "How Deep Is St. Trina’s Sleep?" },
+  { slug: "perfume-bottles", title: "调香瓶里的火花", title_en: "Sparks in a Perfume Bottle" },
+  { slug: "frostbite", title: "冻伤，从斧刃到杖尖", title_en: "Frostbite from Axe to Staff" },
+  { slug: "dragon-communion", title: "龙飨的吐息与爪牙", title_en: "Dragon Communion in Tooth and Claw" },
+  { slug: "lightning-ram", title: "雷电羊球与翻滚攻击", title_en: "Lightning Ram" },
+  { slug: "guard-counters", title: "防御反击与盾刺", title_en: "Guard Counters" },
+  { slug: "blood-loss", title: "出血武器与切腹战灰", title_en: "Blood Loss" },
+  { slug: "mohgwyn-bloodboon", title: "蒙格温王朝的出血武器与祷告", title_en: "Mohgwyn" },
+  { slug: "bows-and-crossbows", title: "弓弩与箭矢制作", title_en: "Bows and Crossbows" },
+  { slug: "jump-attacks", title: "跳跃攻击与跳劈", title_en: "Jump Attacks" },
+  { slug: "backhand-blades", title: "反手剑与死角一击", title_en: "Backhand Blades" },
+  { slug: "greatswords-lions-claw", title: "大剑与狮子斩", title_en: "Greatswords and Lion’s Claw" },
+];
+
+it.each([
+  ["风暴流", "storm-skills"], ["只用盾牌通关", "shield-offense"], ["如何用鞭子通关艾尔登法环？", "whip-tricks"],
+  ["猩红腐败玩法", "scarlet-rot"], ["催眠流", "saint-trinas-sleep"], ["调香瓶流派", "perfume-bottles"],
+  ["Storm build", "storm-skills"], ["whip build", "whip-tricks"], ["scarlet rot build", "scarlet-rot"],
+  ["sleep build", "saint-trinas-sleep"], ["perfume bottle build", "perfume-bottles"],
+  ["冻伤流", "frostbite"], ["dragon communion build", "dragon-communion"],
+  ["跳攻流", "jump-attacks"], ["只用弓弩通关", "bows-and-crossbows"], ["雷电羊球玩法", "lightning-ram"],
+  ["出血流", "blood-loss"], ["防反流", "guard-counters"], ["如何用反手剑通关", "backhand-blades"],
+  ["大剑流派", "greatswords-lions-claw"],
+])("offers the unique current collection and its real title for %s", async (query, slug) => {
+  const en = /build/i.test(query);
+  if (en) setLocale("en");
+  api.wikiCollections.mockResolvedValueOnce({ ...edition, items: styles });
+  const { form } = render(query);
+  const result = await target(form);
+  expect(result.pathname).toBe("/topic/collections");
+  expect(Object.fromEntries(result.searchParams)).toEqual({ set: slug });
+  const item = styles.find(row => row.slug === slug)!;
+  expect(form.querySelector(".search-topic")?.textContent)
+    .toBe(en ? "Related topic · " + item.title_en : "相关专题 · " + item.title);
+  expect(api.wikiCollections).toHaveBeenCalledOnce();
+  expect(api.mapPage).not.toHaveBeenCalled();
+});
+
+it("leaves equipment, acquisition, mixed themes and nearby queries on their original paths", async () => {
+  for (const query of ["风暴", "鞭子", "盾牌怎么配装", "风暴刃流", "大剑", "大剑流派怎么配装", "调香瓶在哪里", "风暴流怎么获取",
+    "风暴和催眠流", "如何用盾牌通关后拿武器", "weapon build", "storm blade build", "best shield build", "storm build guide"]) {
+    expect(await link(render(query).form)).toBeNull();
+  }
+  expect((await target(render("关卡前方附近的盾牌").form)).searchParams.get("entity_type")).toBe("shield");
+  expect(api.wikiCollections).not.toHaveBeenCalled();
+});
+
+it("requires a unique available theme even for a known playstyle alias", async () => {
+  const other = { slug: "other", title: "史东薇尔", title_en: "Stormveil" };
+  api.wikiCollections.mockResolvedValueOnce({ ...edition, items: [other] });
+  expect(await link(render("storm build").form)).toBeNull();
+  api.wikiCollections.mockResolvedValueOnce({ ...edition, items: [...styles, { ...other, title: "风暴的另一面" }] });
+  expect(await link(render("风暴流").form)).toBeNull();
+  api.wikiCollections.mockResolvedValueOnce({ ...edition, items: [...styles, { ...other, title_en: "Storm Spells" }] });
+  expect(await link(render("storm build").form)).toBeNull();
+  api.wikiCollections.mockResolvedValueOnce({ ...edition, items: [{ ...other, title: "风暴的另一面" }] });
+  expect(await link(render("风暴流").form)).toBeNull();
+  api.wikiCollections.mockResolvedValueOnce({ ...edition, items: styles, dataset_id: "convergence" });
+  expect(await link(render("催眠流").form)).toBeNull();
+});
+
+it("respects scope, capabilities and cancellation before looking up a playstyle", async () => {
+  const filters: Partial<State>[] = [{ contentScope: "base" }, { contentScope: "dlc" }, { entityTypes: ["weapon"] },
+    { nameOnly: true }, { visual: true }];
+  for (const filter of filters) {
+    expect(await link(render("风暴流", filter).form)).toBeNull();
+  }
+  expect(await link(render("风暴流", {}, false).form)).toBeNull();
+  const early = render("风暴流");
+  early.controller.abort();
+  expect(await link(early.form)).toBeNull();
+  const switching = render("催眠流");
+  api.datasetId = "convergence";
+  expect(await link(switching.form)).toBeNull();
+  expect(await link(render("风暴流").form)).toBeNull();
+  expect(api.wikiCollections).not.toHaveBeenCalled();
+});
+
 it("opens the one named exchange and keeps the selected scope", async () => {
   const url = await target(render("山猪骑士的追忆能换什么？", { contentScope: "dlc" }).form);
   expect(url.pathname).toBe("/topic/remembrances");
@@ -86,10 +169,11 @@ it("opens the one named exchange and keeps the selected scope", async () => {
 
 it("opens the first step for the named person while keeping every choice for that person", async () => {
   const url = await target(render("米莉森支线会错过什么").form);
-  expect(Object.fromEntries(url.searchParams)).toEqual({ q: "米莉森", pick: "s1" });
+  expect(url.pathname).toBe("/topic/quest-choices");
+  expect(Object.fromEntries(url.searchParams)).toEqual({ view: "choices", q: "米莉森", pick: "s1" });
   setLocale("en");
   const second = await target(render("Millicent's quest choices").form);
-  expect(second.searchParams.get("q")).toBe("Millicent");
+  expect(Object.fromEntries(second.searchParams)).toEqual({ view: "choices", q: "Millicent", pick: "s1" });
 });
 
 it("keeps the whole table for a generic query or two possible subjects", async () => {
@@ -100,7 +184,9 @@ it("keeps the whole table for a generic query or two possible subjects", async (
 });
 
 it("uses the exact grace id for the item list instead of searching for the place as an item", async () => {
-  const url = await target(render("关卡前方赐福附近有哪些武器？", { contentScope: "base" }).form);
+  const { form } = render("关卡前方赐福附近有哪些武器？", { contentScope: "base" });
+  const url = await target(form);
+  expect(form.querySelector(".search-topic")?.textContent).toBe("关卡前方附近的武器 →");
   expect(url.pathname).toBe("/map");
   expect(Object.fromEntries(url.searchParams)).toEqual({ scope: "base", entity_type: "weapon", grace_id: grace.id });
   expect(Object.fromEntries(api.mapPage.mock.calls[0]![1])).toEqual({

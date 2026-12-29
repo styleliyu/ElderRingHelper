@@ -45,6 +45,49 @@ class QuestionIntent:
 
 # Preserve name boundaries when a conjunction consumes trailing whitespace.
 _SUBJECT = "\ufffc"
+_SHARED_WEIGHT = re.compile(
+    r"(?P<negative>[非不]\s*)?共享(?:数值)?(?=\s*重量)|"
+    r"\b(?P<negative_en>un|non(?:\s*[-‐‑]\s*|\s+)|not\s+)?shared(?=\s+weight\b)"
+)
+_SOURCE_QUESTION = r"(?:怎么|如何|在哪(?:里)?)(?:获得|获取|拿到)"
+
+
+def mask_shared_weight(text: str) -> str:
+    """Leave the weight field and the offsets of removable numeric conditions intact."""
+    return _SHARED_WEIGHT.sub(lambda m: " " * len(m[0]), text)
+
+
+def negated_shared_weight(text: str) -> bool:
+    return any(m["negative"] or m["negative_en"] for m in _SHARED_WEIGHT.finditer(text))
+
+
+def weight_question(text: str) -> bool:
+    field = mask_shared_weight(text).strip(" ,:;!。.?")
+    return bool(re.fullmatch(r"(?:的\s*)?重量(?:数值)?(?:,?\s*是?多少)?|weight", field))
+
+
+def weight_followup(query: str, question: QuestionIntent, mention: MentionMatch) -> bool:
+    """A carried subject alone cannot distinguish a pronoun from a second, unrecognized title."""
+    if len(question.parts) != 2 or any(p.subjects != (0,) for p in question.parts):
+        return False
+    first, second = question.parts
+    # Normalization may replace the original clause separator with a space.
+    prefix = query[:mention.start].strip()
+    between = query[first.span[1]:second.span[0]].strip()
+    if (first.span[0] > mention.start or mention.end > first.span[1] or second.span[1] != len(query)
+            or (prefix and not _NAME_REQUEST.fullmatch(prefix)) or (between and not _BREAK.fullmatch(between))
+            or not set(question.goals) <= {"detail", "acquisition"}):
+        return False
+    before = query[mention.end:first.span[1]].strip()
+    after = query[second.span[0]:].strip(" ?!.。")
+    if weight_question(before):
+        return bool(re.fullmatch(
+            rf"它的?(?:效果|属性|作用|{_SOURCE_QUESTION})(?:呢|是什么)?|"
+            r"(?:how (?:do i |can i |to )?(?:get|obtain)|where (?:do i |can i )?(?:get|find)) it|"
+            r"(?:what (?:is|are) )?its (?:effects?|stats?)", after,
+        ))
+    return (first.goals == ("acquisition",) and after.startswith("它") and weight_question(after[1:])
+            and bool(re.fullmatch(_SOURCE_QUESTION, before)))
 
 
 def _mask(query: str, mentions: Sequence[MentionMatch]) -> str:
@@ -127,6 +170,7 @@ def analyze_question(
     *,
     constrained: bool = False,
     full_name: bool = False,
+    weight_detail: bool = False,
     original: str | None = None,
 ) -> QuestionIntent:
     """Offsets use the normalized query, and subjects index its resolved mentions."""
@@ -142,6 +186,11 @@ def analyze_question(
         fragment = " ".join(masked[start:end].replace(_SUBJECT, " ").split())
         subjects = indices or (previous if len(previous) == 1 else ())
         goals, reason = _goal(fragment, len(subjects), constrained and len(spans) == 1)
+        # Bare 重量 names a field only when one resolved title is the entire subject.
+        if (reason == "named_phrase" and len(spans) == len(mentions) == 1
+                and mentions[0].kind == "entity" and mentions[0].confidence == "high"
+                and (weight_detail or weight_question(fragment))):
+            goals, reason = ("detail",), "named_question"
         if indices:
             previous = indices
         if parts and not indices and goals == ("lookup",):

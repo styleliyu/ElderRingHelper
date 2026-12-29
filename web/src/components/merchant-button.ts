@@ -1,5 +1,6 @@
 import type { ApiClient } from "../api/client";
 import type { IngredientNeed } from "../entry-detail/market-ingredients";
+import { button as makeButton } from "../dom";
 import { t } from "../i18n";
 
 export const MARKET_OWNER = "reforged-guide";
@@ -15,15 +16,12 @@ export interface MarketContext {
 }
 
 export function merchantButton(context: MarketContext): HTMLButtonElement {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "button button--quiet merchant-button";
-  button.dataset.action = "merchant-market";
-  button.setAttribute("aria-haspopup", "dialog");
   const label = context.needs
     ? t("查看缺料货源", "Price missing ingredients")
     : t("商店比价", "Shop prices");
-  button.textContent = label;
+  const button = makeButton(label, undefined, "button button--quiet merchant-button");
+  button.dataset.action = "merchant-market";
+  button.setAttribute("aria-haspopup", "dialog");
   button.title = t("在重铸已收录的商店中查找商品和价格", "Find goods and compare prices at documented Reforged shops");
   button.onclick = async () => {
     if (button.disabled || context.signal.aborted) return;

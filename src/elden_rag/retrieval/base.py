@@ -12,7 +12,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 import math
 import unicodedata
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, NamedTuple, Protocol
 
 from elden_rag.domain.equipment import NumericPredicate
 from elden_rag.domain.search_scope import ContentScope, StatContext, allowed_stat_contexts, content_scope_allows
@@ -47,6 +47,8 @@ class StructuredFilters:
     stat_field: str | None = None
     stat_min: float | None = None
     stat_max: float | None = None
+    # Planner-only evidence scope, carried across coverage passes and never accepted as an input filter.
+    _named_shared_weight: bool = field(default=False, repr=False, compare=False)
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any] | None) -> "StructuredFilters":
@@ -98,6 +100,13 @@ def numeric_bounds_allow(row: Mapping[str, Any], filters: StructuredFilters) -> 
             and (filters.stat_max is None or value <= filters.stat_max))
 
 
+class VerifiedPlace(NamedTuple):
+    """An exact local title. With no proven role it can only suggest related articles."""
+
+    title: str
+    role: str | None
+
+
 @dataclass(frozen=True, slots=True)
 class SearchRequest:
     """A channel-neutral, JSON-friendly retrieval request.
@@ -135,6 +144,10 @@ class SearchRequest:
     include_configuration_sources: bool = True
     manual_armor_slots: tuple[str, ...] = ()
     supports_content_scope: bool = True
+    verified_place: VerifiedPlace | None = None
+    allow_local_descriptions: bool = True
+    # Internal mount permission. Never accepted in a player request body.
+    allow_original_topics: bool = False
 
     def __post_init__(self) -> None:
         normalized = normalize_query(self.query)
@@ -166,6 +179,8 @@ class SearchRequest:
             raise TypeError("automatic_conditions must be boolean")
         if not isinstance(self.supports_content_scope, bool):
             raise TypeError("supports_content_scope must be boolean")
+        if not isinstance(self.allow_original_topics, bool):
+            raise TypeError("allow_original_topics must be boolean")
         if self.cursor is not None and (not isinstance(self.cursor, str) or not self.cursor.strip()):
             raise ValueError("cursor must be a non-empty string when provided")
         if isinstance(self.filters, Mapping):
@@ -176,6 +191,16 @@ class SearchRequest:
     @property
     def normalized_query(self) -> str:
         return self.query
+
+
+def shared_game_search(request: SearchRequest, reader: object) -> bool:
+    """A public query using a game index that also contains local passages."""
+    public_only = getattr(reader, "public_only", False) is True
+    return (
+        (not request.allow_local_descriptions or public_only)
+        and not getattr(reader, "is_mod_guide", False)
+        and not (public_only and getattr(reader, "verified_public_release", False) is True)
+    )
 
 
 @dataclass(frozen=True, slots=True)

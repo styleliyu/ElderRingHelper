@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-{{script}}'; style-src 'sha256-{{style}}'">
+<meta name="referrer" content="no-referrer">
+<title>资料复核 · 交界地手记</title>
+<style>
+:root { color-scheme:dark; --line:#3b443e; --gold:#e6c48c; --soft:#b3bdb8; --card:#202724 }
+* { box-sizing:border-box }
+body { margin:auto; max-width:78rem; padding:clamp(.85rem,3vw,2rem); background:#121815; color:#ebeee9;
+  font:1rem/1.6 system-ui,sans-serif; overflow-wrap:anywhere }
+h1,h2,p,dl { margin:0 0 .7rem }
+h1,h2 { font-family:serif; font-weight:500 }
+h1 { font-size:2rem; margin-top:.25rem }
+h2 { font-size:1.35rem }
+small,summary,dt,#count { color:var(--gold) }
+p,footer,label { color:var(--soft) }
+button,select,input { background:#18201d; color:inherit; border:1px solid var(--line); border-radius:.4rem;
+  padding:.55rem .8rem; min-height:2.75rem; min-width:0; max-width:100%; font:inherit }
+button,summary,select { cursor:pointer }
+button:disabled { opacity:.45; cursor:default }
+button:not(:disabled):hover,[aria-pressed=true],[aria-current=true] { background:#324339; border-color:var(--gold) }
+:focus-visible { outline:2px solid #f1d497; outline-offset:2px }
+nav,.filters,.pager { display:flex; align-items:end; flex-wrap:wrap; gap:.6rem; margin:1rem 0 }
+.filters label { display:grid; min-width:0; gap:.3rem; flex:1 1 10rem; font-size:.92rem }
+.filters label:first-child { flex:3 1 18rem }
+.filters [hidden] { display:none }
+.layout { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,3fr); gap:1rem; align-items:start }
+.layout > section { min-width:0 }
+#list { display:grid; gap:.35rem; max-height:62vh; overflow:auto; padding:.25rem }
+#list button { display:grid; gap:.2rem; text-align:left }
+#list span,code,dd { font:.91rem/1.5 ui-monospace,monospace; overflow-wrap:anywhere; min-width:0; user-select:all }
+#list span { user-select:auto }
+.pager { justify-content:space-between; align-items:center }
+#detail,footer { padding:clamp(.85rem,2vw,1.4rem); border:1px solid var(--line); border-radius:.6rem; background:var(--card) }
+footer { margin-top:1rem }
+details { border-top:1px solid var(--line); padding:.6rem 0 }
+dd { margin:.2rem 0 .75rem }
+code { display:block; padding:.16rem 0 }
+mark { color:var(--gold); background:#324339; font-weight:600 }
+summary { padding:.35rem 0 }
+#back { display:none }
+@media (max-width:46rem) {
+  .layout { display:flex; flex-direction:column }
+  .layout > section { width:100% }
+  #list { max-height:34vh }
+  #back { display:block }
+}
+</style>
+</head>
+<body>
+<header>
+  <small>交界地手记　/　本机私有 · 离线只读</small>
+  <h1>资料复核</h1>
+  <p>只用于定位待查证据。此页不含游戏正文，不会保存决定、修改资料或授予展示许可。请勿上传。</p>
+</header>
+<nav aria-label="复核队列">
+  <button id="guides" aria-pressed="true">图鉴引文</button>
+  <button id="pairs" aria-pressed="false">跨库身份</button>
+</nav>
+<p id="summary"></p>
+<div class="filters">
+  <label>定位记录<input type="search" id="find" placeholder="输入词条 ID 或摘要片段" autocomplete="off" spellcheck="false"></label>
+  <label><span id="scope-label"></span><select id="scope"></select></label>
+  <label><span id="issue-label"></span><select id="issue"></select></label>
+  <label id="language-field">未通过的语言页<select id="language">
+    <option value="">全部语言</option><option value="zh-CN">中文</option><option value="en">英文</option>
+  </select></label>
+  <button id="clear">重置</button>
+</div>
+<div class="layout">
+  <section aria-label="筛选结果">
+    <div id="list"></div>
+    <div class="pager">
+      <button id="prev">上一页</button>
+      <span id="count" role="status"></span>
+      <button id="next">下一页</button>
+    </div>
+  </section>
+  <section id="detail" aria-label="证据定位" tabindex="-1"></section>
+</div>
+<footer>
+  <details>
+    <summary>核对批次及失效记录</summary>
+    <p>登记摘要与队列文件摘要只用于定位同一批次。已失效的证据不可继续沿用。队列撤回不代表游戏中移除。</p>
+    <div id="batch"></div>
+  </details>
+</footer>
+<script id="records" type="application/json">{{records}}</script>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const data = JSON.parse(el("records").textContent);
+const books = {"reforged-guide":"重铸","graceborne-guide":"GRACEBORNE","clever-guide":"Clever",
+  "onimusha-guide":"鬼武者","golden-age-guide":"黄金时代","erte-guide":"ERTE","age-of-night-guide":"黑夜时代"};
+const labels = {multiple_revisions:"同一来源多份修订",revision_not_displayable:"修订标识不可展示",check_projection:"核查公开投影",
+  source_restricted:"来源限制公开使用",revision_issue:"全部修订问题",restricted_revision:"受限且有修订问题",
+  revision_only:"修订问题（不含受限）",local_links:"含本机关联线索",mixed:"两类修订问题并存",
+  "zh-CN":"中文",en:"英文",guide_body:"正文未通过",guide_translation:"译文未通过",guide_reference:"引文未通过",
+  malformed_public_response:"公开详情不完整",withheld:"整页未公开",
+  blocked:"阻断",pending:"待核",member_review:"涉及成员",different_statuses:"主条与成员状态冲突",
+  missing_category:"缺类别",missing_hint_digest:"缺旧线索摘要",conflicting_hint:"旧线索冲突",
+  added:"新增",changed:"证据有变",unchanged:"未变",partial:"部分",modified:"有改动",
+  evidence_changed:"证据变化",no_longer_candidate:"退出候选",withdrawn:"撤回",
+  weapon:"武器",armor:"防具",item:"物品",consumable:"消耗品",material:"材料",talisman:"护符",
+  incantation:"祷告",sorcery:"魔法",shield:"盾牌",spirit_ash:"骨灰",ammo:"箭矢"};
+const label = key => labels[key] || books[key] || key;
+const changeLabel = key => key === "unchanged" ? "证据未变" : key === "added" ? "本批新增" : label(key);
+const pageSize = 12;
+let pairs = false, rows = [], offset = 0;
+function add(parent, tag, text) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  parent.append(node);
+  return node;
+}
+function fields(parent, items) {
+  const dl = add(parent, "dl");
+  for (const [key, value] of items) {
+    add(dl, "dt", key);
+    add(dl, "dd", value);
+  }
+}
+function disclosure(parent, title, values, query) {
+  if (!values.length) return;
+  const panel = add(parent, "details");
+  const summary = add(panel, "summary", title + " · " + values.length);
+  const hit = query && values.find(value => value.toLowerCase() === query);
+  if (hit) {
+    add(summary, "mark", " · 命中");
+    add(add(panel, "code"), "mark", hit);
+  }
+  for (const value of values) if (value !== hit) add(panel, "code", value);
+}
+const batch = el("batch");
+fields(batch, [["十库登记 SHA-256",data.registry],["身份队列文件 SHA-256",data.queue]]);
+disclosure(batch, "已失效的候选证据", data.invalidated.map(r => [label(r.reason), r.pair_id, r.evidence_sha256].join(" · ")));
+disclosure(batch, "已撤回的候选", data.withdrawn);
+
+function citation(area, row, query) {
+  add(area, "small", label(row.dataset) + " · " + row.release);
+  add(area, "h2", row.issues.map(label).join(" / "));
+  const errors = Object.entries(row.failures).map(([lang,code]) => {
+    const cause = row.restricted_languages.includes(lang) ? "受限 · " : "";
+    return [label(lang)+"首个错误",cause + (labels[code] ? label(code)+" · " : "") + code];
+  });
+  fields(area, [["主条",row.entity_id], ...errors, ["证据 SHA-256",row.evidence_sha256]]);
+  if (row.restricted_languages.length) {
+    add(area,"p",row.restricted_languages.map(label).join("、")+"正文与关联引文保持不公开。需独立核实本版展示权限，修复引文不能解除限制。");
+  }
+  if (row.local_link_review_article_ids.length) {
+    add(area,"p","以下主条只用于复核本机影响。它们在本机引用此条，证据不足以判断公开影响。");
+    disclosure(area, "仅本机关联的主条", row.local_link_review_article_ids, query);
+  }
+  if (row.issues.includes("revision_not_displayable")) add(area,"p","核对原修订及其展示许可，保留私有标识，不能删改标点或套用图鉴版次。");
+  if (row.issues.includes("multiple_revisions")) add(area,"p","逐句核对两语事实和每份修订的定位。不能直接改用第一版或最新版。");
+  if (row.issues.includes("check_projection")) add(area,"p","核查同版的中英文证据归属、投影可见性及网页结构化数据。");
+  if (!row.groups.length) return;
+  add(area,"p","以下分别模拟停用单个修订的影响。关联页需另查，多个修订的影响可能重叠。");
+  for (const group of row.groups) {
+    fields(area, [[label(group.issue)+" · 来源键",group.origin]]);
+    for (const record of group.records) {
+      fields(area, [["修订键",record.source_key]]);
+      disclosure(area, "直接引用的主条", record.article_ids, query);
+      disclosure(area, "需复查的关联主条", record.link_review_article_ids, query);
+    }
+  }
+}
+function candidate(area, row) {
+  add(area, "small", [label(row.state),changeLabel(row.change),...row.article_types.map(label)].join(" · "));
+  add(area, "h2", row.flags.map(label).join(" / ") || "核对两端身份");
+  add(area, "p", row.state === "blocked" ? "先排除冲突或缺失信息。阻断未解除前不得建立映射。"
+    : "同名、同图和旧线索仅用于排查。须另核同版证据和使用许可，方可交由审核人判断。");
+  fields(area, [["原版 · "+data.releases[0],row.original],["重回巅峰 · "+data.releases[1],row.target],
+                ["旧线索（未核实）",label(row.legacy_state)],["候选编号",row.pair_id]]);
+  for (const hint of row.members) {
+    fields(area, [["成员线索 · "+label(hint.legacy_state),hint.original+" → "+hint.target]]);
+  }
+  fields(area, [["整对证据 SHA-256",row.evidence_sha256],["原版证据 SHA-256",row.original_sha256],
+                ["目标证据 SHA-256",row.target_sha256]]);
+}
+function select(button, {row, match, query}, clicked) {
+  const area = el("detail");
+  for (const item of el("list").children) item.setAttribute("aria-current", String(item === button));
+  area.replaceChildren();
+  if (match) add(area, "small", match + " · ");
+  if (pairs) candidate(area, row);
+  else citation(area, row, query);
+  const back = add(area,"button","返回当前记录");
+  back.id = "back";
+  back.onclick = () => button.focus();
+  if (clicked && back.offsetWidth) area.focus();
+}
+function show() {
+  const list = el("list");
+  list.replaceChildren();
+  const items = rows.slice(offset, offset + pageSize);
+  el("prev").disabled = offset === 0;
+  el("next").disabled = offset + items.length >= rows.length;
+  el("count").textContent = rows.length ? (offset + 1)+"–"+(offset+items.length)+" / "+rows.length : "0 条记录";
+  if (!items.length) el("detail").textContent = "没有符合条件的记录。可缩短关键词或重置筛选。";
+  for (const item of items) {
+    const {row, match} = item;
+    const button = add(list,"button");
+    const caption = pairs ? [label(row.state),...row.article_types.map(label),...row.flags.map(label)]
+                          : [label(row.dataset),...row.issues.map(label)];
+    if (match) caption.unshift(match);
+    add(button,"small",caption.join(" · "));
+    add(button,"span",pairs ? row.original+" → "+row.target : row.entity_id);
+    button.onclick = () => select(button,item,true);
+  }
+  if (items.length) select(list.firstChild,items[0],false);
+  list.scrollTop = 0;
+}
+function locate(records, query, identity) {
+  if (!query) return records.map(row => ({row}));
+  const exact = [], related = [], partial = [];
+  const same = value => value.toLowerCase() === query;
+  const contains = value => typeof value === "string" ? value.toLowerCase().includes(query)
+    : value && typeof value === "object" && Object.values(value).some(contains);
+  for (const row of records) {
+    if (!contains(row)) continue;
+    const ids = identity ? [row.original, row.target, row.pair_id] : [row.entity_id];
+    if (ids.some(same)) {
+      exact.push({row, query, match: identity && same(row.pair_id) ? "候选编号匹配" : "主条 ID 匹配"});
+      continue;
+    }
+    if (identity) {
+      if (row.members.some(hint => same(hint.original) || same(hint.target))) {
+        related.push({row, match: "成员线索匹配"});
+        continue;
+      }
+    } else {
+      const revisions = row.groups.flatMap(group => group.records);
+      const direct = revisions.some(record => record.article_ids.some(same));
+      const linked = revisions.some(record => record.link_review_article_ids.some(same));
+      const local = row.local_link_review_article_ids?.some(same);
+      const roles = [direct && "直接引用", linked && "关联复查", local && "仅本机关联"].filter(Boolean);
+      if (roles.length) {
+        related.push({row, match: "命中" + roles.join("与") + "名单", query});
+        continue;
+      }
+    }
+    partial.push({row});
+  }
+  return exact.length || related.length ? exact.concat(related) : partial;
+}
+function guideMatch(row, flag, language) {
+  if (language && !row.failures[language]) return false;
+  const limited = language ? row.restricted_languages.includes(language) : row.restricted_languages.length > 0;
+  const revisions = row.groups.length > 0;
+  if (flag === "source_restricted") return limited;
+  if (flag === "revision_issue") return revisions;
+  if (flag === "restricted_revision") return limited && revisions;
+  if (flag === "revision_only") return !row.restricted_languages.length && revisions;
+  if (flag === "local_links") return limited && row.local_link_review_article_ids.length > 0;
+  if (flag === "mixed") return row.issues.includes("multiple_revisions") && row.issues.includes("revision_not_displayable");
+  return !flag || row.issues.includes(flag);
+}
+function filter() {
+  const part = el("scope").value, flag = el("issue").value, query = el("find").value.trim().toLowerCase();
+  const language = el("language").value;
+  const scoped = (pairs ? data.candidates : data.citations).filter(row => {
+    if (part && !(pairs ? row.article_types.includes(part) : row.dataset === part)) return false;
+    return pairs ? !flag || [row.state,row.change,...row.flags].includes(flag) : guideMatch(row,flag,language);
+  });
+  rows = locate(scoped, query, pairs);
+  offset = 0;
+  show();
+}
+function choices(id, title, all, keys, format = label) {
+  el(id+"-label").textContent = title;
+  el(id).replaceChildren(new Option(all, ""));
+  for (const key of new Set(keys)) el(id).add(new Option(format(key),key));
+}
+function openQueue(identity) {
+  pairs = identity;
+  const {citations,candidates,totals} = data;
+  el("guides").setAttribute("aria-pressed", String(!pairs));
+  el("pairs").setAttribute("aria-pressed", String(pairs));
+  el("language-field").hidden = pairs;
+  el("language").value = "";
+  if (pairs) {
+    const blocked = candidates.filter(row => row.state === "blocked").length;
+    const members = candidates.filter(row => row.members.length).length;
+    el("summary").textContent = "原版与重回巅峰 · "+(candidates.length-blocked)+" 对待核，"+blocked+" 对阻断。共 "+members+" 对涉及成员。";
+    choices("scope","类别","全部类别",candidates.flatMap(r => r.article_types).sort());
+    choices("issue","状态或证据变更","全部状态",["blocked","pending","member_review","added","changed","unchanged"],changeLabel);
+  } else {
+    el("summary").textContent = totals.rejected_pages+" 个语言页未通过，其中 "+totals.restricted_pages+" 页受限。按主条计，"+
+      totals.restricted_articles+" 条来源受限，"+totals.revision_issue_articles+" 条有修订问题，两者重叠 "+totals.restricted_revision_articles+
+      " 条。模拟停用 "+totals.flagged_source_revisions+" 个问题修订，直接涉及 "+totals.withdrawal_articles+
+      " 个主条，另查公开投影中的 "+totals.additional_link_review_articles+" 个关联主条。仅本机影响另查 "+totals.local_link_review_articles+" 个主条。";
+    choices("scope","图鉴","全部图鉴",citations.map(r => r.dataset));
+    choices("issue","问题","全部问题",["source_restricted","revision_issue","restricted_revision","revision_only",
+      "local_links",...citations.flatMap(r => r.issues),"mixed"]);
+  }
+  el("find").placeholder = pairs ? "词条 ID、候选编号或证据摘要" : "词条 ID、来源键、修订键或证据摘要";
+  el("find").value = "";
+  filter();
+}
+el("guides").textContent += " · "+data.citations.length;
+el("pairs").textContent += " · "+data.candidates.length;
+el("guides").onclick = () => openQueue(false);
+el("pairs").onclick = () => openQueue(true);
+el("clear").onclick = () => openQueue(pairs);
+el("find").oninput = el("scope").onchange = el("issue").onchange = el("language").onchange = filter;
+el("prev").onclick = () => { offset -= pageSize; show(); };
+el("next").onclick = () => { offset += pageSize; show(); };
+openQueue(false);
+</script>
+</body>
+</html>

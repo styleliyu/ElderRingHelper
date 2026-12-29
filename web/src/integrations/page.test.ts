@@ -113,7 +113,12 @@ describe("answer chat page", () => {
     await vi.waitFor(() => expect(container.querySelector("textarea")).not.toBeNull());
     ask(container);
     await vi.waitFor(() => expect(container.querySelectorAll(".chat-evidence li")).toHaveLength(3));
-    const sources = container.querySelector(".chat-evidence")!;
+    const sources = container.querySelector<HTMLDetailsElement>(".chat-evidence")!;
+    const summary = sources.querySelector("summary")!;
+    expect(summary.textContent).toBe(locale === "zh" ? "查看依据" : "View Sources");
+    expect(sources.open).toBe(false);
+    summary.click();
+    expect(sources.open).toBe(true);
     expect(sources.textContent).toContain(locale === "zh" ? "PvP · 寒冷 · +0" : "PvP · Cold · +0");
     expect(sources.textContent).toContain(locale === "zh" ? "智力需求 14" : "Intelligence Req 14");
     expect(sources.textContent).toContain(locale === "zh" ? "专注值消耗 0" : "FP Cost 0");
@@ -286,8 +291,11 @@ describe("answer chat page", () => {
     form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
 
     await vi.waitFor(() => expect(container.textContent).toContain("可在菈妮支线后取得。"));
-    expect(container.textContent).toContain("查看依据（1）");
-    expect(container.textContent).toContain("完成菈妮支线后获得暗月大剑。");
+    const evidence = container.querySelector<HTMLDetailsElement>(".chat-evidence")!;
+    expect(evidence.querySelector("summary")?.textContent).toBe("查看依据");
+    expect(evidence.querySelectorAll("li")).toHaveLength(1);
+    expect(evidence.querySelector("li strong")?.textContent).toBe("获取方式");
+    expect(evidence.querySelector("li p")?.textContent).toBe("完成菈妮支线后获得暗月大剑。");
     expect(container.textContent).toContain("有资料支持");
     expect(container.textContent).toContain("外部问答服务会收到你的问题和相关资料片段");
     expect(container.textContent).not.toMatch(/openai-compatible|third-party-model|Elden RAG|模型|API/);
@@ -313,7 +321,10 @@ describe("answer chat page", () => {
     await vi.waitFor(() => expect(host.querySelector("textarea")).not.toBeNull());
     ask(host);
     await vi.waitFor(() => expect(host.querySelector(".chat-message__meta")?.textContent).toContain(hint));
-    expect(host.textContent).toContain("View Sources (1)");
+    expect(host.querySelector(".chat-evidence summary")?.textContent).toBe("View Sources");
+    expect(host.querySelectorAll(".chat-evidence li")).toHaveLength(1);
+    expect(host.querySelector(".chat-evidence li strong")?.textContent).toBe("How to obtain");
+    expect(host.querySelector(".chat-evidence li p")?.textContent).toBe(result.evidence[0]!.text);
     expect(host.textContent).toContain("external Q&A service");
     expect(host.textContent).not.toMatch(/openai-compatible|third-party-model|Elden RAG|API|build-safe-2026/);
     dispose();
@@ -369,7 +380,10 @@ describe("answer chat page", () => {
     await vi.waitFor(() => expect(container.querySelector(".chat-evidence")).not.toBeNull());
     expect(summarize).not.toHaveBeenCalled();
     const details = container.querySelector<HTMLDetailsElement>(".chat-evidence")!;
-    details.open = true;
+    const summary = details.querySelector("summary")!;
+    expect(summary.textContent).toBe(locale === "en" ? "View Sources" : "查看依据");
+    summary.click();
+    expect(details.open).toBe(true);
     await vi.waitFor(() => expect(container.querySelectorAll(".chat-evidence a")).toHaveLength(1));
     expect(summarize).toHaveBeenCalledExactlyOnceWith({ entity_ids: ["er:weapon:42"] });
     const link = container.querySelector<HTMLAnchorElement>(".chat-evidence a")!;
@@ -381,6 +395,12 @@ describe("answer chat page", () => {
     expect(link.target).toBe("_blank");
     expect(link.rel).toContain("noopener");
     expect(container.textContent).not.toContain("Not cited");
+    summary.click();
+    expect(details.open).toBe(false);
+    summary.click();
+    expect(details.open).toBe(true);
+    expect(details.querySelector("a")).toBe(link);
+    expect(summarize).toHaveBeenCalledTimes(1);
     dispose();
   });
 

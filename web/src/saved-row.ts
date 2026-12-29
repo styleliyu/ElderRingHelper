@@ -1,3 +1,4 @@
+import { button, element } from "./dom";
 import type { EntrySummaryItem, ModItemPreview } from "./api/types";
 import { isComparableType } from "./compare-fields";
 import { entryThumbnail } from "./components/entry-image";
@@ -7,14 +8,7 @@ import { entryLabel, readableEntryText } from "./saved-label";
 import { savedSource, type SavedCompare, type SavedDatasets, type SavedPageOptions } from "./saved-context";
 import { savedTarget, savedTypeLabel } from "./saved-query";
 
-export function element<K extends keyof HTMLElementTagNameMap>(
-  tag: K, className: string, text?: string,
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
+export { element };
 
 type Summary = EntrySummaryItem & { mod_item?: ModItemPreview | null };
 
@@ -34,6 +28,7 @@ export function savedRow(
   const text = element("div", "saved-item__text");
   const link = element("a", "saved-item__link", initialLabel);
   link.href = href;
+  link.dataset.saved = [owner, item.kind, item.id].join();
   const meta = element("div", "saved-item__meta");
   const source = element("span", "saved-item__source");
   meta.append(source);
@@ -42,14 +37,15 @@ export function savedRow(
   info.append(text);
 
   const actions = element("div", "record-actions");
+  let jump: HTMLAnchorElement | undefined;
   if (resume) {
-    const jump = element("a", "button button--quiet saved-resume", t("回到保存页", "Resume"));
+    jump = element("a", "button button--quiet saved-resume", t("回到保存页", "Resume"));
     jump.href = resume;
+    jump.dataset.saved = "!" + link.dataset.saved;
     jump.setAttribute("aria-label", t(`回到「${initialLabel}」的保存页`, `Resume “${initialLabel}”`));
     actions.append(jump);
   }
-  const remove = element("button", "button button--quiet saved-remove", t("移除", "Remove"));
-  remove.type = "button";
+  const remove = button(t("移除", "Remove"), undefined, "button button--quiet saved-remove");
   actions.append(remove);
   row.append(info, actions);
 
@@ -85,7 +81,7 @@ export function savedRow(
     row.classList.add("saved-item--unavailable");
     link.removeAttribute("href");
     link.setAttribute("aria-disabled", "true");
-    actions.querySelector(".saved-resume")?.remove();
+    jump?.remove();
     compareControl?.remove();
     meta.append(element("span", "saved-item__status", reason));
     indexText();
@@ -136,6 +132,7 @@ export function savedRow(
   setSources();
   return {
     item, owner, row, remove, sources, applySummary, unavailable, setSources,
+    get available() { return active; },
     get label() { return link.textContent || initialLabel; },
     get sourceLabel() { return source.textContent || ""; },
     get filterType() { return item.kind === "search" ? "search" : entryType || "other"; },

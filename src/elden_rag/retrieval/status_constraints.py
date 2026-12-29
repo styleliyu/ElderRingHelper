@@ -17,11 +17,23 @@ _EN = "|".join(map(re.escape, ENGLISH_STATUSES))
 _BUILDUP = r"(?:积累|累积|累计)(?:值|量)?"
 _STATUS = rf"(?:(?:{_CN})(?:\s*{_BUILDUP})?|(?:{_EN})(?:\s+build[ -]?up)?\b)"
 _ALL = rf"(?:异常(?:状态)?|状态异常){_BUILDUP}|status(?: effect)? build[ -]?up\b"
+_SHORT_ALL = re.compile(
+    r"(不带|没有|无|不含|不能有|不能带|不附带|不要带?|排除)(?:任何|任意)?(?:异常状态|状态异常|异常)(?:效果)?"
+    r"(?!的?(?:抗性|耐性|伤害|免疫|恢复|减免|积累|累积|累计))"
+    r"(?=$|[，,；;。？！!?]|的|且|并|也|但)"
+)
+_LIST = rf"(?:{_CN})(?:\s*{_BUILDUP})?(?:\s*(?:、|和|与|及|以及|或(?:者)?)\s*(?:{_CN})(?:\s*{_BUILDUP})?){{0,6}}"
+_POST_NEGATIVE = re.compile(
+    rf"(?P<items>{_LIST}|{_ALL})\s*(?:全?都|均|一律)?\s*"
+    r"(?P<negative>不要|排除|不能有|不能带|不可以有|不带|不能附带|没有|为零)"
+    r"(?=$|[\s，,。！？?；;（）()]|的|且|并|也|但)"
+)
 _SUBJECT = re.compile(rf"{_CN}|(?:{_EN})\b|{_ALL}", re.I)
 _PHRASE = re.compile(
-    r"(?:(?P<exclude>(?:排除|不要|别(?=带|附带|含))(?:已知)?(?:会|能)?(?:附带|带|含|造成)?有?的?"
+    r"(?:(?P<exclude>(?:排除|不想要|不想带|不要|别(?=有|带|附带|含))(?:已知)?(?:会|能)?(?:附带|带|含|造成)?有?的?"
     r"|\b(?:excluding|exclude)(?:\s+those with)?(?:\s+any)?(?:\s+known)?\s+)"
-    r"|(?P<absent>没有|无|不(?:会|能)?(?:附带|带|含|造成|引发|施加|产生)有?|不(?=自带|天生带|原生带)"
+    r"|(?P<absent>没有|无|不能有|不可以有|不具有|不具备|没(?:附带|带|含)有?|"
+    r"不(?:会|能|可以)?(?:附带|附加|带|含|造成|引发|施加|产生)有?|(?:不|没)(?=自带|天生带|原生带)"
     r"|\b(?:without|no|zero|neither|(?:do|does)(?: not|n['’]t) (?:cause|inflict|have))\s+)"
     r"|(?P<present>(?<![自生不])(?:附带|带|含)有?|(?<![没不所带])有|(?:会|能)?(?:造成|施加|引发|产生)"
     r"|\b(?:with|have|has|inflicts?|causes?|apply|applies)\s+))"
@@ -43,9 +55,12 @@ _ZERO = re.compile(
 )
 _TAIL = re.compile(
     r"\s*(?:$|[?？。！!，,、;；()（）.]|的|且|也|以及|和|与|及|或者|或|并|但|而|同时|还|吗|呢"
+    r"|强化|满强化|\+\s*\d|重量|力量|灵巧|智力|信仰|感应"
     r"|(?:and|or|but|nor|with|without|excluding|that|which|at|in|on|for)\b)", re.I,
 )
-_NEGATED = re.compile(r"(?:不|并非|不是|未|不要|没有|无法|不能|不会|\bnot|\bnever|\bno)\s*$", re.I)
+_NEGATED = re.compile(
+    r"(?:不|并非|不是|未|不要|没|没有|无法|不能|不会|不想|无需|不需要|排除|除了|\bnot|\bnever|\bno)\s*$", re.I,
+)
 _UNRESOLVED = re.compile(
     r"\s*(?:、|和|与|及|以及|and\s+|nor\s+)\s*"
     rf"(?P<item>毒|腐败|死咒|[\u4e00-\u9fff]{{1,6}}{_BUILDUP}|(?:no )?[a-z]+ build[ -]?up)", re.I,
@@ -88,7 +103,12 @@ def _series(match: re.Match[str]) -> tuple[int, list[str], str]:
 def _expand(match: re.Match[str]) -> tuple[int, str, str]:
     text, end = match.string, match.end()
     present = bool(match["present"])
-    loose = bool(match["exclude"] or match["known"])
+    exclusion = (match["exclude"] or "").casefold()
+    known = (match["known"] or "").casefold()
+    loose = (
+        exclusion.startswith("exclu") or known.startswith("known")
+        or exclusion.startswith("排除") and "已知" in exclusion + known
+    )
     before = text[:match.start()]
     if _NEGATED.search(before) or (match["innate"] and loose) or (present and match["known"]):
         return end, match[0], _UNCLEAR
@@ -100,6 +120,8 @@ def _expand(match: re.Match[str]) -> tuple[int, str, str]:
     end, names, join = _series(match)
     if not names or (match["all"] and re.search(r"除了|除外|\bexcept\b", text, re.I)):
         return end, text[match.start():end], _UNCLEAR
+    if re.match(r"\s*的?\s*(?:抗性|耐性|伤害|免疫|图案|纹路)", text[end:]):
+        return end, text[match.start():end], "" if present else _UNCLEAR
     if not present and (unknown := _UNRESOLVED.match(text, end)):
         if not (_NEXT.match(text, end) or _PHRASE.match(text, unknown.start("item"))):
             return end, text[match.start():end], _UNCLEAR
@@ -113,7 +135,7 @@ def _expand(match: re.Match[str]) -> tuple[int, str, str]:
     elif present:
         prefix, suffix = "", ">0"
     else:
-        prefix, suffix = ("排除" if loose else "不带"), ""
+        prefix, suffix = ("排除已知" if loose else "不带"), ""
     # A shared negation scopes the whole list. An explicit second negation
     # starts its own predicate, so "without A or without B" remains a choice.
     phrase = join.join(prefix + name + "积累" + suffix for name in names)
@@ -124,7 +146,7 @@ def _expand(match: re.Match[str]) -> tuple[int, str, str]:
 
 def status_constraints(text: str, *, named_weapon: bool) -> tuple[str, str]:
     """Return canonical phrases and a clarification for ambiguous negatives."""
-    if not _SUBJECT.search(text):
+    if not (_SUBJECT.search(text) or _SHORT_ALL.search(text)):
         return text, ""
     text = re.sub(rf"有无(?=(?:自带|天生带)?(?:{_CN}))", "有", text)
     text = _ZERO.sub(lambda m: "无异常积累" if m["all"] else m["field"] + "=0", text)
@@ -132,6 +154,18 @@ def status_constraints(text: str, *, named_weapon: bool) -> tuple[str, str]:
     issue = ""
     previous = 0
     equipment = named_weapon or any(word in text for word in _TARGETS) or has_english_target(text, _TARGETS)
+    if equipment:
+        text = _SHORT_ALL.sub(r"\1异常积累", text)
+
+        def post_negative(match: re.Match[str]) -> str:
+            nonlocal issue
+            if re.search(r"(?:带|有|无|含|不|不要|造成|排除|不是|并非|自带)\s*$", match.string[:match.start()]):
+                issue = _UNCLEAR
+                return match[0]
+            prefix = "排除" if match["negative"] in {"不要", "排除"} else "不带"
+            return prefix + match["items"]
+
+        text = _POST_NEGATIVE.sub(post_negative, text)
     if equipment and _UNKNOWN.search(text):
         return text, _UNCLEAR
     lead = _PHRASE.match(text.lstrip())
@@ -146,5 +180,5 @@ def status_constraints(text: str, *, named_weapon: bool) -> tuple[str, str]:
         previous = end
         issue = issue or warning
     if not result:
-        return text, ""
+        return text, issue
     return "".join((*result, text[previous:])), issue

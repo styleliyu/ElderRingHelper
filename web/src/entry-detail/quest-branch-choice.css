@@ -1,0 +1,67 @@
+.quest-branches > .questline-list:has(.quest-route-pick) {
+  display: grid;
+  gap: .4rem;
+}
+.quest-branches .quest-branch:has(> .quest-route-pick) {
+  grid-template-columns: max-content minmax(0, max-content) minmax(max-content, 1fr);
+  column-gap: .65rem;
+}
+.quest-branches .quest-branch--direct:has(> .quest-route-pick) {
+  grid-template-columns: minmax(0, max-content) minmax(max-content, 1fr);
+}
+.quest-branch:has(> .quest-route-pick) > a { min-inline-size: 0; }
+.quest-branch:has(> .quest-route-pick) > small { grid-column-end: -1; }
+.quest-reading .quest-branch > .quest-route-pick {
+  grid-column: -2;
+  grid-row: 1;
+  justify-self: start;
+  gap: .38em;
+  appearance: none;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  min-inline-size: 4.5em;
+  min-block-size: 2rem;
+  padding: .15rem .15em;
+  color: var(--color-muted);
+  white-space: nowrap;
+  font: 500 .83rem/1.5 var(--font-body);
+}
+.quest-route-pick[hidden] { display: none; }
+.quest-reading .quest-branches .quest-route-back { justify-self: start; font-size: .85rem; }
+.questline-stage[data-quest-route="other"] .quest-step__index { color: var(--color-muted); border-color: var(--color-line-strong); }
+.quest-route-pick::before {
+  content: "";
+  flex: none;
+  inline-size: .85em;
+  block-size: .85em;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+}
+.quest-reading .quest-branch > .quest-route-pick:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  color: var(--color-accent-strong);
+}
+.quest-route-pick[aria-pressed="true"]::before {
+  background: radial-gradient(circle, currentColor 40%, transparent 45%);
+}
+.quest-reading .quest-branch[data-route-selected] > a {
+  text-decoration: underline;
+  text-underline-offset: .27em;
+}
+.questline-stage[data-quest-route="chosen"] .quest-step__index {
+  border-color: var(--color-accent-strong);
+  box-shadow: 0 0 0 .18rem var(--color-accent-soft);
+}
+@media (pointer: coarse), (max-width: 40rem) {
+  .quest-reading .quest-branch > .quest-route-pick { min-block-size: 2.75rem; }
+}
+@container quest-article (max-width: 32rem) {
+  .quest-branches .quest-branch:has(> .quest-route-pick) { column-gap: .4rem; }
+  .quest-branches .quest-branch--direct:has(> .quest-route-pick),
+  .quest-branches .questline-list--exclusive .quest-branch:has(> .quest-route-pick) {
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+  .questline-list--exclusive .quest-branch:has(> .quest-route-pick) > .quest-branch__kind { display: none; }
+  .questline-list--exclusive .quest-branch:has(> .quest-route-pick) > a { grid-column: 1; }
+  .questline-list--exclusive .quest-branch:has(> .quest-route-pick) > small { grid-column: 1 / -1; }
+}

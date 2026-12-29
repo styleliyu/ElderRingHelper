@@ -1,4 +1,5 @@
 import { itemScopes, itemTypes, methods, type RouteClue } from "../api/map-routes";
+import { element } from "../dom";
 import { displayEntryNames, t } from "../i18n";
 import { acquisitionHash, entryHash } from "../router";
 import type { Basemap, WorldLayer } from "./world-tiles";
@@ -7,6 +8,8 @@ export interface Landmark {
   entity_id: string;
   name: string;
   name_en: string | null;
+  disambiguation_hint?: string;
+  disambiguation_hint_en?: string;
   entity_type: typeof itemTypes[number] | "location";
   scope: typeof itemScopes[number];
   kind: "place" | "item_reference" | "grace";
@@ -44,6 +47,10 @@ export function positions(value: unknown, map: Basemap, graces = false): Landmar
       || (row.region !== null && typeof row.region !== "string") || !itemScopes.includes(row.scope)
       || !Number.isSafeInteger(row.route_total) || row.route_total < 0
       || !Number.isFinite(row.x) || !Number.isFinite(row.y) || row.x < 0 || row.y < 0 || row.x >= 10496 || row.y >= 10496) return;
+    if (row.disambiguation_hint !== undefined || row.disambiguation_hint_en !== undefined) {
+      if (row.kind !== "place" || [row.disambiguation_hint, row.disambiguation_hint_en]
+        .some(label => typeof label !== "string" || !label.trim() || label.length > 384)) return;
+    }
     if (graces) {
       if (row.kind !== "grace" || row.entity_type !== "location" || !row.route_total
         || typeof row.grace_id !== "string" || !/^[a-f0-9]{64}$/.test(row.grace_id)) return;
@@ -77,18 +84,22 @@ export const title = (row: Landmark) => displayEntryNames(row.name, row.name_en)
 export const typeName = (row: Landmark) => row.kind === "place" ? t("地点", "Place")
   : row.kind === "grace" ? t("赐福", "Site of Grace") : t("物品参照", "Item reference");
 
-/** Keep directions relative to other results with the same name, even when panning hides one of them. */
-export function directions(points: readonly Landmark[]) {
+/** Use the entire result set so panning or paging never changes a pair's relative direction. */
+export function pointHints(points: readonly Landmark[]) {
   const groups = new Map<string, Landmark[]>();
+  const labels = new Map<Landmark, string>();
   for (const p of points) {
+    if (p.disambiguation_hint && p.disambiguation_hint_en) {
+      labels.set(p, t(p.disambiguation_hint, p.disambiguation_hint_en));
+    }
     const name = [p.layer, p.kind, title(p)].join("/");
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name)!.push(p);
   }
-  const labels = new Map<Landmark, string>();
   for (const group of groups.values()) {
     if (group.length !== 2) continue;
     const a = group[0]!, b = group[1]!;
+    if (labels.get(a) !== labels.get(b)) continue;
     if (a.x === b.x && a.y === b.y) continue;
     const east = Math.abs(a.x - b.x) > Math.abs(a.y - b.y);
     const first = east ? a.x < b.x : a.y < b.y;
@@ -127,31 +138,40 @@ export function cluster(rows: readonly Landmark[], view: Camera, active?: string
   return spots;
 }
 
-export function markerLink(point: Landmark, build?: string) {
-  const card = document.createElement("div");
-  card.className = "world-card";
-  const type = document.createElement("span");
-  type.textContent = typeName(point);
-  const name = document.createElement("a");
-  name.textContent = title(point);
+export function pinQuery(point: Landmark, filters?: URLSearchParams) {
+  const query = new URLSearchParams(filters);
+  if (point.grace_id) query.set("grace_id", point.grace_id);
+  else query.set(point.kind === "place" ? "place_id" : "entity_id", point.entity_id);
+  return query;
+}
+
+export function markerLink(point: Landmark, build?: string, filters?: URLSearchParams, hint?: string) {
+  const card = element("div", "world-card");
+  const type = element("span", "", typeName(point));
+  const name = element("a", "", title(point));
   name.href = entryHash(point.entity_id);
   name.dataset.routeKey = "pin/" + key(point);
-  const open = document.createElement("a");
-  open.textContent = t("查看词条", "Entry");
+  const open = element("a", "", t("查看词条", "Entry"));
   open.href = name.href;
   card.append(type, name);
   if (point.named_only && build && point.named_references?.length === 1) {
     const ref = point.named_references[0]!;
     open.textContent = t("查看出处", "Source");
     open.href = ref.acquisition_id ? acquisitionHash(ref.member_id, ref.acquisition_id, build) : entryHash(ref.member_id);
-  } else if (point.grace_id) {
-    open.textContent = t("附近物品", "Nearby items");
-    open.href = "#/map?grace_id=" + point.grace_id;
+    if (ref.acquisition_id && open.hash.includes("&record=")) {
+      open.dataset.acquisitionId = ref.acquisition_id;
+      open.dataset.build = build;
+    }
   } else if (point.route_total) {
-    open.textContent = point.kind === "place" ? t("相关物品", "Items") : t("获取方式", "Sources");
-    open.href = "#/map?" + new URLSearchParams([[point.kind === "place" ? "place_id" : "entity_id", point.entity_id]]);
+    open.textContent = point.grace_id ? t("附近物品", "Nearby items")
+      : point.kind === "place" ? t("相关物品", "Items") : t("获取方式", "Sources");
+    open.href = "#/map?" + pinQuery(point, filters);
   }
   open.dataset.routeKey = "pin-more/" + key(point);
+  if (hint) {
+    name.append(element("small", "", hint));
+    open.setAttribute("aria-label", [open.textContent, title(point), hint].join(" · "));
+  }
   card.append(open);
   return card;
 }

@@ -1,3 +1,4 @@
+import { button as makeButton, element } from "../dom";
 import type { ApiClient } from "../api/client";
 import { isEn, t } from "../i18n";
 import { mountFeedbackForm } from "../feedback/form";
@@ -15,8 +16,8 @@ export function mountEntryFeedback(
   let disposeForm: (() => void) | undefined;
   const shortcuts: HTMLButtonElement[] = [];
   const mount = (): void => {
-    const disclosure = document.createElement("details"); disclosure.className = "entry-feedback";
-    const summary = document.createElement("summary"); summary.textContent = t("提交词条修正意见", "Suggest a Correction");
+    const disclosure = element("details", "entry-feedback");
+    const summary = element("summary", undefined, t("提交词条修正意见", "Suggest a Correction"));
     disclosure.append(summary); root.append(disclosure);
     disposeForm = mountFeedbackForm(disclosure, {
       makePayload: (content, reference_urls) => ({ schema_version: 1 as const, entity_id: entityId, build_id: buildId, content, reference_urls }),
@@ -25,10 +26,11 @@ export function mountEntryFeedback(
     for (const section of sections) {
       const title = section.querySelector("h2")?.textContent;
       if (!title) continue;
-      const shortcut = document.createElement("button");
-      shortcut.className = "button button--quiet correction-shortcut";
-      shortcut.type = "button";
-      shortcut.textContent = isEn() ? `Report issue in ${title}` : `纠正${title}`;
+      const shortcut = makeButton(
+        isEn() ? `Report issue in ${title}` : `纠正${title}`,
+        undefined,
+        "button button--quiet correction-shortcut",
+      );
       shortcut.onclick = () => {
         disclosure.open = true;
         const field = disclosure.querySelector<HTMLTextAreaElement>('[name="feedback-content"]');

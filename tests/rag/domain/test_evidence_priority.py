@@ -1,6 +1,16 @@
 from elden_rag.domain.evidence_priority import EvidencePriority
+from elden_rag.domain.text_sources import native_text_prefix
 from elden_rag.domain import tokenization
 from elden_rag.retrieval import tokenization as original
+
+
+def test_native_text_ownership_requires_every_component_in_the_same_fmg_family() -> None:
+    assert native_text_prefix("WeaponInfo2_dlc02.fmg+WeaponName+WeaponCaption.fmg") == "weapon"
+    assert native_text_prefix("ArtsEffect_dlc01") == "skill"
+    assert native_text_prefix("NpcDialog.fmg") == "npc"
+    for bad in ("", "PlaceName+", "WeaponName+GoodsName", "GoodName", "GoodsInfo3", "WeaponInfo_dlc03",
+                "Item/GoodsName.fmg", "ArtsName.fmg.fmg", "NpcDialogXfmg", "npcDialog"):
+        assert native_text_prefix(bad) is None
 
 
 def test_order_is_shared_by_projected_titles_and_hydrated_evidence() -> None:

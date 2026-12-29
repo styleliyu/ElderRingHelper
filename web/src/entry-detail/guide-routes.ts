@@ -1,3 +1,4 @@
+import { element, textLink } from "../dom";
 import type { EntryDetailResponse } from "../api/types";
 import { datasetIds } from "../dataset-selection";
 import { ACQUISITION_LABELS_EN, t } from "../i18n";
@@ -20,10 +21,8 @@ export function guideRoutes(detail: EntryDetailResponse, dataset: string, ids: r
   const selected = datasetIds(ids);
   if (!selected.includes(dataset)) selected.unshift(dataset);
   const seen = new Set<string>();
-  const nav = document.createElement("nav");
-  nav.className = "guide-routes";
-  const title = document.createElement("span");
-  title.textContent = t("同地区获取", "More in this region");
+  const nav = element("nav", "guide-routes");
+  const title = element("span", undefined, t("同地区获取", "More in this region"));
   title.setAttribute("aria-hidden", "true");
   nav.setAttribute("aria-label", title.textContent);
   nav.append(title);
@@ -37,10 +36,11 @@ export function guideRoutes(detail: EntryDetailResponse, dataset: string, ids: r
     const hash = "#/search?" + query.toString();
     if (seen.has(hash)) continue;
     seen.add(hash);
-    const link = document.createElement("a");
-    link.className = "text-link guide-route";
-    link.href = selectionHref(dataset, selected, hash);
-    link.textContent = t(`${LABELS[region]} · ${LABELS[method]}`, `${region} · ${ACQUISITION_LABELS_EN[method]}`);
+    const link = textLink(
+      selectionHref(dataset, selected, hash),
+      t(`${LABELS[region]} · ${LABELS[method]}`, `${region} · ${ACQUISITION_LABELS_EN[method]}`),
+      "text-link guide-route",
+    );
     link.title = t("筛选同地区、同途径获取的物品", "Find items in this region with the same acquisition method");
     nav.append(link);
   }

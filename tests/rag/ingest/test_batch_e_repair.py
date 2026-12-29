@@ -1,6 +1,7 @@
 """Batch E regression tests: mechanic whitelist, THT-specific params, and precision Diff."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -151,7 +152,7 @@ def test_mechanic_fullstack_whitelist_and_detail_rendering(tmp_path: Path) -> No
     # 2. Schema v2 entry_enrichments CHECK constraint accepts kind='mechanic'
     schema_sql = Path("src/elden_rag/storage/schema_v2.sql").read_text(encoding="utf-8")
     db_path = tmp_path / "schema_check.sqlite3"
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn, conn:
         conn.executescript(schema_sql)
         conn.execute(
             "INSERT INTO build_manifest VALUES ('b1', 2, 'sha', '{}')"
@@ -207,8 +208,24 @@ def test_mechanic_fullstack_whitelist_and_detail_rendering(tmp_path: Path) -> No
     assert "weapon" not in kinds
     assert detail.image is None
 
-    html_doc = _render_entry_html(
+    restricted = _render_entry_html(
         detail_dict=detail.model_dump(mode="json"),
+        dataset_id="the-hollow-throne",
+        base_url="https://example.test",
+        lang="zh",
+    )
+    assert "赐福万能商人" in restricted
+    assert "机制规则" not in restricted
+    assert "仅大赐福或候王礼拜堂赐福可重新开启" not in restricted
+
+    # Exercise the same rendering contract with an independently authored fixture.
+    authored = detail.model_dump(mode="json")
+    section = next(s for s in authored["sections"] if s["kind"] == "mechanic")
+    assert section["source_refs"][0]["usage_restrictions"] == "local-full"
+    assert "仅大赐福或候王礼拜堂赐福可重新开启" in section["data"]["rules"][0]["description"]
+    section["source_refs"] = [{"source_id": "fixture:editorial-rule", "kind": "fact"}]
+    html_doc = _render_entry_html(
+        detail_dict=authored,
         dataset_id="the-hollow-throne",
         base_url="https://example.test",
         lang="zh",

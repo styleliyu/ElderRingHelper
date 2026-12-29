@@ -7,7 +7,7 @@ import math
 import operator
 from typing import Any
 
-from elden_rag.domain.acquisition import sanitize_acquisition_dict
+from elden_rag.domain.acquisition import disputed_acquisition_field, sanitize_acquisition_dict
 from elden_rag.retrieval.acquisition_language import canonical_region
 from elden_rag.retrieval.base import SearchRequest, normalize_query
 
@@ -77,7 +77,12 @@ class RouteQuery:
     def metadata_matches(self, row: Mapping[str, Any]) -> bool:
         if self.methods and row.get("acquisition_type") not in self.methods:
             return False
+        if not self.regions and not self.location:
+            return True
         if self.regions and canonical_region(row.get("region") or "") not in self.regions:
+            return False
+        disputed = disputed_acquisition_field(row)
+        if (self.regions and disputed == "region") or (self.location and disputed == "location"):
             return False
         if not self.location:
             return True

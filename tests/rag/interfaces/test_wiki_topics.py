@@ -310,6 +310,20 @@ def test_collections_keep_editorial_order_and_exact_dataclass_fields_outside_the
     assert set(schema["Chapter"]["properties"]) == set(asdict(PART))
 
 
+def test_article_backlinks_only_read_their_own_collections(local):
+    client, _, calls = local
+    first = PART.entries[0]
+    result = _get(client, COLLECTIONS, params={"article": first})
+    assert result["items"] == [json.loads(json.dumps(asdict(BOOK)))]
+    assert _get(client, COLLECTIONS, params={"article": "er:weapon:999"})["items"] == []
+    for path in (ROOT, OFFERS, CHOICES, ACQUISITIONS):
+        _get(client, path, 422, params={"article": first})
+    for params in ({"article": "../bad"}, {"article": "er:weapon:1", "extra": ""},
+                   [("article", first), ("article", first)]):
+        _get(client, COLLECTIONS, 422, params=params)
+    assert not calls
+
+
 @pytest.mark.parametrize("invalid", [
     None, {"title": "private"}, replace(BOOK, slug="../private"), replace(BOOK, title=" "),
     replace(BOOK, slug="2-invalid"), replace(BOOK, slug="a" * 73), replace(BOOK, title="🪐" * 193),

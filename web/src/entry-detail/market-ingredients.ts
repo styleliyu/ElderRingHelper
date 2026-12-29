@@ -1,3 +1,4 @@
+import { componentElement } from "../dom";
 import { t } from "../i18n";
 import type { BasketItem, BasketProduct } from "./merchant-basket";
 import "./market-ingredients.css";
@@ -24,12 +25,7 @@ type Market = { list: readonly BasketProduct[]; version: string; revision: strin
 type Plan = { readonly size: number; replace(items: readonly BasketItem[]): boolean };
 const MAX_QUANTITY = 9999;
 
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, part: string, text?: string) {
-  const element = document.createElement(tag);
-  element.className = "market-ingredients__" + part;
-  if (text) element.textContent = text;
-  return element;
-}
+const node = componentElement("market-ingredients");
 
 function validText(value: string): boolean {
   return typeof value === "string" && !!value && value === value.trim() && !/[\p{Cc}\p{Cs}]/u.test(value);
@@ -193,7 +189,7 @@ export function marketIngredients(
   if (items.length) section.append(verified);
   if (unknown.childElementCount > 3) {
     const extra = node("details", "extra");
-    extra.append(node("summary", "summary", t("货源未核实 · ", "Unverified ingredients · ") + unknown.childElementCount), unknown);
+    extra.append(node("summary", "summary", t("货源未核实", "Unverified ingredients")), unknown);
     section.append(extra);
   } else if (unknown.childElementCount) section.append(unknown);
   const valid = items.length && Number.isSafeInteger(total);

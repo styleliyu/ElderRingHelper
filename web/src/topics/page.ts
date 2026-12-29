@@ -1,22 +1,31 @@
 import type { ApiClient } from "../api/client";
 import type { EntrySummaryItem } from "../api/types";
 import type { TopicSummary } from "../api/wiki-topics";
+import { button } from "../dom";
 import { mountEntryFeedback } from "../entry-detail/feedback";
 import { mountReader } from "../entry-detail/reader";
-import { topicTitle, topicTotals } from "../home/topics";
+import { topicTitle } from "../home/topics";
 import { t } from "../i18n";
 import { resolveRoute, topicHash, type TopicKey } from "../router";
 import { renderCollections } from "./collections";
-import { icon, node, paintIcons, showGroup } from "./details";
+import { control, icon, node, paintIcons, showGroup } from "./details";
 import { filterGroups, kindName, scopeName, topicGroups, type Topic } from "./index";
+import { markCurrent, plainClick, topicActive, topicPosition } from "./position";
+import { mountQuestItems } from "./quest-items";
+import { readDirectory, type QuestDirectory } from "../api/quest-directory";
+import { directoryGroups, questTabs } from "./quest-directory";
 import "./page.css";
 import "./tiles.css";
 
-interface TopicView {
+export interface TopicView {
   id: TopicKey;
   build: string;
   selected: string;
   focus?: string;
+  toolbar?: "language" | "library";
+  expanded?: boolean;
+  filter?: { group: string; term: string; scope?: string; kind?: string; method?: string };
+  top?: number;
   y: number;
   offset: number;
 }
@@ -25,47 +34,42 @@ export interface TopicOptions {
   api: ApiClient;
   topic: TopicKey;
   readingOnly?: boolean;
+  questDirectory?: boolean;
   from?: string;
+  homeHref?: string;
   query: URLSearchParams;
+  initialMain?: Element | null;
   feedback: Promise<boolean>;
+  onPosition?(save: (locale?: boolean) => void): void;
   read(): TopicView | undefined;
   write(view: TopicView, hash: string): void;
   openItem(hash: string, acquisitionId: string, build: string): void;
 }
 
-function control(cls: string, title: string, entries: string[], label: (id: string) => string, value: string | null) {
-  const select = node("select", cls);
-  select.setAttribute("aria-label", title);
-  select.add(new Option(title, ""));
-  for (const key of new Set(entries)) select.add(new Option(label(key), key));
-  if (value && entries.includes(value)) select.value = value;
-  return select;
-}
-
 function navigation(copy: string, label: string) {
-  const button = node("button", "button button--secondary", copy);
-  button.type = "button";
-  button.setAttribute("aria-label", label);
-  return button;
+  const arrow = button(copy, undefined, "button button--secondary");
+  arrow.ariaLabel = label;
+  return arrow;
 }
 
-function renderTopic(root: HTMLElement, data: Topic, options: TopicOptions, signal: AbortSignal) {
+function renderTopic(root: HTMLElement, data: Topic | QuestDirectory, options: TopicOptions, signal: AbortSignal) {
   const { api, query } = options;
   const exchanges = data.id === "remembrances";
-  const groups = topicGroups(data);
+  const directory = data.id === "directory";
+  const groups = directory ? directoryGroups(data) : topicGroups(data);
   const filter = node("div", "topic-filters");
   const search = node("input", "topic-search");
   search.type = "search";
   search.maxLength = 128;
-  search.placeholder = exchanges ? t("搜索追忆或奖励", "Find a Remembrance or reward")
+  search.ariaLabel = search.placeholder = directory ? "查人物、步骤或提醒" : exchanges ? t("搜索追忆或奖励", "Find a Remembrance or reward")
     : t("搜索人物、任务或分支", "Find a character, quest or branch");
-  search.setAttribute("aria-label", search.placeholder);
   search.value = (query.get("q") ?? "").slice(0, search.maxLength);
   const scope = control("topic-scope", t("全部范围", "All regions"), groups.map(group => group.scope), scopeName, query.get("scope"));
-  const kind = control("topic-kind", exchanges ? t("全部奖励类型", "All reward types") : t("全部分支类型", "All branch types"),
+  const kind = directory ? control("topic-kind", "全部步骤", ["warning", "exclusive", "failure"],
+    key => key === "warning" ? "有提醒" : kindName(key), query.get("kind"))
+    : control("topic-kind", exchanges ? t("全部奖励类型", "All reward types") : t("全部分支类型", "All branch types"),
     groups.flatMap(group => group.options.map(row => row.kind)), kindName, query.get("kind"));
-  const clear = node("button", "button button--quiet", t("重置", "Reset"));
-  clear.type = "button";
+  const clear = button(t("重置", "Reset"));
   filter.append(search, scope, kind, clear);
 
   const content = node("div", "topic-layout");
@@ -74,137 +78,100 @@ function renderTopic(root: HTMLElement, data: Topic, options: TopicOptions, sign
   const previous = navigation("←", t("上一组", "Previous group"));
   const next = navigation("→", t("下一组", "Next group"));
   const count = node("span", "topic-position");
-  count.setAttribute("role", "status");
+  count.role = "status";
   controls.append(previous, count, next);
-  const navTitle = exchanges ? t("选择追忆", "Choose a Remembrance") : t("选择关键步骤", "Choose a decision point");
   const picker = node("select", "topic-picker");
-  picker.setAttribute("aria-label", navTitle);
   const list = node("nav", "topic-list");
-  list.setAttribute("aria-label", navTitle);
+  picker.ariaLabel = list.ariaLabel = directory ? "选择人物支线" : exchanges ? t("选择追忆", "Choose a Remembrance") : t("选择关键步骤", "Choose a decision point");
   sidebar.append(controls, picker, list);
   const detail = node("section", "topic-detail");
   detail.setAttribute("aria-labelledby", "topic-selection");
+  const empty = node("div");
+  empty.role = "status";
   content.append(sidebar, detail);
-  root.append(filter, content);
+  root.append(filter, content, empty);
 
-  const prior = options.read();
-  let selected = query.get("pick") ?? "";
-  let rows = filterGroups(groups, search.value, scope.value, kind.value);
+  let rows: ReturnType<typeof filterGroups>;
+  let save: ReturnType<typeof topicPosition> | undefined;
   let disposeFeedback: (() => void) | undefined;
   let icons = new Map<string, EntrySummaryItem>();
-  const save = (focus?: string) => {
-    if (signal.aborted || api.datasetId !== data.dataset_id) return;
-    const query = new URLSearchParams();
-    if (search.value.trim()) query.set("q", search.value.trim());
-    if (scope.value) query.set("scope", scope.value);
-    if (kind.value) query.set("kind", kind.value);
-    if (selected) query.set("pick", selected);
-    options.write({
-      id: data.id, build: data.build_id, selected, focus, y: window.scrollY, offset: list.scrollTop,
-    }, topicHash(data.id, query));
-  };
 
-  function choose(id: string, persist = true) {
-    const position = Math.max(rows.findIndex(row => row.group.id === id), 0);
+  function choose(position = picker.selectedIndex) {
     const row = rows[position];
+    if (!row && sidebar.hidden) return save?.();
     disposeFeedback?.();
-    selected = row?.group.id ?? "";
-    previous.disabled = !position;
+    previous.disabled = position <= 0;
     next.disabled = position + 1 >= rows.length;
-    count.textContent = row ? `${position + 1} / ${rows.length}` : "0 / 0";
-    picker.value = selected;
+    controls.hidden = directory && rows.length <= 1;
     sidebar.hidden = !row;
-    content.classList.toggle("is-empty", !row);
+    count.textContent = `${position + 1} / ${rows.length}`;
+    picker.selectedIndex = position;
     if (!row) {
-      const message = node("h2", "", t("没有符合条件的记录", "No matching records"));
-      message.id = "topic-selection";
-      detail.replaceChildren(message, node("p", "topic-note", t("换个关键词或重置筛选。", "Try another name or reset the filters.")));
+      detail.replaceChildren(node("h2", "", t("没有符合条件的记录", "No matching records")),
+        node("p", "topic-note", t("换个关键词或重置筛选。", "Try another name or reset the filters.")));
+      empty.append(detail);
     } else {
-      for (const button of list.querySelectorAll("button")) {
-        if (button.value === selected) button.setAttribute("aria-current", "true");
-        else button.removeAttribute("aria-current");
-      }
-      const active = list.querySelector<HTMLElement>("[aria-current]");
-      if (active && list.clientHeight) {
-        const y = active.offsetTop;
-        if (y < list.scrollTop || y + active.offsetHeight > list.scrollTop + list.clientHeight) {
-          list.scrollTop = y - (list.clientHeight - active.offsetHeight) / 2;
-        }
-      }
+      if (empty.firstChild) content.append(detail);
+      const active = list.children[position] as HTMLButtonElement;
+      markCurrent(list, active);
+      const y = active.offsetTop;
+      const room = list.clientHeight - active.offsetHeight;
+      if (y < list.scrollTop || y > list.scrollTop + room) list.scrollTop = y - room / 2;
       showGroup(detail, row.group, row.matches, data.build_id);
-      detail.querySelector("h2")!.id = "topic-selection";
       paintIcons(detail, icons);
-      disposeFeedback = mountEntryFeedback(detail, api, row.group.article, data.build_id, [], options.feedback);
+      if (!directory) disposeFeedback = mountEntryFeedback(detail, api, row.group.article, data.build_id, [], options.feedback);
     }
-    if (persist) save();
+    detail.querySelector("h2")!.id = "topic-selection";
+    save?.();
   }
 
-  function update(persist = true) {
+  function update(selected = picker.value) {
     rows = filterGroups(groups, search.value, scope.value, kind.value);
     clear.disabled = !search.value && !scope.value && !kind.value;
     picker.replaceChildren();
     list.replaceChildren();
-    for (const { group } of rows) {
+    for (const [index, { group }] of rows.entries()) {
       const label = exchanges ? group.label : group.label + " · " + group.hint;
-      picker.add(new Option(label, group.id));
-      const button = node("button", "topic-row");
-      button.type = "button";
-      button.value = group.id;
+      picker.add(new Option(label, group.id, false, group.id === selected));
+      const row = button("", () => choose(index), "topic-row");
       const description = node("span", "topic-row-text");
       description.append(node("strong", "", group.label), node("small", "", group.hint));
-      button.append(icon(group.article, group.label, exchanges ? "item" : "character"), description);
-      if (group.scope === "dlc") button.append(node("small", "topic-dlc", "DLC"));
-      button.onclick = () => choose(group.id);
-      list.append(button);
+      row.append(icon(group.article, group.label, exchanges ? "item" : "character"), description);
+      if (group.scope === "dlc") row.append(node("small", "topic-dlc", "DLC"));
+      list.append(row);
     }
     paintIcons(list, icons);
-    choose(selected, persist);
+    choose();
   }
 
-  picker.onchange = () => choose(picker.value);
-  previous.onclick = () => choose(rows[picker.selectedIndex - 1]!.group.id);
-  next.onclick = () => choose(rows[picker.selectedIndex + 1]!.group.id);
+  picker.onchange = () => choose();
+  previous.onclick = () => choose(picker.selectedIndex - 1);
+  next.onclick = () => choose(picker.selectedIndex + 1);
   search.oninput = event => { if (!(event instanceof InputEvent && event.isComposing)) update(); };
   search.addEventListener("compositionend", () => update(), { signal });
   scope.onchange = kind.onchange = () => update();
   clear.onclick = () => {
-    scope.value = kind.value = search.value = selected = "";
-    update();
+    scope.value = kind.value = search.value = "";
+    update("");
     search.focus();
   };
-  detail.addEventListener("click", event => {
-    if (event.defaultPrevented || event.button || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
-    const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[data-topic-key]") : null;
-    if (!link) return;
-    save(link.dataset.topicKey);
-    if (link.dataset.acquisitionId) {
-      event.preventDefault();
-      options.openItem(link.hash, link.dataset.acquisitionId, data.build_id);
-    }
-  }, { signal });
   signal.addEventListener("abort", () => disposeFeedback?.(), { once: true });
-  update(false);
-  if (prior?.id === data.id && prior.build === data.build_id && prior.selected === selected && prior.focus) {
-    const target = [...detail.querySelectorAll<HTMLElement>("[data-topic-key]")].find(el => el.dataset.topicKey === prior.focus);
-    if (target) {
-      list.scrollTop = prior.offset;
-      target.focus({ preventScroll: true });
-      if (prior.y) window.scrollTo({ top: prior.y, behavior: "instant" });
-    }
-  }
+  update(query.get("pick") ?? "");
+  const view = directory ? "quests" : options.questDirectory && !exchanges ? "choices" : undefined;
+  save = topicPosition(detail, options, data.build_id, signal, { list, picker, search, scope, kind, view });
   const ids = groups.flatMap(group => [group.article, ...("rewards" in group.data
     ? group.data.rewards.map(reward => reward.entity_id) : [])]);
   void api.entrySummaries(ids, signal, data.build_id).then(result => {
-    if (signal.aborted || api.datasetId !== data.dataset_id) return;
+    if (!topicActive(api, signal)) return;
     icons = result;
     paintIcons(root, icons);
   }).catch(() => { /* Keep the labels and category symbols when icons cannot be loaded. */ });
+  return save;
 }
 
 function matchesIndex(topic: Topic, row: TopicSummary, build: string) {
-  return topic.id === row.id && topic.dataset_id === "eldenring" && topic.build_id === build
-    && topic.availability === row.availability && topic.items.length === row.total && topic.total === row.total
-    && topic.relation_total === row.relation_total && topic.article_total === row.article_total;
+  return topic.dataset_id === "eldenring" && topic.build_id === build && topic.items.length === row.total
+    && (["id", "availability", "total", "relation_total", "article_total"] as const).every(key => topic[key] === row[key]);
 }
 
 export function mountTopic(host: HTMLElement, options: TopicOptions): () => void {
@@ -213,16 +180,26 @@ export function mountTopic(host: HTMLElement, options: TopicOptions): () => void
   const { signal } = controller;
   const root = node("div", "topic-page");
   const back = node("a", "text-link topic-home", t("← 首页", "← Home"));
-  back.href = "#/home";
+  back.href = options.homeHref ?? "#/home";
+  if (options.homeHref) back.onclick = event => {
+    if (!plainClick(event)) return;
+    event.preventDefault();
+    history.back();
+  };
   const from = options.from;
+  let fromDirectory = false;
   if (typeof from === "string" && from.startsWith("#/")) {
     const { route } = resolveRoute(from);
-    if (route.kind === "entry" || route.kind === "search") {
+    if (route.kind === "entry" || route.kind === "search" || route.kind === "home" || route.kind === "topic") {
       back.href = from;
-      back.textContent = route.kind === "entry" ? t("← 返回词条", "← Back to entry") : t("← 返回搜索", "← Back to search");
+      if (route.kind === "topic") {
+        fromDirectory = route.topic === "collections" && !route.query.has("set");
+        back.textContent = fromDirectory ? t("← 专题目录", "← All topics") : t("← 上一专题", "← Previous topic");
+      }
+      if (route.kind === "entry") back.textContent = t("← 返回词条", "← Back to entry");
+      if (route.kind === "search") back.textContent = t("← 返回搜索", "← Back to search");
       back.onclick = event => {
-        if (event.defaultPrevented || event.button || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
-        if (history.state?.topicFrom === from) {
+        if (plainClick(event) && history.state?.topicFrom === from) {
           event.preventDefault();
           history.back();
         }
@@ -232,7 +209,7 @@ export function mountTopic(host: HTMLElement, options: TopicOptions): () => void
   const header = node("header", "topic-title");
   const title = node("h1", "", topicTitle(topic));
   const status = node("p", "topic-note");
-  status.setAttribute("role", "status");
+  status.role = "status";
   header.append(title, status);
   root.append(back, header);
   if (topic !== "collections" || options.query.has("set")) {
@@ -242,17 +219,19 @@ export function mountTopic(host: HTMLElement, options: TopicOptions): () => void
       host.replaceChildren(directory);
       return () => {};
     }
-    back.after(directory);
+    if (!fromDirectory) back.after(directory);
   }
   host.replaceChildren(root);
-  const current = () => !signal.aborted && api.datasetId === "eldenring";
+  const current = () => topicActive(api, signal);
   async function load() {
     if (!current()) return;
     status.textContent = t("正在读取专题…", "Loading topic…");
     try {
       if (topic === "collections") {
-        const build_id = await renderCollections(root, title, status, options, signal);
-        if (current() && build_id) mountReader(host, root, api, { build_id }, signal);
+        const main = host.closest("#main-content");
+        const initialMain = document.activeElement === main ? main : null;
+        const collection = await renderCollections(root, title, status, { ...options, initialMain }, signal);
+        if (current() && collection) mountReader(host, root, api, collection, signal, collection.rememberOrigin);
         return;
       }
       const index = await api.wikiTopics(signal);
@@ -262,18 +241,33 @@ export function mountTopic(host: HTMLElement, options: TopicOptions): () => void
         status.textContent = t("当前版本暂无可查记录。", "No records available in this edition.");
         return;
       }
+      const local = topic === "quest-choices" && options.questDirectory && !options.readingOnly && api.localReader?.();
+      if (local) {
+        const tab = questTabs(header, options.query, index.build_id);
+        if (tab === "items") {
+          status.remove();
+          mountQuestItems(root, { ...options, api: local }, index.build_id, signal);
+          return;
+        }
+        if (tab === "quests") {
+          const directory = await readDirectory(local, index.build_id, signal);
+          if (!current()) return;
+          status.remove();
+          renderTopic(root, directory, options, signal);
+          return;
+        }
+      }
       const data = await api.readTopic(topic, index.build_id, signal);
       if (!current()) return;
       if (!matchesIndex(data, row, index.build_id)) throw new Error("Topic index changed");
-      status.textContent = topicTotals(data);
-      renderTopic(root, data, options, signal);
-      mountReader(host, root, api, { build_id: data.build_id }, signal);
+      status.remove();
+      const rememberOrigin = renderTopic(root, data, options, signal);
+      mountReader(host, root, api, data, signal, rememberOrigin);
     } catch {
       if (!current()) return;
+      if (!status.parentElement) header.append(status);
       status.textContent = t("暂时无法读取当前版本的专题。", "This edition of the topic could not be loaded.");
-      const again = node("button", "button button--secondary", t("重试", "Retry"));
-      again.type = "button";
-      again.onclick = () => { again.remove(); void load(); };
+      const again = button(t("重试", "Retry"), () => { again.remove(); void load(); }, "button button--secondary");
       root.append(again);
     }
   }

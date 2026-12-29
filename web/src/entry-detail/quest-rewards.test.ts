@@ -16,7 +16,7 @@ const award: RewardStep = {
   quest_id: quest, quest_name: "支线名", quest_name_en: "Quest title",
   stage_id: quest + ":stage:s2", display_order: 2, title_zh: "收取奖励", title_en: "Collect the reward",
   script_verification_status: "conflicted", evidence_level: "reviewed_derivation",
-  reward_id: id, amount: 5, has_warning: true,
+  reward_id: id, relation: "reward", amount: 5, has_warning: true,
   branches: [{
     stage_id: quest + ":stage:s1", kind: "exclusive", label_zh: "伸出援手", label_en: "Help",
     evidence_level: "guide",
@@ -46,6 +46,24 @@ afterEach(() => {
 });
 
 describe("quest rewards from an item", () => {
+  it.each([true, false])("honours the reader's current position when the reward source arrives (jump=%s)", async allowed => {
+    const { api, detail } = start();
+    const container = document.createElement("main");
+    document.body.append(container);
+    const canReveal = vi.fn(() => allowed).mockReturnValueOnce(!allowed);
+    const dispose = mountEntryDetailPage(container, {
+      api: { ...api, entryDetail: async () => detail } as unknown as ApiClient,
+      navigate: vi.fn(), currentUrl: () => "http://localhost/", entityId: id,
+      query: new URLSearchParams("anchor=section-quest-rewards"),
+      canReveal, questRewardsAvailable: Promise.resolve(true),
+    });
+    try {
+      await vi.waitFor(() => expect(container.querySelector(".quest-rewards__step")).not.toBeNull());
+      expect(canReveal).toHaveBeenCalledTimes(2);
+      expect(document.activeElement === container.querySelector("#section-quest-rewards")).toBe(allowed);
+    } finally { dispose(); }
+  });
+
   it("links a mention-only item to the actual member and never labels it a reward", async () => {
     const { mount } = start({
       ...response, total: 0, availability: "empty", items: [], mentions: [{
@@ -102,8 +120,10 @@ describe("quest rewards from an item", () => {
       expect(route.entityId).toBe(actor);
       dispose();
       dispose = mountEntryDetailPage(container, { ...options, entityId: route.entityId, query: route.query });
-      await vi.waitFor(() => expect(container.querySelector(".quest-step[open] .quest-step__title")?.textContent)
+      await vi.waitFor(() => expect(container.querySelector(".questline-stage--current[aria-current=step] .quest-step__title")?.textContent)
         .toBe(award.title_zh));
+      expect(container.querySelector("details[data-section-kind=questline][open] [aria-current=step]")?.id)
+        .toBe(questStageAnchor(award.stage_id));
       expect(api.questRewards).toHaveBeenCalledOnce();
     } finally {
       dispose();
@@ -118,11 +138,12 @@ describe("quest rewards from an item", () => {
     await vi.waitFor(() => expect(attach).toHaveBeenCalledOnce());
     expect(api.questRewards).toHaveBeenCalledWith(id, response.build_id, abort.signal);
     const section = document.querySelector('[data-section-kind="quest_rewards"]')!;
+    expect(section.querySelector("h2")?.textContent).toBe("支线获取线索");
     expect(section.textContent).toContain("支线名 × 5");
-    expect(section.textContent).toContain("人物 · 审核推断 · 资料有分歧");
-    expect(section.textContent).toContain("互斥选择 · 攻略记录");
-    expect(section.textContent).toContain("这一步有注意事项");
-    expect(section.textContent).toContain("第 2 步 · 收取奖励");
+    expect(section.querySelector(".quest-rewards__basis")?.textContent).toBe("支线奖励 · 人物 · 据线索推测 · 触发条件说法不一");
+    expect(section.querySelector(".quest-rewards__branch")?.textContent).toBe("互斥选择 · 攻略提及 伸出援手");
+    expect(section.querySelector(".quest-rewards__warning")?.textContent).toBe("请先看这一步的注意事项。");
+    expect(section.querySelector(".quest-rewards__step")?.textContent).toBe("第 2 步 · 收取奖励 →");
     const prefix = "#/entry/" + encodeURIComponent(actor) + "?anchor=";
     expect(section.querySelector(".quest-rewards__step")?.getAttribute("href")).toBe(
       prefix + encodeURIComponent(questStageAnchor(award.stage_id)),
@@ -133,6 +154,16 @@ describe("quest rewards from an item", () => {
     expect(section.querySelector("[data-quest-anchor]")).toBeNull();
   });
 
+  it.each(["guide_item", undefined] as const)("keeps a %s relation out of the counted rewards", async relation => {
+    const { mount, attach } = start({ ...response, items: [{ ...award, relation }] });
+    mount();
+    await vi.waitFor(() => expect(attach).toHaveBeenCalledOnce());
+    const basis = document.querySelector(".quest-rewards__basis")!.textContent;
+    expect(basis).toBe((relation ? "关联物品 · " : "") + "人物 · 据线索推测 · 触发条件说法不一");
+    expect(document.querySelector(".quest-rewards__amount")).toBeNull();
+    expect(document.querySelector("article h3")?.textContent).toBe("支线名");
+  });
+
   it("uses English labels and preserves an unspecified amount, variant and unverified guide status", async () => {
     setLocale("en", false);
     const { mount, attach } = start({ ...response, items: [{
@@ -141,6 +172,8 @@ describe("quest rewards from an item", () => {
     }] });
     mount();
     await vi.waitFor(() => expect(attach).toHaveBeenCalledOnce());
+    expect(document.querySelector("h2")?.textContent).toBe("Quest clues");
+    expect(document.querySelector("a")?.textContent).toBe("View the linked variant");
     expect(document.body.textContent).toContain("Character · Guide record · Script triggers unverified");
     expect(document.body.textContent).toContain("Step 2 · Collect the reward");
     expect(document.body.textContent).not.toMatch(/×|[\u4e00-\u9fff]/);
@@ -183,6 +216,7 @@ describe("quest rewards from an item", () => {
     view.api.questRewards.mockRejectedValueOnce(new Error("private source detail"));
     view.mount();
     await vi.waitFor(() => expect(view.attach).toHaveBeenCalledOnce());
+    expect(document.querySelector("[role=status]")?.textContent).toBe("支线获取线索加载失败。");
     expect(document.body.textContent).not.toContain("private source detail");
     const heading = document.querySelector("h2")!;
     const header = document.createElement("header");
@@ -193,6 +227,17 @@ describe("quest rewards from an item", () => {
     expect(view.attach).toHaveBeenCalledOnce();
     expect(document.querySelector("header h2")).toBe(heading);
     expect(document.querySelector("img")).toBeNull();
+  });
+
+  it("keeps the neutral title if a retry returns no quest steps", async () => {
+    const view = start({ ...response, availability: "empty", total: 0, items: [] });
+    view.api.questRewards.mockRejectedValueOnce(new Error());
+    view.mount();
+    await vi.waitFor(() => expect(view.attach).toHaveBeenCalledOnce());
+    document.querySelector("button")!.click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("暂未找到支线获取线索。"));
+    expect(document.body.textContent).not.toMatch(/奖励|授予/);
+    expect(document.querySelector("a")).toBeNull();
   });
 
   it("rejects branch targets from a different quest", async () => {

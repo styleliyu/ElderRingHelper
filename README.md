@@ -23,11 +23,11 @@
 | 法魂 The Convergence | [搜索](https://rag.still-fantasy.com/ui/?dataset=convergence) · [目录](https://rag.still-fantasy.com/datasets/convergence/entries/) | 5,772 |
 | 重回巅峰 The Hollow Throne 标准模式 | [搜索](https://rag.still-fantasy.com/ui/?dataset=the-hollow-throne) · [目录](https://rag.still-fantasy.com/datasets/the-hollow-throne/entries/) | 4,301 |
 
-**v0.9.0 十库共 17,608 个目录主条。** 上表三个游戏库共 14,034 条，七份双语 Mod 图鉴共 3,574 条。可在[资料库清单](https://rag.still-fantasy.com/v1/datasets)核对实际启用的版本。
+**v0.15.0 十库共 17,608 个目录主条。** 上表三个游戏库共 14,034 条，七份双语 Mod 图鉴共 3,574 条。可在[资料库清单](https://rag.still-fantasy.com/v1/datasets)核对实际启用的版本。
 
-**公开站点**可从[原版专题](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections)开始。四份传说收集清单和八篇主题导读串起 144 个词条。找不到跨库对应时可以留在原文。部分词条缺可公开的概述，页面提供分类筛选与同类阅读。
+**公开站点**可从[原版专题](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections)开始。95 篇专题覆盖 2,814 个不同词条。可按玩法找装备、法术和材料，从专题进入词条后再返回原章节。找不到跨库对应时可以留在原文。部分词条缺可公开的概述，页面提供分类筛选与同类阅读。
 
-**本机完整资料**另支持武器与盾牌矩阵、地图定位、Boss 阶段比较和支线反查。下方查阅示例按资料库和权限开放。程序仓库不含游戏数据或地图底图。详见 [v0.9.0 范围和验证](docs/releases/v0.9.0/EXECUTION.md)。
+**本机完整资料**另支持武器与盾牌矩阵、地图定位、Boss 阶段比较和支线反查。下方查阅示例按资料库和权限开放。程序仓库不含游戏数据或地图底图。详见 [v0.15.0 范围和验证](docs/releases/v0.15.0/EXECUTION.md)。
 
 ### 七份可复选的 Mod 图鉴
 

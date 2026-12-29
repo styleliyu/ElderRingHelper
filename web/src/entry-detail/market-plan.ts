@@ -1,3 +1,4 @@
+import { componentElement } from "../dom";
 import { t } from "../i18n";
 import { entryHash, selectionHref } from "../router";
 import {
@@ -14,12 +15,7 @@ interface PlanContext {
   onQuantityChange?: (amount: number) => void;
 }
 
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, part: string, text = "") {
-  const el = document.createElement(tag);
-  el.className = "market-plan__" + part;
-  if (text) el.textContent = text;
-  return el;
-}
+const node = componentElement("market-plan");
 
 function button(part: string, title: string) {
   const control = node("button", part, title);

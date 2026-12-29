@@ -1,0 +1,31 @@
+.workshop-catalyst {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 2.6em minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .25rem .35rem;
+  min-width: 0;
+}
+
+.weapon-workshop .weapon-effects .workshop-catalyst select {
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+  min-height: 2.45rem;
+  text-overflow: ellipsis;
+}
+
+.weapon-workshop .weapon-effects .workshop-catalyst select:last-of-type { width: 5rem; }
+.workshop-catalyst select:has(+ [hidden]) { grid-column: 2 / -1; }
+.workshop-catalyst__result {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 .75rem;
+  align-items: baseline;
+  font-size: .85rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.workshop-catalyst__result:empty { display: none; }
+.workshop-catalyst__result a { white-space: nowrap; }

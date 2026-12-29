@@ -3,13 +3,17 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
+from hashlib import sha256
 import re
 from string import ascii_lowercase, ascii_uppercase
 from threading import Lock
 from typing import Literal
 from unicodedata import category
 
+from pydantic import Field
+
 from elden_rag.application.catalog import CatalogService
+from elden_rag.application.chapter_mentions import chapter_passages, chapter_target_allowed
 from elden_rag.application.entry_chapters import displayable_record
 from elden_rag.application.entry_detail_service import EntryDetailService
 from elden_rag.domain.alias_keys import CJK_CHAR
@@ -116,11 +120,19 @@ class UnknownMentionEntry(LookupError):
     pass
 
 
+class MentionField(StrictModel):
+    """Bind a link to one rendered paragraph without repeating its prose."""
+
+    label: str
+    sha256: str
+
+
 class Mention(StrictModel):
     id: str
     text: str
     language: Literal["zh", "en"]
-    start: int  # UTF-16 code units in the displayed, trimmed description
+    start: int  # UTF-16 code units within the displayed description or field
+    field: MentionField | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class MentionSource(StrictModel):
@@ -128,6 +140,7 @@ class MentionSource(StrictModel):
     name: str
     name_en: str | None
     entity_type: str
+    field_label: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class IncomingMentions(StrictModel):
@@ -164,26 +177,66 @@ def _english_body(raw: str, title: str | None) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class _Index:
+class MentionIndex:
     articles: frozenset[str]
     outgoing: dict[str, tuple[Mention, ...]]
     incoming: dict[str, set[str]]
     sources: dict[str, MentionSource]
+
+    def _source(self, key: str, target: str, language: str | None) -> MentionSource:
+        source = self.sources[key]
+        for link in self.outgoing[key]:
+            if link.id == target and (language is None or link.language == language):
+                if link.field:
+                    return source.model_copy(update={"field_label": link.field.label})
+                break
+        return source
+
+    def page(
+        self, catalog: CatalogService, result: ReadingMentions, *, limit: int, cursor: str | None,
+        binding: tuple[str, ...], language: Literal["zh", "en"] | None = None,
+    ) -> ReadingMentions:
+        center = result.entity_id
+        if center not in self.articles:
+            return result
+        links = tuple(link for link in self.outgoing.get(center, ())
+                      if (language is None or link.language == language) and _listed(catalog, link.id))
+        page = paginate(
+            (key for key in self.incoming.get(center, ()) if _listed(catalog, key)),
+            limit=limit, cursor=cursor, build_id=result.build_id,
+            group="reading-mentions" if language is None else "guide-mentions", key=lambda eid: (eid,),
+            filter_hash_value=filter_hash(binding),
+        )
+        return result.model_copy(update={
+            "availability": "available" if links or page.total else "empty",
+            "outgoing": links,
+            "incoming": IncomingMentions(
+                total=page.total, items=tuple(self._source(key, center, language) for key in page.items),
+                next_cursor=page.next_cursor,
+            ),
+        })
 
 
 def _listed(catalog: CatalogService, key: str) -> bool:
     return catalog.article_for_member(key) == key and key in catalog.member_ids.get(key, ())
 
 
-def _build(catalog: CatalogService, repo: DetailReadOnlyRepository) -> _Index:
+def _article_types(catalog: CatalogService) -> dict[str, str]:
     # Use the canonical browse type even for identities containing several types.
-    types = {
+    return {
         row["id"]: row["type"] for row in catalog._sorted_rows
         if displayable_record(row) and _listed(catalog, row["id"])
         and 0 < len(row["id"]) <= 256 and row["id"].isprintable() and row["id"] == row["id"].strip()
     }
+
+
+def _build(
+    catalog: CatalogService, repo: DetailReadOnlyRepository, dataset: str, reader: EntryDetailService | None,
+) -> MentionIndex:
+    types = _article_types(catalog)
     names: dict[str, tuple[str, str | None]] = {}
     descriptions: dict[str, str] = {}
+    owners: dict[str, str] = {}
     excluded = guide_lines(repo)
     for row in repo.iter_catalog_entities():
         key = row["entity_id"]
@@ -194,6 +247,8 @@ def _build(catalog: CatalogService, repo: DetailReadOnlyRepository) -> _Index:
         if kind == "unknown" or not label:
             continue
         names[key] = (label, _label(catalog.article_names_en.get(key), key))
+        if kind in {"character", "npc", "boss", "creature", "mechanic"}:
+            owners[key] = kind
         if kind not in _DESCRIPTION_KINDS:
             continue
         body = EntryDetailService._safe_text(row.get("description"))
@@ -209,12 +264,10 @@ def _build(catalog: CatalogService, repo: DetailReadOnlyRepository) -> _Index:
 
     matcher = MentionMatcher(names)
     english = english_descriptions(repo, set(descriptions))
-    outgoing = {}
-    sources = {}
+    outgoing: dict[str, tuple[Mention, ...]] = {}
     incoming: dict[str, set[str]] = defaultdict(set)
     for key, body in descriptions.items():
-        title, title_en = names[key]
-        translated = _english_body(english.get(key, ""), title_en)
+        translated = _english_body(english.get(key, ""), names[key][1])
         links: list[Mention] = []
         seen: set[str] = set()
         for language, text in (("zh", body), ("en", translated)):
@@ -238,9 +291,37 @@ def _build(catalog: CatalogService, repo: DetailReadOnlyRepository) -> _Index:
                     break
         if links:
             outgoing[key] = tuple(links)
-            sources[key] = MentionSource(id=key, name=title, name_en=title_en, entity_type=types[key])
+    if reader and owners:
+        for key, field_label, text in chapter_passages(repo, reader, dataset, owners):
+            if len(text) > _MAX_BODY:
+                continue
+            links = list(outgoing.get(key, ()))
+            seen = {link.id for link in links if link.language == "zh"}
+            if len(seen) >= _MAX_LINKS_PER_LANGUAGE:
+                continue
+            field = MentionField(label=field_label, sha256=sha256(text.encode("utf-8")).hexdigest())
+            content = text.removeprefix("效果：") if field_label == "规则效果" else text
+            for target, literal, pos in matcher.find(key, text):
+                if (target in seen or literal == content or literal != names[target][0]
+                        or not CJK_CHAR.search(literal)
+                        or not chapter_target_allowed(field_label, text, pos, literal, types[target])):
+                    continue
+                links.append(Mention(
+                    id=target, text=literal, language="zh", field=field,
+                    start=len(text[:pos].encode("utf-16-le")) // 2,
+                ))
+                incoming[target].add(key)
+                seen.add(target)
+                if len(seen) == _MAX_LINKS_PER_LANGUAGE:
+                    break
+            if links:
+                outgoing[key] = tuple(links)
+    sources = {
+        key: MentionSource(id=key, name=names[key][0], name_en=names[key][1], entity_type=types[key])
+        for key in outgoing
+    }
     # Neither the text nor the matching dictionary survives the cold read.
-    return _Index(frozenset(names), outgoing, dict(incoming), sources)
+    return MentionIndex(frozenset(names), outgoing, dict(incoming), sources)
 
 
 class ReadingMentionsReader:
@@ -248,7 +329,7 @@ class ReadingMentionsReader:
 
     def __init__(self) -> None:
         self._lock = Lock()
-        self._index: _Index | None = None
+        self._index: MentionIndex | None = None
         self._catalog: CatalogService | None = None
         self._repo: DetailReadOnlyRepository | None = None
         self._binding: tuple | None = None
@@ -256,6 +337,7 @@ class ReadingMentionsReader:
     def read(
         self, catalog: CatalogService, repo: DetailReadOnlyRepository, *, dataset_id: str,
         entity_id: str, permitted: bool, limit: int, cursor: str | None,
+        chapter_reader: EntryDetailService | None = None,
     ) -> ReadingMentions:
         center = catalog.article_for_member(entity_id)
         if center is None:
@@ -267,26 +349,14 @@ class ReadingMentionsReader:
             return result
 
         digest = repo.manifest["database_sha256"]
-        binding = (dataset_id, repo.build_id, digest, repo.verified_database_identity, catalog._all_entity_ids)
+        binding = (
+            dataset_id, repo.build_id, digest, repo.verified_database_identity, catalog._all_entity_ids, chapter_reader,
+        )
         with self._lock:
             if (self._index is None or self._catalog is not catalog or self._repo is not repo
                     or self._binding != binding):
-                self._index = _build(catalog, repo)
+                self._index = _build(catalog, repo, dataset_id, chapter_reader)
                 self._catalog, self._repo, self._binding = catalog, repo, binding
             index = self._index
-        if center not in index.articles:
-            return result
-        links = tuple(link for link in index.outgoing.get(center, ()) if _listed(catalog, link.id))
-        page = paginate(
-            (key for key in index.incoming.get(center, ()) if _listed(catalog, key)),
-            limit=limit, cursor=cursor, build_id=repo.build_id,
-            group="reading-mentions", key=lambda eid: (eid,),
-            filter_hash_value=filter_hash((dataset_id, digest, center)),
-        )
-        return result.model_copy(update={
-            "availability": "available" if links or page.total else "empty",
-            "outgoing": links,
-            "incoming": IncomingMentions(
-                total=page.total, items=tuple(index.sources[key] for key in page.items), next_cursor=page.next_cursor,
-            ),
-        })
+        version = "prose-chapters-v1" if chapter_reader else "description"
+        return index.page(catalog, result, limit=limit, cursor=cursor, binding=(dataset_id, digest, version, center))

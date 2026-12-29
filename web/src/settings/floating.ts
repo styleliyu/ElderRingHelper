@@ -1,3 +1,4 @@
+import { element, button as makeButton } from "../dom";
 import type { ApiClient } from "../api/client";
 import type { AnsweringSettingsResponse } from "../api/types";
 import { t, type Locale } from "../i18n";
@@ -21,19 +22,15 @@ export function mountFloatingSettings(container: HTMLElement, options: FloatingS
   close: (restoreFocus?: boolean) => void;
   dispose: () => void;
 } {
-  const trigger = document.createElement("button");
-  trigger.className = "settings-orb";
-  trigger.type = "button";
+  const trigger = makeButton("", undefined, "settings-orb");
   trigger.setAttribute("aria-label", t("打开设置", "Open settings"));
   trigger.setAttribute("aria-haspopup", "dialog");
   trigger.setAttribute("aria-expanded", "false");
   trigger.setAttribute("aria-controls", "site-settings");
-  const icon = document.createElement("span");
-  icon.className = "settings-orb__icon";
+  const icon = element("span", "settings-orb__icon");
   icon.setAttribute("aria-hidden", "true");
   icon.textContent = "⚙";
-  const label = document.createElement("span");
-  label.textContent = t("设置", "Settings");
+  const label = element("span", undefined, t("设置", "Settings"));
   trigger.append(icon, label);
   container.append(trigger);
   let overlay: HTMLElement | null = null;
@@ -87,22 +84,18 @@ export function mountFloatingSettings(container: HTMLElement, options: FloatingS
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-modal", "true");
     panel.setAttribute("aria-labelledby", "site-settings-title");
-    const header = document.createElement("div");
-    header.className = "settings-drawer__header";
-    const title = document.createElement("h2");
+    const header = element("div", "settings-drawer__header");
+    const title = element("h2");
     title.id = "site-settings-title";
     title.textContent = t("设置", "Settings");
-    const dismiss = document.createElement("button");
-    dismiss.type = "button";
-    dismiss.className = "button button--quiet";
-    dismiss.textContent = t("关闭设置", "Close");
+    const dismiss = makeButton(t("关闭设置", "Close"));
     dismiss.addEventListener("click", () => close());
     header.append(title, dismiss);
-    const tabs = document.createElement("div");
+    const tabs = element("div");
     tabs.className = "settings-tabs";
     tabs.setAttribute("role", "tablist");
     tabs.setAttribute("aria-label", t("设置分类", "Settings categories"));
-    const content = document.createElement("div");
+    const content = element("div");
     content.id = "settings-tab-content";
     content.className = "settings-drawer__content";
     content.setAttribute("role", "tabpanel");
@@ -111,7 +104,7 @@ export function mountFloatingSettings(container: HTMLElement, options: FloatingS
       ? [["general", t("常规", "General")], ["api", t("API 与模型", "API & Models")]]
       : [["general", t("常规", "General")]];
     for (const [key, text] of tabEntries) {
-      const button = document.createElement("button");
+      const button = element("button");
       button.type = "button";
       button.id = `settings-tab-${key}`;
       button.textContent = text;

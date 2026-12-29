@@ -27,6 +27,7 @@ def _make_detail_service(
     entity: dict[str, Any],
     acquisitions: list[dict[str, Any]] | None = None,
     enrichments: list[dict[str, Any]] | None = None,
+    skill_enrichments: dict[str, list[dict[str, Any]]] | None = None,
     extra_entities: dict[str, dict[str, Any]] | None = None,
     dataset_id: str = "eldenring",
 ) -> EntryDetailService:
@@ -60,7 +61,7 @@ def _make_detail_service(
             return []
 
         def enrichments_for_entity(self, eid: str) -> list[dict[str, Any]]:
-            return enr_rows if eid == entity["entity_id"] else []
+            return enr_rows if eid == entity["entity_id"] else (skill_enrichments or {}).get(eid, [])
 
         def detail_records_for_entity(self, eid: str) -> list[dict[str, Any]]:
             return []
@@ -290,7 +291,7 @@ def test_tht_envoys_greathorn_diff_projects_clean_player_rows_only() -> None:
     passive = next(i for i in items if "被动" in i.label)
     assert passive.vanilla_value is None  # sentinel -1 must not leak
     assert passive.mod_value == "神谕：能提升圣杯瓶的恢复量"
-    assert passive.delta == "新增"
+    assert passive.delta == "新增说明"
 
     dumped = json.dumps(diff_sec.model_dump(mode="json"), ensure_ascii=False)
     for forbidden in ("AtkParam_Pc#", "Bullet#", "residentSpEffectId", "spEffectId", "hitStopTime", "spEffectMsgId0", "检出 18 处", "tht-diff-v3"):
@@ -384,7 +385,7 @@ def test_diff_projection_resolves_skill_names_preserves_zero_and_keeps_convergen
         "description": "铁块。",
     }
     extra = {
-        "er:skill:103": {"entity_id": "er:skill:103", "entity_type": "skill", "name_zh": "箭步（上砍）", "name_en": "Stamp (Upward Cut)"},
+        "er:skill:103": {"entity_id": "er:skill:103", "entity_type": "skill", "name_zh": "模组同号异名", "name_en": "Stamp (Upward Cut)"},
         "er:skill:1210": {"entity_id": "er:skill:1210", "entity_type": "skill", "name_zh": "狮子斩", "name_en": "Lion's Claw"},
     }
     raw_diff = {
@@ -416,6 +417,10 @@ def test_diff_projection_resolves_skill_names_preserves_zero_and_keeps_convergen
         entity=weapon,
         enrichments=[raw_diff],
         extra_entities=extra,
+        skill_enrichments={"er:skill:103": [{
+            **raw_diff, "data": {**raw_diff["data"], "paired_entity_id": "er:skill:103",
+                                 "paired_name_zh": "箭步（上砍）", "diff_items": []},
+        }]},
         dataset_id="convergence",
     ).get_detail(EntryDetailRequest(entity_id="er:weapon:10090000"))
 
@@ -436,6 +441,8 @@ def test_diff_projection_resolves_skill_names_preserves_zero_and_keeps_convergen
     assert by_field["isEnhance"].mod_value == "是"
     assert "refId" not in by_field
     assert "compatible_ashes" not in by_field
+    html = _render_dataset_diff_section(diff_sec.data.model_dump(mode="json"), "convergence", lang="zh")
+    assert "箭步（上砍）" in html and "狮子斩" in html and "模组同号异名" not in html
 
 
 # ---------------------------------------------------------------------------
@@ -705,3 +712,85 @@ def test_skill_image_derivation_enforces_strict_provenance_and_blocks_misbinding
             mapping_manifest_path=tampered_path,
             source_stores={"eldenring": base_store},
         )
+
+
+def test_original_skill_requires_its_own_local_citation() -> None:
+    from elden_rag.application.diff_presentation import project_public_dataset_diff_section
+    from elden_rag.domain.entry_detail import DatasetDiffSection
+
+    raw = {
+        "kind": "dataset_diff", "availability": "available", "context": {},
+        "source_refs": [{"source_id": "synthetic", "kind": "fact"}],
+        "data": {"dataset_id": "convergence", "paired_dataset_id": "eldenring",
+                 "paired_entity_id": "er:weapon:1", "coverage_note": "合成回归", "status": "modified",
+                 "diff_items": [
+                     {"field": "swordArtsParamId", "label": "战技", "vanilla_value": 501, "mod_value": 160},
+                     {"field": "weight", "label": "重量", "vanilla_value": 1, "mod_value": 0},
+                 ]},
+    }
+    section = DatasetDiffSection.model_validate(raw)
+    hint = {**raw, "data": {**raw["data"], "paired_entity_id": "er:skill:501", "paired_name_zh": "同名技",
+                            "diff_items": []}}
+
+    def mod_lookup(key: str) -> dict[str, str]:
+        assert key == "er:skill:160"
+        return {"entity_id": key, "entity_type": "skill", "name_zh": "同名技"}
+
+    def items(hints: list[dict[str, Any]]) -> tuple[str, ...]:
+        def read(key: str) -> list[dict[str, Any]]:
+            assert key == "er:skill:501"
+            return hints
+
+        data = project_public_dataset_diff_section(section, entity_lookup=mod_lookup, enrichments=read).data
+        assert data and data.diff_items[0].mod_value == 0
+        return tuple(x.field for x in data.diff_items)
+
+    distinct = {**hint, "data": {**hint["data"], "paired_name_zh": "甲"}}
+    for hints in ([], [hint], [distinct, hint]):
+        assert items(hints) == ("weight",)
+    for patch in (
+        {"availability": "restricted_by_profile"}, {"context": {"game_version": "other"}},
+        {"source_refs": []}, {"source_refs": [{"source_id": "synthetic", "kind": "opinion"}]},
+        {"source_refs": [{"source_id": "synthetic", "game_version": "old"}]},
+        {"source_refs": [{"source_id": "synthetic", "revision": "old"}]},
+    ):
+        assert items([{**distinct, **patch}]) == ("weight",)
+    for mismatch in ({"dataset_id": "the-hollow-throne"}, {"paired_dataset_id": "convergence"},
+                     {"paired_entity_id": "er:skill:502"}, {"status": "added"},
+                     {"paired_name_zh": None}, {"paired_name_zh": "501"}, {"paired_name_zh": "er:skill:501"},
+                     {"paired_name_zh": ""}, {"paired_name_zh": "SwordArtsParam#501"}):
+        assert items([{**distinct, "data": {**distinct["data"], **mismatch}}]) == ("weight",)
+    assert items([{**distinct, "availability": "partial"}]) == ("weight", "default_skill")
+    assert items([distinct]) == ("weight", "default_skill")
+    assert items([{**distinct, "data": {**distinct["data"], "status": "partial"}}]) == ("weight", "default_skill")
+    for wrong in ({"entity_id": "er:skill:151"}, {"entity_type": "item"}, {"name_zh": "SwordArtsParam#160"}):
+        result = project_public_dataset_diff_section(
+            section, enrichments=lambda key: [distinct], entity_lookup=lambda key: {**mod_lookup(key), **wrong},
+        )
+        assert result.data and [row.field for row in result.data.diff_items] == ["weight"]
+    for source in ({"paired_entity_id": None}, {"paired_entity_id": "er:skill:501"},
+                   {"paired_dataset_id": "other"}, {"status": "added"}):
+        bad = DatasetDiffSection.model_validate({**raw, "data": {**raw["data"], **source}})
+        result = project_public_dataset_diff_section(bad, enrichments=lambda key: [distinct], entity_lookup=mod_lookup)
+        assert result.data and [row.field for row in result.data.diff_items] == ["weight"]
+
+
+def test_foreign_or_public_article_cannot_use_local_comparison_records() -> None:
+    weapon = {"entity_id": "er:weapon:1", "entity_type": "weapon", "subcategory": "greatsword",
+              "name_zh": "测试武器", "name_en": None, "is_dlc": False, "description": ""}
+    diff = {
+        "kind": "dataset_diff", "availability": "available", "context": {},
+        "source_refs": [{"source_id": "synthetic", "kind": "fact"}],
+        "data": {"dataset_id": "convergence", "paired_dataset_id": "eldenring",
+                 "paired_entity_id": weapon["entity_id"], "coverage_note": "合成回归", "status": "modified",
+                 "diff_items": [{"field": "weight", "label": "重量", "vanilla_value": 1, "mod_value": 0}]},
+    }
+    for owner, target, public in (
+        ("eldenring", "eldenring", False), ("the-hollow-throne", "eldenring", False),
+        ("convergence", "the-hollow-throne", False), ("convergence", "eldenring", True),
+    ):
+        row = {**diff, "data": {**diff["data"], "paired_dataset_id": target}}
+        service = _make_detail_service(entity=weapon, dataset_id=owner, enrichments=[row])
+        service.search_service.repository.public_only = public
+        result = service.get_detail(EntryDetailRequest(entity_id=weapon["entity_id"]))
+        assert not any(row.kind == "dataset_diff" for row in result.sections)

@@ -55,6 +55,30 @@ def test_ui_mount_is_opt_in_and_old_api_remains_available(
     assert enabled.app.state.ui_available is True
 
 
+def test_ui_cache_policy_follows_the_assets_directory_and_revalidates_the_shell(
+    service: SearchService, tmp_path: Path
+) -> None:
+    dist = _write_dist(tmp_path)
+    filename = "page-abCd_7-X.css"
+    (dist / "assets-backup").mkdir()
+    for directory in ("assets", "assets-backup"):
+        (dist / directory / filename).write_text("body {}", encoding="utf-8")
+    client = TestClient(create_app(service, mcp_enabled=False, ui_enabled=True, ui_dist=dist))
+
+    for url in ("/ui/", "/ui/index.html"):
+        shell = client.get(url)
+        assert shell.status_code == 200
+        assert shell.headers["cache-control"] == "no-cache"
+        assert client.get(url, headers={"If-None-Match": shell.headers["etag"]}).status_code == 304
+
+    asset = client.get(f"/ui/assets/{filename}")
+    assert asset.status_code == 200
+    assert asset.headers.get("cache-control") == "public, max-age=31536000, immutable"
+    other = client.get(f"/ui/assets-backup/{filename}")
+    assert other.status_code == 200
+    assert "immutable" not in other.headers.get("cache-control", "")
+
+
 def test_default_entry_redirect_is_independent_and_fails_back_when_build_is_missing(
     service: SearchService, tmp_path: Path
 ) -> None:

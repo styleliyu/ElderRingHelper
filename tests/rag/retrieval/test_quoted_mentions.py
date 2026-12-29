@@ -161,7 +161,53 @@ def test_repository_direct_and_reused_scans_keep_source_and_visibility(repositor
     assert sum("ORDER BY a.alias_id" in sql for sql in queries) == 1
 
 
-def test_overlay_local_and_inherited_keys_exclude_the_original_removed_alias(repository):
+@pytest.mark.parametrize("prefill", [True, False])
+@pytest.mark.parametrize("suffix,typed", [
+    ("（轻装）", "(轻装)"), ("＋２", "+2"), ("（附箭羽）", "（附箭羽）"), ("（Ａ　型）", "(a 型)"),
+])
+def test_fullwidth_alias_remains_a_distinct_target_across_read_paths(repository, prefill, suffix, typed):
+    db = repository._connection
+    full = "银钟长袍" + suffix
+    for key, title in (("one", "银钟长袍"), ("two", full), ("hidden", full)):
+        db.execute("UPDATE entities SET name_zh=?, name_en=NULL WHERE entity_id=?", (title, key))
+        db.execute("UPDATE aliases SET alias=?, normalized_alias=?, alias_type='name_zh' WHERE entity_id=?",
+                   (title, title, key))
+    db.execute("PRAGMA query_only=ON")
+    if prefill:
+        assert [r["normalized_alias"] for r in repository.iter_retrieval_aliases()] == ["银钟长袍", full]
+    resolver = MentionResolver(repository)
+    for query in ("银钟长袍" + typed, full):
+        assert resolver.resolve(query).entity_anchor_ids == ("two",)
+        assert repository.find_alias_mentions(query)[0]["alias"] == full
+    assert resolver.resolve("银钟长袍").entity_anchor_ids == ("one",)
+    assert "two" not in resolver.resolve("银钟长袍＋３").entity_anchor_ids
+
+
+@pytest.mark.parametrize("prefill", [False, True])
+def test_partial_formal_name_uses_equivalent_width_without_losing_scope_or_original_spelling(repository, prefill):
+    db = repository._connection
+    db.executescript("""
+        ALTER TABLE entities ADD COLUMN name_zh_normalized TEXT;
+        ALTER TABLE entities ADD COLUMN name_en_normalized TEXT;
+        ALTER TABLE entities ADD COLUMN game_id TEXT;
+        UPDATE entities SET name_zh='银钟长袍（轻装）', name_zh_normalized='银钟长袍（轻装）' WHERE entity_id!='two';
+        UPDATE entities SET name_zh='银钟长袍', name_zh_normalized='银钟长袍' WHERE entity_id='two';
+        PRAGMA query_only=ON;
+    """)
+    if prefill:
+        assert len(list(repository.iter_retrieval_entities())) == 2
+    repository.get_entities_many = lambda ids: {
+        key: {"name_zh": "银钟长袍（轻装）" if key == "one" else "银钟长袍"} for key in ids
+    }
+    for text in ("长袍(轻装)", "长袍（轻装）"):
+        row, = repository.find_name_contains(text)
+        assert (row["entity_id"], row["alias"], row["match_kind"]) == ("one", "银钟长袍（轻装）", "contains")
+        assert not repository.find_name_contains(text, content_scope="dlc")
+        assert not repository.find_name_contains(text, allowed_entity_ids=frozenset({"two"}))
+    assert repository.find_name_contains("银钟长袍")[0]["entity_id"] == "two"
+
+
+def _mount_alias_overlay(repository):
     db = repository._connection
     db.executescript("""
         ATTACH ':memory:' AS base;
@@ -169,7 +215,7 @@ def test_overlay_local_and_inherited_keys_exclude_the_original_removed_alias(rep
         CREATE TABLE ov_members(entity_id, base_entity_id, storage_mode);
         INSERT INTO ov_members VALUES ('inherited','one','inherited_full'), ('removed','hidden','field_override');
         CREATE TABLE ov_alias_removed(entity_id, alias_type, normalized_alias);
-        INSERT INTO ov_alias_removed VALUES ('removed','name_zh','“银钟”澄羽');
+        INSERT INTO ov_alias_removed SELECT 'removed',alias_type,normalized_alias FROM base.aliases WHERE alias_id='c';
         CREATE TABLE ov_alias_local AS SELECT * FROM main.aliases WHERE alias_id = 'b';
         PRAGMA query_only=ON;
     """)
@@ -178,6 +224,22 @@ def test_overlay_local_and_inherited_keys_exclude_the_original_removed_alias(rep
     repository._overlay_base_info = {"build_id": "v1"}
     repository._overlay_get_entity_headers_many = lambda ids: {key: {"entity_id": key} for key in ids}
     repository.public_only = False
+
+
+def test_overlay_normalizes_lookup_keys_but_removes_aliases_by_their_original_spelling(repository):
+    repository._connection.executescript("""
+        UPDATE aliases SET alias='银钟长袍（轻装）', normalized_alias='银钟长袍（轻装）' WHERE alias_id!='b';
+        UPDATE aliases SET alias='银钟护符＋１', normalized_alias='银钟护符＋１', alias_type='name_zh' WHERE alias_id='b';
+    """)
+    _mount_alias_overlay(repository)
+    resolver = MentionResolver(repository)
+    assert resolver.resolve("银钟长袍(轻装)").entity_anchor_ids == ("inherited",)
+    assert resolver.resolve("银钟护符+1").entity_anchor_ids == ("two",)
+    assert [r["entity_id"] for r in repository.find_alias_mentions("银钟长袍（轻装）")] == ["inherited"]
+
+
+def test_overlay_local_and_inherited_keys_exclude_the_original_removed_alias(repository):
+    _mount_alias_overlay(repository)
     resolver = MentionResolver(repository)
     assert resolver.resolve("银钟澄羽在哪").entity_anchor_ids == ("inherited",)
     assert resolver.resolve("O'Neil's Rune").entity_anchor_ids == ("two",)

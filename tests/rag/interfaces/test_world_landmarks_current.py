@@ -55,7 +55,21 @@ def test_current_world_references_names_ambiguous_places_and_filtered_route_link
     assert {p["entity_id"] for p in huts} == {"er:place:6100600", "er:place:6200602", "er:place:6805901"}
     assert {p["layer"] for p in huts} == {"M00", "M10"}
     assert points(q="Artist's Shack", entity_type="location") == huts
-    assert len([p for p in points(q="小黄金树", entity_type="location") if p["name"] == "小黄金树"]) == 11
+    for name, total in (("小黄金树", 11), ("米凯拉的十字记号", 13)):
+        group = [p for p in points(q=name, entity_type="location") if p["name"] == name]
+        assert len(group) == total
+        assert group == [p for p in all_points if p["name"] == name]
+        for field in ("disambiguation_hint", "disambiguation_hint_en"):
+            assert all(p[field] for p in group)
+            assert len({p[field] for p in group}) == total
+        assert all("近「" not in p["disambiguation_hint"] and "Near " not in p["disambiguation_hint_en"] for p in group)
+    altus = [p for p in all_points if p["name"] == "小黄金树" and
+             p.get("disambiguation_hint", "").startswith("亚坛高原")]
+    west, east = sorted(altus, key=lambda p: p["x"])
+    assert west["disambiguation_hint_en"] == "Altus Plateau · West"
+    assert east["disambiguation_hint_en"] == "Altus Plateau · East"
+    assert points(place_id=east["entity_id"]) == [east]
+    assert all("disambiguation_hint" not in p for p in all_points if ids[p["entity_id"]] > 1)
     dlc = points(scope="dlc")
     assert [p["entity_id"] for p in dlc] == [p["entity_id"] for p in all_points if p["scope"] == "dlc"]
     forge = "er:place:42030"

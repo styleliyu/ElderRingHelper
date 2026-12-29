@@ -1,3 +1,4 @@
+import { element } from "../dom";
 import { t } from "../i18n";
 import "./guide-inputs.css";
 
@@ -34,9 +35,7 @@ function isControl(text: string, index: number, token: string): boolean {
 }
 
 function keycap(token: string, key: string): HTMLElement {
-  const cap = document.createElement("kbd");
-  cap.className = "guide-input";
-  cap.textContent = token;
+  const cap = element("kbd", "guide-input", token);
   const pair = PAIRS.find(([ps, xbox]) => ps === key || xbox === key)!;
   cap.title = t("默认手柄键位", "Controller defaults") + " · PlayStation " + pair[0] + " / Xbox " + pair[1];
   if (token === "△" || token === "×" || token === "○") {
@@ -82,16 +81,12 @@ export function decorateGuideInputs(overview: HTMLElement, intro: HTMLElement | 
 
   const missing = PAIRS.filter(([ps, xbox]) => keys.has(ps) !== keys.has(xbox));
   if (!missing.length) return;
-  const legend = document.createElement("div");
-  legend.className = "guide-input-legend";
+  const legend = element("div", "guide-input-legend");
   legend.setAttribute("role", "note");
-  const caption = document.createElement("span");
-  caption.textContent = t("默认键位 · PS / Xbox", "Default controls · PS / Xbox");
+  const caption = element("span", undefined, t("默认键位 · PS / Xbox", "Default controls · PS / Xbox"));
   legend.append(caption);
   for (const [ps, xbox] of missing) {
-    const pair = document.createElement("span");
-    pair.className = "guide-input-pair";
-    pair.textContent = ps + " / " + xbox;
+    const pair = element("span", "guide-input-pair", ps + " / " + xbox);
     legend.append(" ", pair);
   }
   const title = overview.querySelector(":scope > h2");

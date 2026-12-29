@@ -5,11 +5,12 @@ from dataclasses import dataclass, replace
 import re
 
 from elden_rag.retrieval.base import SearchRequest, normalize_query
-from elden_rag.retrieval.conditions import QueryConditions
+from elden_rag.retrieval.conditions import QueryConditions, only_condition_target
 from elden_rag.retrieval.condition_targets import ARMOR_TARGETS, WEAPON_TARGETS
 from elden_rag.retrieval.condition_vocabulary import condition_residue
-from elden_rag.retrieval.equipment_language import has_upgrade_request, weapon_title_frame
+from elden_rag.retrieval.equipment_language import UPGRADE_NUMBER, has_upgrade_request, weapon_title_frame
 from elden_rag.retrieval.mention import MentionMatch, MentionResolution, MentionResolver
+from elden_rag.retrieval.question_intent import mask_shared_weight, weight_question
 
 
 _WEAPONS = frozenset(("weapon", "shield"))
@@ -18,14 +19,17 @@ _GENERIC = frozenset((*ARMOR_TARGETS, *WEAPON_TARGETS, "护符", "防具", "装�
 _LIST_PREFIX = re.compile(r"(?:哪些|哪几[把件面]|(?:找|推荐|来)一[把件面]|\b(?:a|an|any|each|every|some))\s*$")
 _SHORT = r"(?:[\u3400-\u9fff]{2}|[a-z]{2,3})"
 _SHORT_TITLE = re.compile(_SHORT)
-_PLUS = r"\+\s*\d{1,3}(?![\d.])"
+_PLUS = rf"\+\s*{UPGRADE_NUMBER}"
 _LEVEL_TITLE = re.compile(
-    rf"^\s*(?:(?:请问|请查|查询|看看)\s*)?(?:(?P<before>{_SHORT})\s*(?:at\s+|在)?{_PLUS}"
+    rf"^\s*(?:(?:请问|请查|查询|查看|看看)\s*)?(?:(?P<before>{_SHORT})\s*(?:at\s+|在)?{_PLUS}"
     rf"|{_PLUS}\s*的?\s*(?P<after>{_SHORT})(?=\s|$))"
 )
 _JOIN = re.compile(r"(?:[，,、;；:：和与及]|以及|并且|且|\band\b)")
 _GEAR_SUFFIX = re.compile(r"这(?:把(?:武器|刀|剑)|面盾牌?|件(?:防具|装备)|枚护符)的?$")
-_START = re.compile(r"^(?:(?:请问|请查|请帮我|查询|确认|看看|这把|这件|这面|does\b|do\b|both\b|['’]s\b)\s*)+")
+_TALISMAN_SLOT = re.compile(r"([\u3400-\u9fff·]{2,})\s*这一?[件枚]护符")
+_START = re.compile(
+    r"^(?:(?:(?:请问|请查|请帮我|查询|确认|看看)[,，]?|这把|这件|这面|does\b|do\b|both\b|['’]s\b)\s*)+"
+)
 _END = re.compile(
     r"(?:[中里]\s*的?是?哪一?[个把件]|的|是否|当中|之中|里面|哪个|哪把|哪些|符合|满足|吗|呢|[?？。., ，])+$"
 )
@@ -52,6 +56,50 @@ def _category(value: str) -> bool:
     return value in _GENERIC or value.isascii() and condition_residue(value) in _GENERIC
 
 
+def title_remainder(text: str) -> str:
+    slot = _GEAR_SUFFIX.sub("", text.strip())
+    return _END.sub("", _START.sub("", slot)).removeprefix("的").strip(" 「」『』“”\"")
+
+
+def weight_title(resolution: MentionResolution, resolver: MentionResolver) -> MentionResolution | None:
+    """Require a unique official title in a short or classifier-interrupted weight question."""
+    text = resolution.query
+    start = prefix.end() if (prefix := _START.match(text)) else 0
+    slot = _TALISMAN_SLOT.match(text, start)
+    if slot:
+        if (slot[1].endswith("的") or _REFERENCE.search(slot[1])
+                or any(m.start <= start and m.end >= slot.end() for m in resolution.mentions)):
+            return resolution
+        tail = mask_shared_weight(text[slot.end():]).strip()
+        if not re.match(r"的?\s*重量", tail):
+            return None if _JOIN.match(tail) and "重量" in tail else resolution
+        if any(m.start != start or m.end != slot.end(1) for m in resolution.mentions):
+            return None
+        names, spoken, kinds = (slot[1], slot[1] + "护符"), slot[0], {"talisman"}
+    else:
+        short = _SHORT_TITLE.match(text, start)
+        if (resolution.mentions or not short or short[0].isascii() or _category(short[0])
+                or not weight_question(text[short.end():]) or weight_question(text[start:])):
+            return resolution
+        names, spoken, kinds = (short[0],), short[0], _GEAR
+    choices = []
+    for name in names:
+        named = resolver.resolve(name)
+        if len(named.mentions) != 1 or named.mentions[0].text != name:
+            continue
+        match, = named.mentions
+        rows = resolver.entities_for_ids(match.entity_ids)
+        if not any(row.get("entity_type") in kinds and row.get("name_zh") == name for row in rows.values()):
+            continue
+        if match.kind != "entity" or len(match.entity_ids) != 1 or "name_zh" not in match.alias_types:
+            return None
+        mention = replace(match, text=spoken, start=start, end=start + len(spoken))
+        choices.append(replace(named, query=text, mentions=(mention,)))
+    if not slot and not choices:
+        return resolution
+    return choices[0] if len(choices) == 1 else None
+
+
 def framed_classes(text: str, mentions: tuple[MentionMatch, ...]) -> tuple[tuple[int, int], ...]:
     """Singular titles like 'Dagger' may be class nouns in explicit list requests."""
     configuration = has_upgrade_request(text)
@@ -72,10 +120,10 @@ def _equipment_names(
     entities = resolver.entities_for_ids(ids)
     if not all((entities.get(eid) or {}).get("entity_type") in kinds for eid in ids):
         return ()
-    # SearchRequest folds case. Recover exact English titles without replacing aliases.
+    # Keep the official spelling even when the original span includes a classifier.
     names = {}
     for match in matches:
-        labels = (entities[eid].get("name_en") for eid in match.entity_ids)
+        labels = (entities[eid].get(key) for eid in match.entity_ids for key in ("name_en", "name_zh"))
         names[match.normalized_text] = next(
             (label for label in labels if label and normalize_query(label) == match.normalized_text),
             match.text,
@@ -95,8 +143,18 @@ def weapon_context(
         return resolution, ()
     frame = weapon_title_frame(text, {m.start for m in resolution.mentions})
     if frame is None:
-        return resolution, ()
-    if not resolution.mentions and (slot := _LEVEL_TITLE.match(frame) or _LEVEL_TITLE.match(text)):
+        # An attached affinity can also be the start of an unrelated compound.
+        # Only split it before a single verified game title immediately followed by +N.
+        if len(resolution.mentions) != 1:
+            return resolution, ()
+        mention, = resolution.mentions
+        if (len(mention.entity_ids) != 1 or not re.match(_PLUS, text[mention.end:].lstrip())
+                or "name_zh" not in mention.alias_types):
+            return resolution, ()
+        item = resolver.entities_for_ids(mention.entity_ids).get(mention.entity_ids[0]) or {}
+        if item.get("verification_status") != "verified_by_game_id" or item.get("name_zh") != mention.text:
+            return resolution, ()
+    elif not resolution.mentions and (slot := _LEVEL_TITLE.match(frame) or _LEVEL_TITLE.match(text)):
         title = slot["before"] or slot["after"]
         named = resolver.resolve(title)
         if (len(named.mentions) == 1 and named.mentions[0].text == title
@@ -113,6 +171,7 @@ class ConditionSubjects:
     matches: tuple[MentionMatch, ...] = ()
     names: tuple[str, ...] = ()
     issue: str = ""
+    issue_en: str = ""
 
     def diagnostics(self) -> dict[str, object]:
         if not self.matches:
@@ -124,6 +183,26 @@ class ConditionSubjects:
         }
 
 
+def ambiguous_weight_subject(
+    resolution: MentionResolution, subjects: ConditionSubjects, residual: str, *, bounded: bool,
+) -> bool:
+    """Check completed short names too. A bound between titles cannot apply to both."""
+    matches = subjects.matches or resolution.mentions
+    if any(m.kind == "ambiguous" for m in matches):
+        return True
+    tail = residual.strip(" ,:;!。.?")
+    if not bounded:
+        return len(matches) > 1 or bool(
+            _JOIN.search(tail) or matches and (
+                _REFERENCE.search(tail) or _NEGATIVE.search(tail) or re.search(r"(?:不|别)(?:查|看)", tail)
+            )
+        )
+    if not subjects.matches:
+        return bool(matches or _JOIN.search(tail) and not only_condition_target(tail))
+    return any(re.search(r"重量|\bweight\b", resolution.query[a.end:b.start])
+               for a, b in zip(matches, matches[1:]))
+
+
 def _complete_titles(
     text: str, residual: str, mentions: tuple[MentionMatch, ...], resolver: MentionResolver,
 ) -> tuple[MentionMatch, ...]:
@@ -131,8 +210,7 @@ def _complete_titles(
     matches = list(mentions)
     visual = False
     for part in _JOIN.split(residual):
-        slot = _GEAR_SUFFIX.sub("", part.strip())
-        title = _END.sub("", _START.sub("", slot)).removeprefix("的").strip(" 「」『』“”\"")
+        title = title_remainder(part)
         if not title or (len(matches) == 1 and title in {"它", "it", "it got"}):
             continue
         if _VISUAL.search(title):
@@ -157,22 +235,38 @@ def _complete_titles(
 
 def condition_subjects(
     resolution: MentionResolution, resolver: MentionResolver, conditions: QueryConditions, request: SearchRequest,
-    *, weapon_names: tuple[str, ...], manual_numeric: bool,
+    *, weapon_names: tuple[str, ...], manual_numeric: bool, catalog_bound: bool = False,
 ) -> ConditionSubjects:
     """Provide verified candidate IDs only. The application intersects all caller restrictions."""
+    # The catalogue can already have reduced a manual region or acquisition selection to an ID set.
     if (not (conditions.branches or conditions.equipment or conditions.clauses or manual_numeric)
             or conditions.issues or conditions.route
-            or request.catalog_regions or request.catalog_acquisition_types or request.filters.region
-            or request.filters.acquisition_type or request.filters.location):
+            or (request.catalog_regions or request.catalog_acquisition_types) and not catalog_bound
+            or request.filters.region or request.filters.acquisition_type or request.filters.location):
         return ConditionSubjects()
     if request.automatic_conditions and _NEGATIVE.search(conditions.description):
         return ConditionSubjects(issue="暂不支持按名称排除装备，请撤销排除要求或分别查询。")
     if weapon_names and any(m.kind == "ambiguous" for m in resolution.mentions):
         if conditions.equipment and "equipment:subject" not in request.ignored_conditions:
-            return ConditionSubjects(issue="这个名称对应多件装备，请用更明确的名称或英文名指定要核对的武器。")
+            return ConditionSubjects(
+                issue="这个名称对应多件装备，请用更明确的名称或英文名指定要核对的武器。",
+                issue_en="Several weapons share this name. Enter a more specific name to check the configuration.",
+            )
         return ConditionSubjects()
-    matches = _complete_titles(resolution.query, conditions.description, resolution.mentions, resolver)
+    residual = conditions.description
+    if (request.automatic_conditions and manual_numeric and len(resolution.mentions) == 1
+            and weight_question(title_remainder(residual))):
+        residual = ""
+    matches = _complete_titles(resolution.query, residual, resolution.mentions, resolver)
     if weapon_names and matches == resolution.mentions:
         return ConditionSubjects(matches, weapon_names)
+    if (not matches and weapon_names and len(resolution.mentions) == 1
+            and "upgrade_level" in (conditions.equipment or {}) and "equipment:subject" not in request.ignored_conditions):
+        mention, = resolution.mentions
+        if not mention.start and re.match(_PLUS, resolution.query[mention.end:].lstrip()):
+            return ConditionSubjects(
+                issue="无法同时核对这件装备的强化等级和其余要求。请分开查询。",
+                issue_en="The upgrade level and the rest of this request cannot be verified together. Search separately.",
+            )
     names = _equipment_names(matches, resolver, _GEAR)
     return ConditionSubjects(matches, names) if names else ConditionSubjects()

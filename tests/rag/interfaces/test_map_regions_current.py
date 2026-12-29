@@ -27,28 +27,46 @@ def viewport_reader(current_vanilla, request, monkeypatch):
 def test_current_view_is_the_exact_union_before_grouping_and_paging(viewport_reader):
     client, repaired = viewport_reader
     baseline = _get(client, "routes")
-    # Ten corrections add nine map articles. The sword already had an independent place link.
-    assert (baseline["total"], baseline["article_total"]) == (8120, 2294 if repaired else 2285)
+    # Nine duplicate merchant rows and three pickups are withdrawn. All retain other sources.
+    expected_routes = 8108 if repaired else 8120
+    assert (baseline["total"], baseline["article_total"]) == (expected_routes, 2294 if repaired else 2285)
+    assert baseline["methods"]["merchant"] == (940 if repaired else 949)
+    # The unregioned child is a base material even though its AP parent is a DLC item.
+    assert baseline["scopes"] == ({"base": 6772, "dlc": 1336} if repaired else {"base": 6783, "dlc": 1337})
     altus = _get(client, "routes", region="Altus")
-    assert (altus["total"], altus["article_total"]) == (402, 199 if repaired else 197)
+    assert (altus["total"], altus["article_total"]) == ((401, 199) if repaired else (402, 197))
+    kept = "er-ap:7772748:1039530050:er:goods:4660"
+    disputed = "er-ap:7900245:1039530050:er:goods:4660"
+    _, pickups = _walk(client, "routes", entity_id="er:goods:4660", method="pickup")
+    assert Counter(r["acquisition_id"] for r in pickups) == Counter([kept] if repaired else [kept, disputed])
+    assert all(r["region"] == "Altus" and r["scope"] == "base" and not r["grace_refs"] for r in pickups)
     bosses = _get(client, "routes", region="Altus", method="boss_reward")
     assert (bosses["total"], bosses["article_total"]) == (31, 26 if repaired else 24)
     known = [r["id"] for r in baseline["regions"]]
     assert len(known) == 37
     maximum = _get(client, "routes", regions="|".join([*known, "unmapped-1", "unmapped-2", "unmapped-3"]))
-    assert maximum["total"] == 8120 - 2791
+    # Twelve menu rows lose the Hold. Of the three withdrawn pickups, only the child lacked a region.
+    assert maximum["total"] == expected_routes - (2802 if repaired else 2791)
+    assert maximum["scopes"] == ({"base": 4378, "dlc": 928} if repaired else {"base": 4400, "dlc": 929})
     assert maximum["regions"] == baseline["regions"]
     singles = {}
-    for region, total in zip(REGIONS, (328, 5, 180), strict=True):
+    for region, total in zip(REGIONS, (330 if repaired else 328, 5, 180), strict=True):
         _, rows = _walk(client, "routes", region=region)
         assert len(rows) == total and all(row["region"] == region for row in rows)
         singles.update({row["route_id"]: row for row in rows})
     page, union = _walk(client, "routes", regions=VIEW)
     assert page["build_id"] == baseline["build_id"]
     assert page["marker_status"] == "no_verified_positions"
-    assert (page["total"], page["article_total"]) == (513, 241)
+    assert (page["total"], page["article_total"]) == ((515, 244) if repaired else (513, 241))
     assert len(singles) == len(union) and all(singles[row["route_id"]] == row for row in union)
-    assert Counter(row["source_kind"] for row in union) == {"acquisition": 446, "place_link": 67}
+    assert Counter(row["source_kind"] for row in union) == {"acquisition": 448 if repaired else 446, "place_link": 67}
+    church_offers = {
+        "er-ap:7770506:101980:er:goods:7000",
+        "er-ap:7770517:101975:er:goods:7060",
+        "er-ap:7770518:101976:er:goods:7080",
+    }
+    church = {row["acquisition_id"] for row in union if row["region"] == "Limgrave" and row["method"] == "merchant"}
+    assert church & church_offers == (church_offers if repaired else set())
     assert {r["id"]: r["total"] for r in page["regions"]} == Counter(r["region"] for r in union)
     articles = Counter(r["entity_id"] for r in union)
     seen = {}
@@ -78,9 +96,27 @@ def test_current_view_is_the_exact_union_before_grouping_and_paging(viewport_rea
     assert (len(places), len(named), len({r["entity_id"] for r in named})) == (13, 67, 49)
     assert {r["id"]: r["total"] for r in places} == Counter(r["place_id"] for r in named)
     _check_counts(links, named)
-    weapons = _get(client, "routes", regions=VIEW, scope="base", entity_type="weapon", method="pickup")
-    assert (weapons["total"], weapons["article_total"]) == (19, 17)
+    params = dict(regions=VIEW, scope="base", entity_type="weapon")
+    all_weapons = _get(client, "routes", **params)
+    assert (all_weapons["total"], all_weapons["article_total"]) == (40, 36)
+    weapons = _get(client, "routes", **params, method="pickup")
+    assert (weapons["total"], weapons["article_total"]) == ((15, 13) if repaired else (19, 17))
     assert weapons["items"] == [r for r in union if r["entity_type"] == "weapon" and r["method"] == "pickup"]
+    # These four scene objects have independent chest evidence. The route set must remain intact.
+    chests = _get(client, "routes", **params, method="chest")
+    assert (chests["total"], chests["article_total"]) == ((4, 4) if repaired else (0, 0))
+    assert chests["items"] == [r for r in union if r["entity_type"] == "weapon" and r["method"] == "chest"]
+    chest_ids = {
+        "er-ap:7772819:942370060:er:weapon:13010000",
+        "er-ap:7772820:942370070:er:weapon:3030000",
+        "er-ap:7772869:1043310910:er:weapon:3180000",
+        "er-ap:7774368:1044350900:er:weapon:6020000",
+    }
+    assert {r["acquisition_id"] for r in chests["items"]} == (chest_ids if repaired else set())
+    routes = [*weapons["items"], *chests["items"]]
+    assert len({r["route_id"] for r in routes}) == 19
+    assert len({r["entity_id"] for r in routes}) == 17
+    assert chest_ids <= {r["acquisition_id"] for r in routes}
     assert not _get(client, "routes", regions=VIEW, scope="dlc")["total"]
     assert _get(client, "routes", regions="limgrave|Weeping Peninsula")["total"] == 0
     assert _get(client, "routes") == baseline
@@ -96,7 +132,8 @@ def test_current_cross_region_article_media_stays_on_the_same_build(current_vani
     owners = defaultdict(set)
     for row in rows:
         owners[row["entity_id"]].add(row["region"])
-    assert Counter(map(len, owners.values())) == {1: 199, 2: 42}
+    assert Counter(map(len, owners.values())) == {1: 202, 2: 42}
+    assert all(owners[f"er:goods:{item}"] == {"Limgrave"} for item in (7000, 7060, 7080))
     for owner in owners:
         image = store.get(owner, build_id=page["build_id"])
         assert image and store.get(owner, build_id="unrelated-build") is None
@@ -127,9 +164,27 @@ def test_current_shadow_regions_do_not_imply_item_scope(viewport_reader):
     client, repaired = viewport_reader
     view = "Gravesite|Scadu Altus"
     page, rows = _walk(client, "routes", regions=view)
-    assert (page["total"], page["article_total"]) == (581, 256 if repaired else 255)
-    assert page["scopes"] == {"base": 185, "dlc": 396}
-    for scope, count in (("base", 58), ("dlc", 198 if repaired else 197)):
+    # The corrected Gravesite reward adds one DLC article. Scadu Altus loses its only route
+    # for another DLC article, whose independent pickup is outside this view.
+    assert (page["total"], page["article_total"]) == (580 if repaired else 581, 255)
+    assert page["scopes"] == {"base": 185, "dlc": 395 if repaired else 396}
+    assert Counter(r["region"] for r in rows) == {"Gravesite": 232, "Scadu Altus": 348 if repaired else 349}
+    for region, count in (("Gravesite", 115 if repaired else 114), ("Scadu Altus", 177 if repaired else 178)):
+        assert len({r["entity_id"] for r in rows if r["region"] == region}) == count
+    rewards = {r["acquisition_id"] for r in rows if r["region"] == "Gravesite" and r["method"] == "boss_reward"}
+    assert "er-ap:7900143:20701:er:accessory:7000" in rewards
+    assert ("er-ap:7770691:20700:er:weapon:14510000" in rewards) == repaired
+    assert ("er-ap:7770691:20701:er:accessory:7000" in rewards) != repaired
+    disputed = "er-ap:7773538:2049430500:er:goods:2003310"
+    item = "er:goods:2003310"
+    assert [r["acquisition_id"] for r in rows if r["entity_id"] == item] == ([] if repaired else [disputed])
+    _, pickups = _walk(client, "routes", entity_id=item, method="pickup")
+    expected = {"er-ap:7771862:20010480:er:goods:2003310": "Enir Ilim"}
+    if not repaired:
+        expected[disputed] = "Scadu Altus"
+    assert Counter((r["acquisition_id"], r["region"]) for r in pickups) == Counter(expected.items())
+    assert all(r["scope"] == "dlc" and r["member_id"] == item for r in pickups)
+    for scope, count in (("base", 58), ("dlc", 197)):
         filtered, items = _walk(client, "routes", regions=view, scope=scope)
         assert filtered["article_total"] == count
         assert items == [row for row in rows if row["scope"] == scope]

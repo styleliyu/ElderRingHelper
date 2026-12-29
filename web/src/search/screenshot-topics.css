@@ -1,0 +1,44 @@
+.icon-dialog .screenshot-topics {
+  flex: 1 0 100%;
+  min-width: 0;
+  text-align: start;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.screenshot-topics summary {
+  padding-block: .7rem;
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--color-accent-strong);
+}
+.screenshot-topics__names,
+.icon-dialog .screenshot-topics [role="status"]:not(:empty) {
+  font-size: .85rem;
+  color: var(--color-muted);
+  margin: 0 0 .35rem;
+}
+.screenshot-topics ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.screenshot-topics li {
+  border-block-start: 1px solid var(--color-line);
+  padding-block: .55rem .2rem;
+}
+.screenshot-topics .text-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .15rem .5rem;
+  min-height: 2.75rem;
+}
+.screenshot-topics .text-link span {
+  font-size: .82rem;
+  color: var(--color-muted);
+}
+.screenshot-topics :is(summary, a):focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 1px;
+}

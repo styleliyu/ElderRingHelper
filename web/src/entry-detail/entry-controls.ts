@@ -1,20 +1,13 @@
+import { button as makeButton, element } from "../dom";
 import type { DatasetChoice, EntryIdentity } from "../api/types";
 import { datasetVersion, linkedDatasets } from "../dataset-selection";
-import { ENTITY_TYPE_LABELS_EN, isEn, t } from "../i18n";
-import { acquisitionRecord, entryHash, resolveRoute, selectionHref } from "../router";
+import { ENTITY_TYPE_LABELS_EN, ENTRY_TYPE_LABELS_ZH, isEn, t } from "../i18n";
+import { acquisitionRecord, bossMember, entryHash, relationRecord, resolveRoute, selectionHref, skillPairRecord } from "../router";
 import { parseDetailState, serializeDetailState } from "./state";
-
-const TYPE_LABELS: Record<string, string> = {
-  npc: "人物与生物", other_npc: "其他 NPC",
-  weapon: "武器", ammo: "弹药", shield: "盾牌", armor: "防具", talisman: "护符",
-  sorcery: "魔法", incantation: "祷告", spell: "法术", character: "人物", creature: "生物",
-  boss: "首领", material: "材料", consumable: "消耗品", item: "物品", location: "地点",
-  ash_of_war: "战灰", spirit_ash: "骨灰",
-  skill: "战技", class: "职业", mechanic: "机制",
-};
+import { isMentionAnchor } from "./chapter-mentions";
 
 export function entryTypeLabel(kind: string, fallback = kind): string {
-  const labels = isEn() ? ENTITY_TYPE_LABELS_EN : TYPE_LABELS;
+  const labels = isEn() ? ENTITY_TYPE_LABELS_EN : ENTRY_TYPE_LABELS_ZH;
   return labels[kind] ?? labels[fallback] ?? t("词条", "Entry");
 }
 
@@ -42,20 +35,16 @@ export function entryAliases(entry: EntryIdentity, guide: boolean): HTMLElement 
   if (!aliases.length) return null;
   const names = aliases.join(isEn() ? ", " : "、");
   if (!guide && aliases.length <= 2 && names.length <= 40) {
-    const line = document.createElement("p");
-    line.className = "entry-aliases";
-    line.textContent = t("也称：", "Also known as: ") + names;
+    const line = element("p", "entry-aliases", t("也称：", "Also known as: ") + names);
     return line;
   }
-  const list = document.createElement("details");
-  list.className = "entry-aliases";
-  const summary = document.createElement("summary");
-  summary.textContent = t("检索别名", "Search aliases") + " · " + aliases.length;
+  const list = element("details", "entry-aliases");
+  const summary = element("summary", undefined, t("检索别名", "Search aliases"));
   list.append(summary, names);
   return list;
 }
 
-export function shareUrl(dataset: string, entityId: string, current: string): string {
+export function shareUrl(dataset: string, entityId: string, current: string, setup?: URLSearchParams): string {
   const source = new URL(current, location.href);
   const { route } = resolveRoute(source.hash);
   const selection = linkedDatasets(source.searchParams);
@@ -65,16 +54,36 @@ export function shareUrl(dataset: string, entityId: string, current: string): st
       route.query.set("upgrade", route.query.get("upgrade_level") ?? "");
     }
     const query = serializeDetailState(parseDetailState(route.query));
+    if (dataset === "eldenring" && entityId.startsWith("er:weapon:") && setup) {
+      for (const [key, value] of setup) query.set(key, value);
+    }
     const anchor = route.query.get("anchor");
-    if (anchor && /^(?:guide-excerpt|(?:section|skill|quest-stage)-[a-z0-9.:_-]{1,240})$/i.test(anchor)) {
+    if (anchor && route.query.getAll("anchor").length === 1 && /^(?:guide-excerpt|(?:section|skill|quest-stage)-[a-z0-9.:_-]{1,240})$/i.test(anchor)) {
       query.set("anchor", anchor);
+      const edition = route.query.get("edition") ?? "";
+      const member = bossMember(route.query, edition);
+      if (dataset === "eldenring" && member && /^er:[a-z_]+:[a-z0-9.:_-]{1,180}$/i.test(member)) {
+        query.set("enemy", member);
+        if (route.query.has("variant")) query.set("variant", route.query.get("variant")!);
+        query.set("edition", edition);
+      }
       const record = acquisitionRecord(route.query);
       if (record && dataset === "eldenring") {
         query.set("record", record.id);
         query.set("edition", record.build);
       }
+      const relation = relationRecord(route.query);
+      if (relation && !dataset.endsWith("-guide")) {
+        query.set("relation", relation.id);
+        query.set("edition", relation.build);
+      }
+      const pair = skillPairRecord(route.query);
+      if (pair && !dataset.endsWith("-guide")) {
+        for (const id of pair.ids) query.append("skill", id);
+        query.set("edition", pair.build);
+      }
       const mention = route.query.get("mention");
-      if (anchor === "section-overview" && mention && route.query.getAll("mention").length === 1
+      if (isMentionAnchor(anchor) && mention && route.query.getAll("mention").length === 1
         && /^er:[a-z_]+:[a-z0-9.:_-]{1,180}$/i.test(mention)) {
         query.set("mention", mention);
       }
@@ -84,18 +93,15 @@ export function shareUrl(dataset: string, entityId: string, current: string): st
   return href.href;
 }
 
-export function copyEntryLink(dataset: string, entityId: string, currentUrl: () => string): HTMLElement {
-  const control = document.createElement("span");
-  control.className = "save-control entry-share";
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "button button--quiet";
-  button.textContent = t("复制链接", "Copy link");
-  const status = document.createElement("small");
+export function copyEntryLink(dataset: string, entityId: string, currentUrl: () => string,
+  setup?: () => URLSearchParams | undefined): HTMLElement {
+  const control = element("span", "save-control entry-share");
+  const button = makeButton(t("复制链接", "Copy link"));
+  const status = element("small");
   status.setAttribute("role", "status");
   button.addEventListener("click", async () => {
     try {
-      await navigator.clipboard.writeText(shareUrl(dataset, entityId, currentUrl()));
+      await navigator.clipboard.writeText(shareUrl(dataset, entityId, currentUrl(), setup?.()));
       status.textContent = t("链接已复制", "Link copied");
     } catch {
       status.textContent = t("请从地址栏复制链接", "Copy the link from the address bar");

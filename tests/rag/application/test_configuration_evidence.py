@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import shutil
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -363,8 +365,20 @@ def test_member_mismatch_cannot_attach_a_different_results_evidence():
     assert not calls and not hit.evidence
 
 
-def test_more_results_loads_only_current_page_sources_even_after_view_switch():
-    fixture = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"
+_RELEASE = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"
+
+
+@pytest.fixture
+def local_manifest(tmp_path):
+    # These cases attach a separate, local-only configuration reader.
+    manifest = json.loads(_RELEASE.read_text(encoding="utf-8"))
+    shutil.copyfile(_RELEASE.parent / manifest["database_path"], tmp_path / manifest["database_path"])
+    target = tmp_path / "current-manifest.json"
+    target.write_text(json.dumps({**manifest, "public_only": False}), encoding="utf-8")
+    return target
+
+
+def test_more_results_loads_only_current_page_sources_even_after_view_switch(local_manifest):
     owners = frozenset(("demo:weapon:ember-blade", "demo:shield:tide-shield"))
     _, detail, calls = _repositories()
     detail.build_id = "demo"
@@ -374,8 +388,7 @@ def test_more_results_loads_only_current_page_sources_even_after_view_switch():
         return {eid: (dict(_ROW, entity_id=eid, branches=[0]),) for eid in owners & entity_ids}, owners
 
     detail.matching_equipment_configurations = equipment
-    with ReadOnlyRepository.open_manifest(fixture) as repo:
-        repo.public_only = False
+    with ReadOnlyRepository.open_manifest(local_manifest) as repo:
         detail.manifest["rag_baseline"] = {"build_id": repo.build_id, "database_sha256": repo.manifest["database_sha256"]}
         service = SearchService(repo, quest_projection_repository=detail)
         request = SearchRequest("重量小于5", limit_per_group=1, retain_results=True)
@@ -433,9 +446,16 @@ def _family_service(repo, monkeypatch, *, invalid=None):
     return service, calls
 
 
-def test_verified_sibling_evidence_survives_retention_and_only_uses_visible_owners(monkeypatch):
-    fixture = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"
-    with ReadOnlyRepository.open_manifest(fixture) as repo:
+def test_public_snapshot_cannot_supply_local_configuration_evidence(monkeypatch):
+    with ReadOnlyRepository.open_manifest(_RELEASE) as repo:
+        service, calls = _family_service(repo, monkeypatch)
+        result = service.search(SearchRequest("重量小于5"))
+        assert not calls
+        assert not any(hit.matching_configurations for group in result.groups for hit in group.results)
+
+
+def test_verified_sibling_evidence_survives_retention_and_only_uses_visible_owners(monkeypatch, local_manifest):
+    with ReadOnlyRepository.open_manifest(local_manifest) as repo:
         service, calls = _family_service(repo, monkeypatch)
         request = SearchRequest("重量小于5", limit_per_group=1, retain_results=True)
         first = service.search(request)
@@ -459,9 +479,8 @@ def test_verified_sibling_evidence_survives_retention_and_only_uses_visible_owne
 @pytest.mark.parametrize("invalid", [
     "absent", {"identity_id": None}, {"identity_id": "another"}, {"entity_type": "shield"}, {"fold_key": "separate"},
 ])
-def test_stale_member_metadata_cannot_authorize_another_configuration(monkeypatch, invalid):
-    fixture = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"
-    with ReadOnlyRepository.open_manifest(fixture) as repo:
+def test_stale_member_metadata_cannot_authorize_another_configuration(monkeypatch, invalid, local_manifest):
+    with ReadOnlyRepository.open_manifest(local_manifest) as repo:
         service, calls = _family_service(repo, monkeypatch, invalid=invalid)
         result = service.search(SearchRequest("重量小于5"))
         assert result.total == 2 and calls and all(_SIBLING not in batch for batch in calls)

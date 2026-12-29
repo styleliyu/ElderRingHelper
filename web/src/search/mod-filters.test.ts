@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { renderDatasetPicker } from "../datasets";
 import { setLocale } from "../i18n";
 import { toCatalogRequest, type CatalogResponse } from "./catalog";
 import { mountFilterPanel } from "./filter-panel";
@@ -34,6 +35,56 @@ function edit(form: HTMLFormElement, name: string, value: string) {
 afterEach(() => {
   document.body.replaceChildren();
   setLocale("zh", false);
+});
+
+describe("public name-only catalogs", () => {
+  it("keeps only categories and types, even after late detailed facets and a reset", () => {
+    const params = new URLSearchParams("q=Star&mode=name&type=weapon&illustrated=1&weapon_types=3&context=pve&theme=fire");
+    params.append("numeric", JSON.stringify(range));
+    const state = parseSearchState(params);
+    const dispose = renderDatasetPicker(document.createElement("div"), [{
+      id: "erte-guide", label: "ERTE", available: true, scope: "excerpt", capabilities: { catalog_names_only: true },
+    }], ["erte-guide"], () => {});
+    const form = createSearchForm(state, "erte-guide", true);
+    dispose();
+    document.body.append(form);
+    const unsupported = ".illustrated-filter, .numeric-filters, .catalog-facets, [name=content_scope], [name=mod_diff], option[value=visual]";
+    expect(form.querySelector(unsupported)).toBeNull();
+    update(form, { ...catalog, illustrated: 3 }, "facetmeta");
+    form.dispatchEvent(new Event("enablevisual"));
+    expect(form.querySelector(unsupported)).toBeNull();
+    expect(stateFromForm(form).statContext).toBe("any");
+    expect(stateFromForm(form).filters).toEqual({});
+    expect(toCatalogRequest(stateFromForm(form))).toEqual({
+      query: "Star", name_only: true, types: ["weapon"], scope: "all", offset: 0, limit: 30,
+    });
+    form.querySelector<HTMLInputElement>("[name=category][value=armor]")!.click();
+    update(form);
+    expect(stateFromForm(form).entityTypes).toEqual(["armor"]);
+    form.dispatchEvent(new Event("clearfilters"));
+    expect(form.querySelector(unsupported)).toBeNull();
+    expect(form.querySelector(".selected-filters")?.childElementCount).toBe(0);
+    expect(stateFromForm(form).entityTypes).toEqual([]);
+
+    const local = createSearchForm(state, "erte-guide", true);
+    update(local, { ...catalog, illustrated: 3 });
+    expect(local.querySelector<HTMLInputElement>("[name=illustrated]")?.checked).toBe(true);
+    expect(stateFromForm(local).catalogFilters).toMatchObject({ weapon_types: ["3"], numeric_conditions: [range] });
+  });
+
+  it.each(["zh", "en"] as const)("describes title matching in both search modes (%s)", locale => {
+    setLocale(locale, false);
+    const form = createSearchForm(parseSearchState(new URLSearchParams("q=Star&all=1")), "erte-guide", true, false, true);
+    document.body.append(form);
+    const query = form.querySelector<HTMLInputElement>("[name=query]")!;
+    const hint = form.querySelector(".search-query-hint")!;
+    expect(stateFromForm(form).requireAllTerms).toBe(true);
+    for (const mode of ["text", "name", "text"]) {
+      edit(form, "mode", mode);
+      expect(query.placeholder).toMatch(locale === "zh" ? /中.*英文名称/ : /Chinese or English name/);
+      expect(query.placeholder + hint.textContent).not.toMatch(/别名|玩法|正文|alias|gameplay|description/i);
+    }
+  });
 });
 
 describe("documented Mod equipment fields", () => {

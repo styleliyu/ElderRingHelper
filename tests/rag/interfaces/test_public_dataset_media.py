@@ -162,6 +162,45 @@ def test_policy_observes_current_services_after_both_listings_are_cached(registr
 
 
 @pytest.mark.parametrize("picker", [False, True])
+def test_names_only_guide_exposes_just_type_counts_and_preserves_local_metadata(registry, picker):
+    catalog = registry.state.dataset_apps["full-guide"].state.catalog_service
+    catalog.public_names_only = True
+    summary = {
+        "total": 7, "illustrated": 3, "type_counts": {"weapon": 5, "armor": 2},
+        "category_counts": {"all": 7, "weapons": 5, "armor": 2},
+        "facets": {
+            "types": [{"value": "weapon", "count": 5, "label": "private"}],
+            "guide_roles": [{"value": "private", "count": 1}],
+        },
+        "numeric_fields": {"private": {"max": 9}}, "category_labels": {"private": "details"},
+        "mod_diff_applicable": True, "unreviewed": True,
+    }
+    catalog.summary = lambda: summary
+    with TestClient(registry, base_url="http://localhost", client=("127.0.0.1", 4001)) as client:
+        previous = _rows(client, picker)
+        assert "catalog_names_only" not in previous["full-guide"]["capabilities"]
+        assert previous["full-guide"]["mod_collection"]["with_facts"] == 4
+        public = _rows(client, picker, headers={"X-Forwarded-For": "192.0.2.1"})
+        assert [k for k, row in public.items() if row["capabilities"].get("catalog_names_only")] == ["full-guide"]
+        guide = public["full-guide"]
+        assert guide["capabilities"]["catalog_names_only"] is True
+        assert "mod_collection" not in guide
+        assert guide["media_policy"]["mode"] == "guide_text_only_v1"
+        assert not set((*_VISUAL, "indexed_icon_sources")).intersection(guide["capabilities"])
+        if picker:
+            assert previous["full-guide"]["catalog_summary"] == summary
+            assert guide["catalog_summary"] == {
+                "total": 7, "illustrated": 0, "type_counts": {"weapon": 5, "armor": 2},
+                "category_counts": {"all": 7, "weapons": 5, "armor": 2},
+                "facets": {"types": [{"value": "armor", "count": 2}, {"value": "weapon", "count": 5}]},
+                "numeric_fields": {}, "category_labels": {}, "mod_diff_applicable": False,
+            }
+        else:
+            assert "catalog_summary" not in guide
+        assert _rows(client, picker) == previous
+
+
+@pytest.mark.parametrize("picker", [False, True])
 def test_remote_and_forwarded_reads_preserve_cached_choices_and_local_sources(registry, picker):
     originals = [deepcopy(registry.state.dataset_choices(mode)) for mode in (False, True)]
     with (TestClient(registry, base_url="http://localhost", client=("127.0.0.1", 4001)) as local,

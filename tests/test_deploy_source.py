@@ -851,3 +851,304 @@ def test_guide_media_transition_cannot_change_the_bilingual_article_or_its_sourc
     elif change == 'english_mismatch':
         english['source_refs'][0]['url'] = 'https://example.org/other'
     _assert_rollout_restored(source_host)
+
+
+_NAMES_ONLY_EDITIONS = {
+    'age-of-night-guide': '1.5.0-guide-2026-12-26.4',
+    'erte-guide': 'erte-notes-2026-12-26.4',
+    'golden-age-guide': 'guide-2026-12-26.3',
+}
+_GUIDE_IDS = (*_NAMES_ONLY_EDITIONS, 'reforged-guide', 'graceborne-guide', 'clever-guide', 'onimusha-guide')
+_GAME_IDS = ('eldenring', 'convergence', 'the-hollow-throne')
+
+
+def _ten_datasets():
+    rows = {}
+    for dataset in _GAME_IDS:
+        rag, detail = dataset + '-rag', dataset + '-detail'
+        target = 'er:goods:8000'
+        rows[dataset] = dict(
+            registration=dict(id=dataset, available=True), rag=rag, detail_build=detail,
+            catalog=dict(build_id=detail, total=1, items=[dict(id=target, name='潮钟')]),
+            name=dict(build_id=rag, status='ok', total=1, ordered_result_ids=[target], weak_results=[],
+                      groups=[dict(results=[dict(entity_id=target)])]),
+            description=dict(build_id=rag, status='no_results', total=0, ordered_result_ids=[],
+                             groups=[], weak_results=[]),
+        )
+    for dataset in _GUIDE_IDS:
+        binding, api = _guide_api(dataset)
+        row = _guide_registration(dataset)
+        if dataset in _NAMES_ONLY_EDITIONS:
+            row['version'] = row['release']['release'] = _NAMES_ONLY_EDITIONS[dataset]
+        row['media_policy'] = dict(mode='guide_text_only_v1', mounted=dict(
+            visual_search=False, similar_icons=False, icon_search=False,
+        ))
+        rows[dataset] = dict(api, registration=row, rag=binding['rag'], detail_build=binding['detail'])
+    return rows
+
+
+@pytest.fixture
+def scope_rollout(source_host, monkeypatch):
+    before = _ten_datasets()
+    after = copy.deepcopy(before)
+    for dataset in _NAMES_ONLY_EDITIONS:
+        guide = after[dataset]
+        guide['registration']['capabilities'].update(catalog_names_only=True, hybrid=False)
+        guide['detail']['entry'].update(description=None, aliases=[])
+        guide['detail']['links'] = dict(self='/v1/entries/' + guide['detail']['entry']['entity_id'] + '/detail',
+                                       legacy_entity=None)
+        guide['detail']['sections'] = [dict(kind='overview', availability='restricted_by_profile',
+                                          context={}, data=None, source_refs=[])]
+    queries = {dataset: [] for dataset in _GAME_IDS}
+
+    def request(path, body=None):
+        rows = after if any('up' in call for call in source_host[-1]) else before
+        if path in ('/v1/datasets', '/v1/datasets?include_unavailable=true'):
+            listing = [copy.deepcopy(api['registration']) for api in rows.values()]
+            if '?' in path:
+                for row in listing:
+                    row.update(rows[row['id']].get('picker', {}))
+            return dict(default='eldenring', datasets=listing)
+        prefix, endpoint = path.split('/v1/')
+        dataset = prefix.rsplit('/', 1)[-1] or 'eldenring'
+        api = rows[dataset]
+        if endpoint == 'health':
+            return dict(status='ready', profile='local-full', build_id=api['rag'],
+                        retrieval_profile=api.get('retrieval', 'hybrid'))
+        if endpoint == 'diagnostics':
+            return dict(detail=dict(build_id=api['detail_build'], status='ready'), capabilities={})
+        if endpoint.startswith('entries/'):
+            assert endpoint == 'entries/' + api['detail']['entry']['entity_id'] + '/detail'
+            endpoint = 'detail'
+        if endpoint == 'search' and dataset in queries:
+            endpoint = ('name', 'description')[len(queries[dataset])]
+            queries[dataset].append(body['query'])
+        return copy.deepcopy(api[endpoint])
+
+    monkeypatch.setattr(deploy_source, 'request', request)
+    return before, after, queries
+
+
+@pytest.mark.parametrize('transition', ['first_public', 'tighten', 'restart'])
+def test_public_ten_dataset_activation_checks_names_and_hidden_descriptions(source_host, scope_rollout, transition):
+    workdir, root, *_, calls = source_host
+    before, after, queries = scope_rollout
+    if transition == 'first_public':
+        for dataset in _GUIDE_IDS:
+            del before[dataset]['registration']['media_policy']
+    elif transition == 'restart':
+        before.update(copy.deepcopy(after))
+    report = deploy_source.activate(root, workdir, 'sha256:new', 'a' * 40)
+    assert ('accept',) in calls and ('restore',) not in calls
+    bindings = report['datasets']
+    assert {name for name, binding in bindings.items() if binding.get('catalog_names_only') is True} == set(
+        _NAMES_ONLY_EDITIONS
+    )
+    assert all(bindings[key]['retrieval'] == 'hybrid' and 'media_policy' in bindings[key] for key in _GUIDE_IDS)
+    assert all(len(set(terms)) == 2 and terms == queries['eldenring'] for terms in queries.values())
+    for dataset in (*_GUIDE_IDS, *_GAME_IDS):
+        kinds = [row['kind'] for row in report['first_requests'] if row['dataset'] == dataset]
+        assert kinds == ['catalog', 'name', 'detail' if dataset in _GUIDE_IDS else 'description']
+    saved = json.dumps(report, ensure_ascii=False)
+    assert all(text not in saved for text in (*queries['eldenring'], '潮钟', 'Private text', 'example.org'))
+
+
+@pytest.mark.parametrize('dataset', _NAMES_ONLY_EDITIONS)
+def test_names_only_contract_requires_the_reviewed_edition_and_one_way_transition(scope_rollout, dataset):
+    before, after, _ = scope_rollout
+    original = deploy_source.runtime_contract()
+    before.update(copy.deepcopy(after))
+    restricted = deploy_source.runtime_contract()
+    deploy_source._check_transition(original, restricted)
+    deploy_source._check_transition(restricted, copy.deepcopy(restricted))
+    loosened = copy.deepcopy(restricted)
+    del loosened[dataset]['catalog_names_only']
+    for previous in (original, restricted):
+        with pytest.raises(ValueError):
+            deploy_source._check_transition(previous, loosened)
+    changed = copy.deepcopy(restricted)
+    changed[dataset]['detail'] = 'p5-' + '3' * 16
+    with pytest.raises(ValueError):
+        deploy_source._check_transition(original, changed)
+    row = before[dataset]['registration']
+    row['version'] = row['release']['release'] = 'other-edition'
+    with pytest.raises(ValueError):
+        deploy_source.runtime_contract()
+
+
+@pytest.mark.parametrize('change', [
+    'no_media_policy', 'foreign_guide', 'hybrid', 'missing_flag', 'non_bool', 'health',
+    'catalog', 'detail', 'picker', 'mod_collection',
+])
+def test_names_only_contract_rejects_unverified_or_inconsistent_capabilities(scope_rollout, change):
+    before, after, _ = scope_rollout
+    before.update(copy.deepcopy(after))
+    guide = before['erte-guide']
+    caps = guide['registration']['capabilities']
+    if change == 'no_media_policy':
+        for dataset in _GUIDE_IDS:
+            del before[dataset]['registration']['media_policy']
+    elif change == 'foreign_guide':
+        before['reforged-guide']['registration']['capabilities'].update(catalog_names_only=True, hybrid=False)
+    elif change == 'missing_flag':
+        del caps['catalog_names_only']
+    elif change == 'non_bool':
+        caps['catalog_names_only'] = 1
+    elif change == 'health':
+        guide['retrieval'] = 'lexical'
+    elif change == 'picker':
+        guide['picker'] = dict(capabilities=dict(hybrid=True, catalog=True, detail=True))
+    elif change == 'mod_collection':
+        guide['registration']['mod_collection'] = dict(items=12, illustrated=0)
+    else:
+        caps[change] = change == 'hybrid'
+    with pytest.raises(ValueError):
+        deploy_source.runtime_contract()
+
+
+@pytest.mark.parametrize('dataset', ['reforged-guide', 'eldenring'])
+def test_transition_rejects_an_unregistered_names_only_exception(scope_rollout, dataset):
+    before, after, _ = scope_rollout
+    original = deploy_source.runtime_contract()
+    before.update(copy.deepcopy(after))
+    current = deploy_source.runtime_contract()
+    current[dataset]['catalog_names_only'] = True
+    with pytest.raises(ValueError):
+        deploy_source._check_transition(original, current)
+
+
+@pytest.mark.parametrize('change', [
+    'description', 'overview_data', 'source_refs', 'availability', 'missing', 'duplicate',
+    'extra_section', 'entry_id', 'build_id', 'aliases', 'legacy_entity', 'reason', 'guide_links', 'mod_item',
+    'guide_layout',
+])
+def test_names_only_detail_requires_one_empty_restricted_overview(scope_rollout, change):
+    before, after, _ = scope_rollout
+    before.update(copy.deepcopy(after))
+    dataset = 'golden-age-guide'
+    api = before[dataset]
+    binding = deploy_source.runtime_contract()[dataset]
+    sample = deploy_source._guide_sample(dataset, binding, api['catalog'])
+    detail = api['detail']
+    assert deploy_source._guide_content(dataset, binding, sample, detail) is None
+    overview, = detail['sections']
+    if change == 'description':
+        detail['entry']['description'] = 'Synthetic hidden overview'
+    elif change == 'overview_data':
+        overview['data'] = dict(description='Synthetic hidden overview')
+    elif change == 'source_refs':
+        overview['source_refs'] = [dict(url='https://example.org/hidden', revision='v1')]
+    elif change == 'availability':
+        overview['availability'] = 'available'
+    elif change == 'missing':
+        detail['sections'] = []
+    elif change == 'duplicate':
+        detail['sections'].append(overview.copy())
+    elif change == 'extra_section':
+        detail['sections'].append(dict(kind='evidence', data=dict(items=[])))
+    elif change == 'entry_id':
+        detail['entry']['entity_id'] += '-other'
+    elif change == 'aliases':
+        detail['entry']['aliases'] = ['Synthetic hidden alias']
+    elif change == 'legacy_entity':
+        detail['links']['legacy_entity'] = '/v1/entities/' + sample[1]
+    elif change == 'reason':
+        overview['reason'] = 'Synthetic hidden reason'
+    elif change == 'guide_links':
+        detail['guide_links'] = [dict(evidence_zh='Synthetic hidden quote')]
+    elif change == 'mod_item':
+        detail['mod_item'] = dict(summary_en='Synthetic hidden summary')
+    elif change == 'guide_layout':
+        detail['guide_layout'] = dict(zh=dict(intro_end=4, note_ends=[], rows=[]))
+    else:
+        detail['build_id'] = 'p5-' + '4' * 16
+    with pytest.raises(ValueError):
+        deploy_source._guide_content(dataset, binding, sample, detail)
+
+
+@pytest.mark.parametrize('dataset', _GAME_IDS)
+@pytest.mark.parametrize('change', [
+    'wrong_name', 'name_order', 'name_group', 'name_build', 'description_build',
+    'status', 'total', 'ordered', 'group', 'weak', 'cursor', 'degraded',
+])
+def test_public_game_probe_restores_on_mismatched_name_or_hidden_hits(source_host, scope_rollout, dataset, change):
+    _, after, _ = scope_rollout
+    game = after[dataset]
+    response = game['description']
+    if change == 'wrong_name':
+        game['name'].update(ordered_result_ids=['other'], groups=[dict(results=[dict(entity_id='other')])])
+    elif change == 'name_order':
+        game['name']['ordered_result_ids'] = ['a', 'b', 'c', 'er:goods:8000']
+    elif change == 'name_group':
+        game['name']['groups'] = []
+    elif change.endswith('_build'):
+        game[change.removesuffix('_build')]['build_id'] = 'other-build'
+    elif change == 'status':
+        response['status'] = 'ok'
+    elif change == 'total':
+        response['total'] = 1
+    elif change == 'ordered':
+        response['ordered_result_ids'] = ['other']
+    elif change == 'group':
+        response['groups'] = [dict(results=[dict(entity_id='other')])]
+    elif change == 'weak':
+        response['weak_results'] = [dict(entity_id='other')]
+    elif change == 'cursor':
+        response['next_cursor'] = 'next-page'
+    else:
+        response['degraded_reason'] = 'offline'
+    _assert_rollout_restored(source_host)
+
+
+def test_guide_source_text_reinstates_only_field_terminators_at_utf16_offsets():
+    text = '🌕甲. 注. 重量 1.25 数量 3'
+    layout = dict(intro_end=4, note_ends=[7], rows=[[8, 10, 15], [16, 18, 20]])
+    assert deploy_source._guide_source_text(text, layout) == '🌕甲. 注. 重量 1.25. 数量 3.'
+    notes = '🌕甲. 注.'
+    assert deploy_source._guide_source_text(notes, dict(intro_end=4, note_ends=[7], rows=[])) == notes
+    prose = 'A.\n\nNote 1.25. End.'
+    assert deploy_source._guide_source_text(prose, dict(intro_end=14, note_ends=[19], rows=[])) == prose
+
+
+@pytest.mark.parametrize('rows', [
+    [[8, 10]], [[8, 10, 21]], [[8, 11, 20]], [[8, 10, 15], [14, 18, 20]],
+    [[8, 10, 15]], [[8, 10, True]], [[8, 10, 15], [16, 18, 19]],
+])
+def test_guide_source_text_rejects_malformed_or_incomplete_field_offsets(rows):
+    with pytest.raises(ValueError):
+        deploy_source._guide_source_text('🌕甲. 注. 重量 1.25 数量 3', dict(intro_end=4, note_ends=[7], rows=rows))
+
+
+@pytest.mark.parametrize('change', ['same', 'zh_version', 'en_version', 'punctuation', 'source'])
+def test_clever_guide_label_and_layout_preserve_all_other_content(change):
+    dataset = 'clever-guide'
+    binding, api = _guide_api(dataset)
+    binding['media_policy'] = _ten_datasets()[dataset]['registration']['media_policy']
+    sample = deploy_source._guide_sample(dataset, binding, api['catalog'])
+    original = api['detail']
+    original['entry']['description'] = original['sections'][0]['data']['description'] = '潮钟. 同版参数表 1.2 · 仅限重量.'
+    original['sections'][1]['data']['items'][0]['text'] = 'Tone. Same-release parameters 1.2 · Weight only.'
+    previous = deploy_source._guide_content(dataset, binding, sample, original)
+    current = copy.deepcopy(original)
+    zh = '潮钟. 核对范围 1.2 · 仅限重量'
+    en = 'Tone. Checked fields 1.2 · Weight only'
+    if change == 'zh_version':
+        zh = zh.replace('1.2', '1.3')
+    elif change == 'en_version':
+        en = en.replace('1.2', '1.3')
+    elif change == 'punctuation':
+        en = en.replace('Tone.', 'Tone!')
+    elif change == 'source':
+        _set_guide_refs(current, [dict(url='https://example.org/other', revision='v1')])
+    current['entry']['description'] = current['sections'][0]['data']['description'] = zh
+    current['sections'][1]['data']['items'][0]['text'] = en
+    current['guide_layout'] = dict(
+        zh=dict(intro_end=3, note_ends=[], rows=[[4, 8, len(zh)]]),
+        en=dict(intro_end=5, note_ends=[], rows=[[6, 20, len(en)]]),
+    )
+    updated = deploy_source._guide_content(dataset, binding, sample, current)
+    if change == 'same':
+        deploy_source._check_guide_content(previous, updated, True)
+    else:
+        with pytest.raises(ValueError):
+            deploy_source._check_guide_content(previous, updated, True)

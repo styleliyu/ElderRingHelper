@@ -16,18 +16,26 @@ from elden_rag.application.article_intents import numbered_quest
 from elden_rag.application.catalog import CatalogFilters, CatalogQuery, CatalogService
 from elden_rag.application.guide_conditions import guide_literal_terms
 from elden_rag.application.mod_source_version import mod_source_version
+from elden_rag.application.place_variants import place_role_hint
+from elden_rag.application.search_facets import search_catalog_members, search_facets
 from elden_rag.application.search_service import ResultView
 from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate
 from elden_rag.domain.mod_items import ModItem
 from elden_rag.domain.scope import resolve_scope_request
 from elden_rag.retrieval import SearchRequest, StructuredFilters
+from elden_rag.retrieval.pagination import CursorError
 from elden_rag.storage import ReadOnlyRepository
 from elden_rag.storage.entry_images import EntryImageStore
 
 from .catalog_routes import equipment_hint, resolve_regions
+from .catalog_titles import public_description, search_game_titles, search_titles, title_terms_only
+from .entry_access import _approved_game
+from .place_search import attach_title_variants, requested_place, resolve_place
 from .player_search import PlayerSearchResponse
 from .search_destinations import numbered_quest_enabled, player_destinations
-from .public_read import ReleasedSearchResponse, is_public_release, listed_results, public_read, show_media
+from .public_read import (
+    GAME_DATASETS, ReleasedSearchResponse, is_public_release, listed_results, names_only, public_read, show_media,
+)
 
 
 class FilterBody(BaseModel):
@@ -120,6 +128,7 @@ def _catalog_terms(body: SearchBody, request: SearchRequest, catalog: CatalogSer
 def _request(
     body: SearchBody, active_catalog_filters: dict[str, Any],
     catalog_service: CatalogService | None, service: SearchService | None,
+    *, public: bool = False,
 ) -> SearchRequest:
     try:
         request = body.to_domain()
@@ -140,7 +149,9 @@ def _request(
         if needs_catalogue or (body.entity_types and catalog_service is not None):
             if catalog_service is None:
                 raise HTTPException(status_code=503, detail="范围筛选暂不可用")
-            allowed_ids = catalog_service.eligible_entity_ids(selected_catalog_query)
+            allowed_ids = search_catalog_members(
+                catalog_service, selected_catalog_query, public=public, repository=getattr(service, "repository", None),
+            )
             native_types = tuple(
                 "weapon" if t == "ammo" else ("npc" if t == "other_npc" else t)
                 for t in selected_catalog_query.selected_types
@@ -160,7 +171,10 @@ def _request(
 def _facets(
     body: SearchBody, active_catalog_filters: dict[str, Any], response: SearchResponse,
     catalog_service: CatalogService | None, facade: KnowledgeFacade, dataset_id: str,
-    *, supports_content_scope: bool = True,
+    *, supports_content_scope: bool = True, place_lookup: bool = False, allow_local_descriptions: bool = True,
+    allow_original_topics: bool = False,
+    public_members: frozenset[str] | None = None,
+    repository: ReadOnlyRepository | None = None,
 ) -> tuple[dict[str, list[dict[str, Any]]] | None, Literal["strong_matches", "unavailable"] | None]:
     strong_ids = getattr(response, "_strong_entity_ids", frozenset())
     want_facets = body.include_facets if body.include_facets is not None else body.cursor is None
@@ -170,7 +184,7 @@ def _facets(
         return None, "unavailable"
     try:
         facet_base_ids = strong_ids
-        if body.entity_types or active_catalog_filters or body.content_scope != "all":
+        if not place_lookup and (body.entity_types or active_catalog_filters or body.content_scope != "all"):
             relaxed_body = body.model_copy(
                 update={
                     "entity_types": [],
@@ -182,17 +196,24 @@ def _facets(
                 }
             )
             relaxed_req = replace(relaxed_body.to_domain(), include_configuration_sources=False,
+                                  allow_local_descriptions=allow_local_descriptions,
+                                  allow_original_topics=allow_original_topics,
+                                  allowed_entity_ids=public_members,
                                   supports_content_scope=supports_content_scope)
             if body.require_all_terms:
                 literal = _catalog_terms(relaxed_body, relaxed_req, catalog_service)
-                relaxed_allowed = catalog_service.eligible_entity_ids(
+                relaxed_allowed = search_catalog_members(
+                    catalog_service,
                     CatalogQuery(
                         query=literal,
                         require_all_terms=bool(literal),
                         scope="all",
-                    )
+                    ),
+                    public=not allow_local_descriptions, repository=repository,
                 )
-                relaxed_req = replace(relaxed_req, allowed_entity_ids=relaxed_allowed)
+                relaxed_req = replace(relaxed_req, allowed_entity_ids=(
+                    relaxed_allowed if public_members is None else relaxed_allowed & public_members
+                ))
             relaxed_resp = facade.search(relaxed_req)
             facet_base_ids = getattr(relaxed_resp, "_strong_entity_ids", frozenset()) | strong_ids
         full_cat_query = CatalogQuery(
@@ -202,9 +223,11 @@ def _facets(
             query=body.query,
             require_all_terms=body.require_all_terms,
         )
-        computed_facets = catalog_service.facets_for_query(
-            full_cat_query,
-            base_entity_ids=facet_base_ids,
+        if public_members is not None:
+            facet_base_ids = facet_base_ids & public_members
+        computed_facets = search_facets(
+            catalog_service, full_cat_query, base_entity_ids=facet_base_ids, strong_entity_ids=strong_ids,
+            public=not allow_local_descriptions, repository=repository, conditions=response.query_conditions,
         )
         if dataset_id == "eldenring":
             computed_facets.pop("mod_diff", None)
@@ -217,7 +240,8 @@ def _facets(
 def _decorate(
     response: SearchResponse, catalog_service: CatalogService | None,
     image_store: EntryImageStore | None, dataset_id: str, *, full: bool,
-    mod_items: dict[str, ModItem] | None = None, query: str = "",
+    mod_items: dict[str, ModItem] | None = None, query: str = "", place_hints: dict[str, dict[str, str]] | None = None,
+    public: bool = False, released: bool = False,
 ) -> SearchResponse:
     def decorate(result: ResultView) -> ResultView:
         updates: dict[str, Any] = {}
@@ -234,8 +258,9 @@ def _decorate(
             clean_name = catalog_service.article_names.get(resolved_id)
             if clean_name and result.entity_type in {"location", "mechanic"}:
                 updates['display_name'] = clean_name
-            hint = catalog_service.article_disambiguation.get(resolved_id)
-            if hint:
+            if public and dataset_id in GAME_DATASETS and result.entity_type == "location":
+                updates.update(disambiguation_hint=None, disambiguation_hint_en=None)
+            elif hint := (place_hints or {}).get(result.entity_id) or catalog_service.article_disambiguation.get(resolved_id):
                 updates['disambiguation_hint'] = hint.get('zh')
                 updates['disambiguation_hint_en'] = hint.get('en')
         if article_id:
@@ -243,10 +268,16 @@ def _decorate(
             updates['article_name'] = catalog_service.article_names[article_id]
         if image_store is not None:
             updates["image"] = image_store.get(resolved_id, build_id=response.build_id)
+        shared = public and not released and dataset_id in GAME_DATASETS
+        if shared:
+            updates["equipment_hint"] = None
         if dataset_id != "eldenring" and catalog_service is not None:
-            updates["equipment_hint"] = equipment_hint(catalog_service.equipment_hints.get(resolved_id))
+            if not shared:
+                updates["equipment_hint"] = equipment_hint(catalog_service.equipment_hints.get(resolved_id))
             mod_status = catalog_service.mod_diff_statuses.get(resolved_id)
-            if mod_status:
+            if shared:
+                updates["mod_diff"] = mod_status if mod_status in ("added", "modified", "unchanged", "partial") else None
+            elif mod_status:
                 updates["mod_diff"] = mod_status
         elif dataset_id == "eldenring":
             updates["mod_diff"] = None
@@ -282,16 +313,64 @@ def install_search_route(
         """Full retrieval evidence is available only to direct local requests."""
         http_response.headers["Cache-Control"] = "private, no-store"
         public = public_read(request)
-        release = public and view == "full" and is_public_release(request)
+        released = public and is_public_release(request)
+        release = released and view == "full"
         if public:
             view = "player"
         state = request.app.state
         dataset_id = state.dataset_id
         scope = state.scope_capability
         resolved = resolve_scope_request(body.content_scope, scope, strict=body.strict_scope)
+        if public and names_only(state.catalog_service, dataset_id):
+            if state.catalog_service is None:
+                raise HTTPException(status_code=503, detail="词条目录暂不可用")
+            return search_titles(
+                state.catalog_service, body, build_id=require_facade().build_id, dataset_id=dataset_id,
+                resolved=resolved, scope=scope,
+            )
         scoped = body.model_copy(update={"content_scope": resolved.effective_scope})
         normalized, filters = _normalize_search_body(scoped, state.catalog_service, dataset_id=dataset_id)
-        query = _request(normalized, filters, state.catalog_service, state.search_service)
+        if public and title_terms_only(dataset_id, normalized) and not released:
+            if state.catalog_service is None:
+                raise HTTPException(status_code=503, detail="词条目录暂不可用")
+            try:
+                normalized.to_domain()
+                return search_game_titles(
+                    state.catalog_service, normalized, build_id=require_facade().build_id, dataset_id=dataset_id,
+                    resolved=resolved, scope=scope,
+                )
+            except CursorError:
+                raise
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        query = _request(normalized, filters, state.catalog_service, state.search_service, public=public)
+        original = not public and _approved_game(request.app, request, dataset_id="eldenring")
+        query = replace(query, allow_local_descriptions=not public, allow_original_topics=original)
+        if dataset_id == "eldenring" and public and not released:
+            related = public_description(
+                state.catalog_service, normalized, query, target=requested_place(query.query),
+                build_id=require_facade().build_id, resolved=resolved, scope=scope,
+            )
+            if related is not None:
+                return related
+        elif dataset_id == "eldenring" and not public and not filters:
+            query = resolve_place(request, query)
+        public_members = None
+        if public and dataset_id in GAME_DATASETS and isinstance(state.catalog_service, CatalogService):
+            public_members = state.catalog_service.public_search_members(
+                query.query, all_terms=query.require_all_terms, released=released,
+            )
+            if public_members is not None:
+                allowed = query.allowed_entity_ids
+                query = replace(
+                    query, allowed_entity_ids=public_members if allowed is None else public_members & allowed,
+                    scope_binding=json.dumps((dataset_id, state.catalog_service.build_id, query.scope_binding)),
+                )
+        place_hints = {}
+        if query.verified_place and query.verified_place.role:
+            for member in query.allowed_entity_ids or ():
+                existing = state.catalog_service.article_disambiguation.get(member, {})
+                place_hints[member] = place_role_hint(existing, query.verified_place.role)
         if numbered_quest(query) and not numbered_quest_enabled(state, public=public):
             # A relaxed facet search must not reconstruct the suppressed quest result.
             query = replace(query, allowed_entity_ids=frozenset())
@@ -299,10 +378,14 @@ def install_search_route(
         facade = require_facade()
         response = facade.search(replace(query, include_configuration_sources=view == "full",
                                          supports_content_scope=scope.supported))
-        facets, facet_scope = _facets(normalized, filters, response, state.catalog_service, facade, dataset_id,
-                                     supports_content_scope=scope.supported)
+        facets, facet_scope = _facets(
+            normalized, filters, response, state.catalog_service, facade, dataset_id,
+            supports_content_scope=scope.supported, place_lookup=bool(query.verified_place),
+            allow_local_descriptions=query.allow_local_descriptions, allow_original_topics=original,
+            public_members=public_members, repository=state.search_service.repository,
+        )
         cards = None if public else getattr(state, "mod_items", None)
-        if (cards or release) and response.build_id != state.search_service.repository.build_id:
+        if (cards or release or query.verified_place) and response.build_id != state.search_service.repository.build_id:
             raise HTTPException(status_code=503, detail="资料版本已变更，请重新搜索")
         response = response.model_copy(update={
             "facets": facets, "facet_scope": facet_scope,
@@ -311,14 +394,19 @@ def install_search_route(
             "scope_capability": scope.to_dict(),
         })
         if public:
-            response = listed_results(response, state.catalog_service)
+            response = listed_results(response, state.catalog_service, allowed=public_members)
         images = state.entry_images if show_media(dataset_id, public=public) else None
-        response = _decorate(response, state.catalog_service, images, dataset_id,
-                             full=view == "full", mod_items=cards, query=normalized.query)
+        response = _decorate(response, state.catalog_service, images, dataset_id, public=public, released=released,
+                             full=view == "full", mod_items=cards, query=normalized.query, place_hints=place_hints)
         if release:
             return ReleasedSearchResponse.model_validate(response, from_attributes=True)
         if view == "player":
-            return player_destinations(state, response, public=public)
+            player = player_destinations(
+                state, response, public=public, place_members=frozenset(place_hints), request=request,
+            )
+            if dataset_id == "eldenring" and not public and not filters:
+                attach_title_variants(request, query, player)
+            return player
         details = {k: v for k, v in response.request.items() if k != "catalog_filters"}
         if filters:
             details["catalog_filters"] = filters

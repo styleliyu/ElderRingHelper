@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiClient } from "./client";
+import { enchantmentCount, enchantmentGroup } from "./enchantment-medium";
 import {
   matchesEnchantableWeapons, type EnchantableWeapon, type EnchantableWeapons, type EnchantableWeaponsQuery,
 } from "./enchantable-weapons";
 
-const grease = "er:goods:1400", spell = "er:goods:4460", lightning = "er:goods:6960", build = "test-detail";
+const grease = "er:goods:1400", spell = "er:goods:4460", build = "test-detail";
 const sword: EnchantableWeapon = {
   entity_id: "er:weapon:3000000", member_id: "er:weapon:3000000", entity_type: "weapon",
   name: "试作武器", name_en: null, weapon_type: 5, affinities: ["standard", "heavy"],
@@ -37,14 +38,40 @@ describe("enchantable weapon reply", () => {
     expect(fetcher).toHaveBeenCalledTimes(3);
   });
 
-  it("pins the three reviewed media and the recorded hand condition", () => {
-    expect(valid(page)).toBe(true);
-    expect(valid({ ...page, hand: "right" })).toBe(false);
-    for (const owner of [spell, lightning]) {
-      expect(valid({ ...page, entity_id: owner, hand: "right" }, undefined, owner)).toBe(true);
-      expect(valid({ ...page, entity_id: owner }, undefined, owner)).toBe(false);
+  it("逐项核对本篇和 DLC 的四组媒介与手持条件", () => {
+    const seen = new Set<string>();
+    for (const [group, hand, ids] of [
+      ["grease", "unspecified", [1400, 1410, 1420, 1430, 1440, 1450, 1460, 1470, 1480, 1490,
+        2001400, 2001410, 2001420, 2001430, 2001450, 2001480, 2001600]],
+      ["drawstring", "unspecified", [1500, 1510, 1520, 1530, 1540, 1550, 1560, 1590,
+        2001500, 2001510, 2001520, 2001530, 2001550]],
+      ["sorcery", "right", [4460, 4490, 4660]],
+      ["incantation", "right", [6250, 6320, 6770, 6960, 6970, 7230]],
+    ] as const) {
+      for (const id of ids) {
+        const owner = "er:goods:" + id;
+        seen.add(owner);
+        expect(enchantmentGroup(owner), owner).toBe(group);
+        expect(valid({ ...page, entity_id: owner, hand }, undefined, owner), owner).toBe(true);
+        for (const wrong of [null, "left", hand === "right" ? "unspecified" : "right"]) {
+          expect(valid({ ...page, entity_id: owner, hand: wrong }, undefined, owner), owner).toBe(false);
+        }
+      }
     }
-    expect(valid({ ...page, entity_id: "er:goods:1690" }, undefined, "er:goods:1690")).toBe(false);
+    expect(seen.size).toBe(39);
+    expect(enchantmentCount).toBe(seen.size);
+  });
+
+  it("拒绝盾牌附魔、弹药、相邻编号和非规范键", () => {
+    for (const owner of [
+      "er:goods:1690", "er:goods:4470", "er:goods:6740", "er:goods:2007010", "er:goods:1570", "er:goods:2001540",
+      "er:weapon:50110000", "er:weapon:30030000", "er:goods:01400", "er:goods:1400 ", "constructor", "__proto__",
+    ]) {
+      expect(enchantmentGroup(owner), owner).toBeUndefined();
+      for (const hand of ["unspecified", "right"]) {
+        expect(valid({ ...page, entity_id: owner, hand }, undefined, owner), owner).toBe(false);
+      }
+    }
     expect(matchesEnchantableWeapons(page, "convergence", grease, build, { limit: 3 })).toBe(false);
     expect(valid({ ...page, items: [{ ...sword, weapon_type: null }], weapon_types: [] })).toBe(true);
   });

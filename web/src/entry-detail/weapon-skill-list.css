@@ -1,0 +1,62 @@
+.weapon-skills [hidden] { display: none; }
+.weapon-skills .skill-candidates-summary { min-height: 2.5rem; align-items: center; }
+.weapon-skills .skill-candidates-body { gap: .55rem; }
+.weapon-skills .skill-list--compact {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: 0 1rem;
+  align-items: start;
+}
+.weapon-skills .skill-list--compact:empty { display: none; }
+.weapon-skills__card .skill-card__heading { gap: .1rem .7rem; }
+.weapon-skills__default, .weapon-skills__default h3, .weapon-skills__card .skill-card__heading h3 {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: .75rem;
+}
+.weapon-skills__default { max-width: 100%; }
+:is(.weapon-skills__default, .weapon-skills__card) .entry-thumbnail--compact { margin-inline-end: 0; }
+.weapon-skills__actions, .weapon-skills__pages, .weapon-skills__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .25rem .65rem;
+  font-size: .86rem;
+}
+.weapon-skills__actions,
+.weapon-skills__actions a,
+.weapon-skills .skill-candidates-filter__input {
+  min-width: 0;
+  max-width: 100%;
+}
+.weapon-skills__actions a { overflow-wrap: anywhere; }
+.weapon-skills__status {
+  margin: 0;
+  scroll-margin-top: var(--entry-scroll-offset);
+  font-variant-numeric: tabular-nums;
+}
+.weapon-skills__pages { justify-content: center; font-variant-numeric: tabular-nums; }
+.weapon-skills__preview {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--color-accent-strong);
+  font: inherit;
+  font-size: .86rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.weapon-skills__preview:is(:hover, :focus-visible, [aria-expanded="true"]) { text-decoration: underline; }
+.weapon-skills__preview, .weapon-skills__default a, .weapon-skills__card .skill-card__heading a { min-height: 2rem; }
+.weapon-skills :is(.button, .skill-candidates-filter__input) { min-height: 2.3rem; font-size: .9rem; }
+@media (pointer: coarse), (max-width: 640px) {
+  .weapon-skills__preview { min-width: 2.75rem; }
+  .weapon-skills__preview, .weapon-skills__default a, .weapon-skills__card .skill-card__heading a,
+  .weapon-skills :is(.button, .skill-candidates-summary, .skill-candidates-filter__input) { min-height: 2.75rem; }
+  .weapon-skills .skill-candidates-filter__input { font-size: 1rem; }
+  .weapon-skills__actions { column-gap: 1rem; }
+}

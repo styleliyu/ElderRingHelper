@@ -1,11 +1,12 @@
-import type { DatasetChoice } from "./api/types";
+import { componentElement } from "./dom";
+import type { CatalogSummary, DatasetChoice } from "./api/types";
 import { entrySigil } from "./components/sigil";
 import { GUIDE_TOPICS } from "./guide-topics";
-import { datasetScopeLabel, datasetShortName, datasetTitle, datasetVersion } from "./dataset-selection";
+import { datasetScopeLabel, datasetShortName, datasetTitle, datasetVersion, isNameOnlyCatalog } from "./dataset-selection";
 import { ACQUISITION_LABELS_EN, t } from "./i18n";
 import { resolveRoute, selectionHref } from "./router";
 import { CATEGORIES, coveredCategoryLabel } from "./search/categories";
-import { LABELS } from "./search/catalog";
+import { filterLabel, LABELS } from "./search/catalog";
 import "./dataset-coverage.css";
 
 const ROLES = [
@@ -16,62 +17,22 @@ const ROLES = [
   ["custom_art", "有兼容战灰的装备", "Gear with compatible Ashes"], ["bound_art", "有对应装备的战技与战灰", "Skills & Ashes linked to gear"],
 ] as const;
 
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, part: string, text?: string): HTMLElementTagNameMap[K] {
-  const el = document.createElement(tag);
-  el.className = `dataset-coverage__${part}`;
-  if (text) el.textContent = text;
-  return el;
+const node = componentElement("dataset-coverage");
+
+function positive(value?: number): value is number {
+  return value !== undefined && Number.isSafeInteger(value) && value > 0;
 }
 
-function count(value?: number): value is number {
-  return value !== undefined && Number.isSafeInteger(value) && value >= 0;
-}
-
-function illustrated(choice: DatasetChoice): number | undefined {
-  const summary = choice.catalog_summary;
-  if (count(summary?.illustrated) && (!count(summary.total) || summary.illustrated <= summary.total)) {
-    return summary.illustrated;
-  }
-}
-
-function coverageSummary(choices: DatasetChoice[]): HTMLElement {
-  const line = node("div", "summary");
-  const available = choices.filter(choice => choice.available);
-  const enabled = available.filter(choice => choice.capabilities?.icon_search === true).length;
-  const unspecified = t("未提供", "Unknown");
-  const metric = (label: string, value: string, reported = available.length): void => {
-    const item = node("span", "metric", label);
-    item.append(node("strong", "value", value));
-    if (reported > 0 && reported < available.length) {
-      item.append(node("small", "partial", t(`已统计 ${reported} 库`, `from ${reported} of ${available.length}`)));
-    }
-    line.append(item);
-  };
-  const sum = (label: string, read: (choice: DatasetChoice) => number | undefined): void => {
-    const values = available.map(read).filter(count);
-    const total = values.reduce((a, b) => a + b, 0);
-    metric(label, values.length && count(total) ? total.toLocaleString("en-US") : unspecified, values.length);
-  };
-  sum(t("词条", "Entries"), choice => choice.catalog_summary?.total);
-  sum(t("带图", "With icons"), illustrated);
-  metric(t("可用库", "Available"), `${available.length}/${choices.length}`);
-  const allKnown = available.length && available.every(choice => typeof choice.capabilities?.icon_search === "boolean");
-  metric(t("已启用搜图", "Icon search enabled"), enabled || allKnown ? String(enabled) : unspecified);
-  return line;
-}
-
-function acquisitionOptions(choice: DatasetChoice) {
-  const catalog = choice.catalog_summary;
-  const raw = catalog?.facets?.acquisition_types ?? [];
+function acquisitionOptions(catalog: CatalogSummary, cards: DatasetChoice["mod_collection"]) {
+  const raw = catalog.facets?.acquisition_types ?? [];
   const methods = raw.filter(({ value, count: n }, index) =>
-    count(n) && n && catalog && n <= catalog.total && value !== "unknown" && value !== "author_guide"
+    positive(n) && n <= catalog.total && value !== "unknown" && value !== "author_guide"
     && Object.hasOwn(LABELS, value) && Object.hasOwn(ACQUISITION_LABELS_EN, value)
     && raw.findIndex(row => row.value === value) === index
     && !raw.some(row => row.value === value && row.count !== n));
-  const cards = choice.mod_collection;
   const n = cards?.with_acquisition;
   // The methods may overlap. Use their sum only as a consistency bound, never as the number of items.
-  const complete = count(n) && n > 0 && cards?.items === catalog?.total && methods.length === raw.length
+  const complete = positive(n) && n <= catalog.total && cards?.items === catalog.total && methods.length === raw.length
     && methods.every(method => method.count <= n) && n <= methods.reduce((bound, method) => bound + method.count, 0);
   const anyMethod = new URLSearchParams();
   if (complete) for (const { value } of methods) anyMethod.append("acquisition_types", value);
@@ -85,7 +46,8 @@ function datasetRow(choice: DatasetChoice, owner: string, ids: string[], expande
   const name = datasetShortName(choice);
   const scope = datasetScopeLabel(choice);
   const version = datasetVersion(choice) || t("版本未标注", "Version unspecified");
-  const status = node("span", "status", !choice.available ? scope : choice.capabilities?.icon_search === true
+  const restricted = isNameOnlyCatalog(choice);
+  const status = node("span", "status", !choice.available ? scope : !restricted && choice.capabilities?.icon_search === true
     ? t("可搜图", "Icon search") : t("可用", "Available"));
   if (!choice.available) {
     status.classList.add("is-offline");
@@ -94,70 +56,45 @@ function datasetRow(choice: DatasetChoice, owner: string, ids: string[], expande
   heading.append(entrySigil(choice.id), node("h3", "name", datasetTitle(choice)),
     node("span", "edition", choice.available ? `${version} · ${scope}` : version), status);
   row.append(heading);
-  if (!choice.available) return row;
-
   const summary = choice.catalog_summary;
-  const canBrowse = choice.capabilities?.catalog !== false && count(summary?.total) && summary.total > 0;
-  function shortcut(title: string, amount: number, query = ""): HTMLElement {
-    const control = canBrowse && amount ? node("a", "link") : node("span", "number");
-    control.append(title, node("strong", "value", String(amount)));
-    if (control instanceof HTMLAnchorElement) {
-      const params = new URLSearchParams(query);
-      if (ids.length > 1) params.set("show", choice.id);
-      control.href = selectionHref(owner, ids, params.size ? `#/search?${params}` : "#/search");
-      control.setAttribute("aria-label", `${name} · ${title} ${amount}`);
-    }
+  if (!choice.available || choice.capabilities?.catalog === false || !summary || !positive(summary.total)) return row;
+
+  function shortcut(title: string, query = ""): HTMLAnchorElement {
+    const control = node("a", "link", title);
+    const params = new URLSearchParams(query);
+    if (ids.length > 1) params.set("show", choice.id);
+    control.href = selectionHref(owner, ids, params.size ? `#/search?${params}` : "#/search");
+    control.setAttribute("aria-label", `${name} · ${title}`);
     return control;
   }
 
-  const totals = node("div", "totals");
-  if (summary && count(summary.total)) {
-    totals.append(shortcut(t("全部词条", "All entries"), summary.total));
-    const images = illustrated(choice);
-    totals.append(count(images) ? shortcut(
-      canBrowse && images ? t("浏览带图", "Browse with icons") : t("带图词条", "With icons"),
-      images, "illustrated=1",
-    ) : node("span", "number", t("带图数未提供", "Icon count unknown")));
-  } else {
-    totals.append(node("span", "number", t("暂时无法统计词条数", "Entry count unavailable")));
-  }
-  const { methods, anyMethod } = acquisitionOptions(choice);
-  const cards = choice.mod_collection;
-  if (cards && count(cards.items)) {
-    const n = cards.with_acquisition;
-    if (cards.items !== summary?.total) {
-      const notes = count(n) && n <= cards.items ? t(`，其中 ${n} 张含获取说明`, ` · ${n} with acquisition notes`) : "";
-      totals.append(node("span", "cards", t(`已整理 ${cards.items} 张资料卡`, `${cards.items} curated cards`) + notes));
-    } else if (count(n) && n <= cards.items) {
-      const label = t("含获取说明", "Acquisition notes");
-      if (anyMethod.size) {
-        totals.append(shortcut(label, n, anyMethod.toString()));
-      } else {
-        const notes = node("span", "number", label);
-        notes.append(node("strong", "value", String(n)));
-        totals.append(notes);
-      }
+  const actions = node("div", "totals");
+  actions.append(shortcut(t("全部词条", "All entries")));
+  const roles = node("div", "roles");
+  const routes = node("div", "routes");
+  if (!restricted) {
+    if (positive(summary.illustrated) && summary.illustrated <= summary.total) {
+      actions.append(shortcut(t("浏览带图", "Browse with icons"), "illustrated=1"));
+    }
+    const { methods, anyMethod } = acquisitionOptions(summary, choice.mod_collection);
+    if (anyMethod.size) actions.append(shortcut(t("含获取说明", "Acquisition notes"), anyMethod.toString()));
+    for (const { value, count } of methods) {
+      const label = filterLabel("acquisition_types", { value, count });
+      routes.append(shortcut(label, `acquisition_types=${value}`));
+    }
+    for (const [key, zh, en] of ROLES) {
+      const n = summary.facets?.guide_roles?.find(item => item.value === key)?.count;
+      if (positive(n)) roles.append(shortcut(t(zh, en), `guide_roles=${key}`));
     }
   }
-  row.append(totals);
-  if (!canBrowse || !summary) return row;
-
-  const roles = node("div", "roles");
-  for (const [key, zh, en] of ROLES) {
-    const n = summary.facets?.guide_roles?.find(item => item.value === key)?.count;
-    if (count(n) && n > 0) roles.append(shortcut(t(zh, en), n, `guide_roles=${key}`));
-  }
+  row.append(actions);
   const categories = node("div", "categories");
   for (const category of CATEGORIES) {
     const [key] = category;
     const n = summary.category_counts?.[key];
-    if (key !== "all" && count(n) && n > 0) {
-      categories.append(shortcut(coveredCategoryLabel(category, summary.type_counts), n, `category=${key}`));
+    if (key !== "all" && positive(n)) {
+      categories.append(shortcut(coveredCategoryLabel(category, summary.type_counts), `category=${key}`));
     }
-  }
-  const routes = node("div", "routes");
-  for (const { value: method, count: n } of methods) {
-    routes.append(shortcut(t(LABELS[method]!, ACQUISITION_LABELS_EN[method]!), n, `acquisition_types=${method}`));
   }
   if (roles.childElementCount || categories.childElementCount || routes.childElementCount) {
     const browse = node("details", "browse");
@@ -213,10 +150,6 @@ export function datasetCoverageButton(selected: DatasetChoice[]): HTMLButtonElem
     close.type = "button";
     close.setAttribute("aria-label", t("关闭收录范围", "Close coverage"));
     header.append(node("h2", "title", title), close);
-    if (choices.length > 1) header.append(coverageSummary(choices));
-    header.append(node("p", "note", (choices.length > 1 ? t(
-      "合计按可用库分别计数，同名词条不合并。", "Totals count entries separately in each available library. ",
-    ) : "") + t("分类、用途和获取途径可能重叠。", "Categories, uses and acquisition methods may overlap.")));
     const body = node("div", "body");
     if (choices.length >= 5) close.before(datasetLocator(choices, body));
     const ids = choices.map(choice => choice.id);

@@ -15,6 +15,7 @@
 }
 .scope-paused .button { min-height: 2rem; font-size: inherit; }
 .app-shell--search::before {
+  --landscape: url("./assets/eldenring-background.jpg");
   content: "";
   position: absolute;
   z-index: -1;
@@ -25,15 +26,25 @@
     linear-gradient(180deg, transparent 2.5rem, var(--color-canvas) 100%),
     linear-gradient(94deg, var(--color-canvas) 0%, color-mix(in srgb, var(--color-canvas) 82%, transparent) 28%,
       color-mix(in srgb, var(--color-canvas) 26%, transparent) 86%, var(--color-canvas) 115%),
-    var(--color-canvas) url("./assets/eldenring-background.jpg") center 18% / cover no-repeat;
+    var(--color-canvas) var(--landscape) center 18% / cover no-repeat;
+}
+.app-shell--search[data-page="home"]::before {
+  position: fixed;
+  inset: 0;
+  height: auto;
+  background:
+    linear-gradient(180deg, #0d11121f, #0d11127a 32%, #0d1112a8 58%, #0d111245),
+    linear-gradient(95deg, transparent, #0d111268 33%, transparent 78%),
+    var(--landscape) 74% center / cover no-repeat;
 }
 .site-header {
   z-index: 40;
   position: sticky;
   inset-block-start: 0;
   min-width: 0;
+  container: masthead / inline-size;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(max-content, 1fr) minmax(0, max-content);
   align-items: center;
   gap: clamp(1rem, 4vw, 4.5rem);
   padding-inline: var(--atlas-gutter);
@@ -94,10 +105,6 @@
 }
 .site-nav [hidden] { display: none; }
 .auxiliary-tools .auxiliary-places { display: none; }
-@media (max-width: 35rem), (min-width: 58rem) and (max-width: 69rem) {
-  .site-header .nav-link.nav-places { display: none; }
-  .auxiliary-tools .auxiliary-places { display: flex; }
-}
 .nav-link:hover, .nav-link[aria-current] { color: var(--color-accent-strong); }
 .nav-link[aria-current]::before {
   content: "";
@@ -154,13 +161,6 @@
 .lang-toggle__opt--active { color: var(--color-accent-strong); }
 :root[data-theme="light"] .site-header .theme-toggle .entry-sigil:first-child,
 :root:not([data-theme="light"]) .site-header .theme-toggle .entry-sigil:last-child { display: none; }
-.header-menu .auxiliary-tools {
-  gap: .1rem;
-  padding: .45rem;
-  max-height: min(82dvh, calc(100dvh - 5.5rem));
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
 .header-menu .auxiliary-tools :is(.auxiliary-button,.settings-orb,.random-exploration button) {
   justify-content: start;
   background: transparent;
@@ -226,11 +226,11 @@
 :root[data-theme="light"] .app-shell--search::before {
   background-blend-mode: normal, normal, soft-light;
 }
+:root[data-theme="light"] .app-shell--search[data-page="home"]::before {
+  background-blend-mode: normal;
+  opacity: .2;
+}
 .app-shell--multiple .site-header { --color-line: rgb(203 184 137 / .25); }
-.app-shell:not(.app-shell--multiple)[data-dataset="reforged-guide"] { --library-color: #dba269; }
-.app-shell:not(.app-shell--multiple)[data-dataset="clever-guide"] { --library-color: #93b8d5; }
-.app-shell:not(.app-shell--multiple)[data-dataset="graceborne-guide"] { --library-color: #de9492; }
-.app-shell:not(.app-shell--multiple)[data-dataset="onimusha-guide"] { --library-color: #bea5de; }
 .app-shell--guide {
   --color-accent: var(--library-color, #d4b473);
   --color-accent-strong: color-mix(in srgb, var(--color-accent) 67%, var(--color-ink));
@@ -249,7 +249,6 @@
   cursor: pointer;
 }
 .illustrated-filter input { margin: 0; }
-.illustrated-filter small { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 .illustrated-filter .multi-applies { flex-basis: 100%; }
 @media (max-width: 74rem) {
   .site-header { gap: 1.5rem; }
@@ -273,12 +272,12 @@
   .site-header {
     position: relative;
     height: auto;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(1.85rem, 1fr) minmax(0, max-content);
     padding-top: .5rem;
     gap: .2rem .65rem;
   }
   .site-header .site-nav { grid-column: 1/-1; grid-row: 2; height: 2.82rem; gap: .25rem; }
-  .site-header .nav-link { flex: 1; justify-content: center; padding-inline: .12rem; }
+  .site-header .nav-link { flex: 1 1 auto; min-width: auto; justify-content: center; padding-inline: .12rem; }
   .site-header .nav-link .entry-sigil { display: inline-flex; }
   .site-header .dataset-picker__trigger { max-width: 35vw; }
   .atlas-heading {
@@ -330,7 +329,25 @@
   .site-header .brand-title, .site-header .site-nav .nav-link .entry-sigil { display: none; }
   .site-header .dataset-picker__trigger { max-width: 39vw; }
 }
-@media (max-width: 28rem) {
-  .site-header .site-nav:lang(en) .nav-link { flex: 1 1 auto; min-width: auto; }
+@media (min-width: 58rem) {
+  @container masthead (max-width: 68rem) {
+    .site-header .site-nav .nav-link .entry-sigil { display: none; }
+    .site-header .site-nav { gap: .4rem; }
+  }
+  @container masthead (max-width: 55rem) {
+    .site-header .brand-title { display: none; }
+  }
+}
+@container masthead (max-width: 28rem) {
+  .site-header .brand-title:lang(en) { display: none; }
   .site-header .site-nav:lang(en) .nav-link .entry-sigil { display: none; }
+}
+@container masthead (max-width: 22rem) {
+  .site-header .brand-title, .site-header .site-nav .nav-link .entry-sigil { display: none; }
+}
+@container masthead (max-width: 17rem) {
+  .site-header .nav-link.nav-places:lang(en) { display: none; }
+  .auxiliary-tools .auxiliary-places:lang(en) { display: flex; }
+  .app-shell--multiple .dataset-picker__trigger .entry-sigil { display: inline-flex; width: 1rem; }
+  .app-shell--multiple .dataset-picker__label { display: none; }
 }

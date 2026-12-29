@@ -1,0 +1,12 @@
+.skill-affinities {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 .8rem;
+  margin-top: .2rem;
+}
+.skill-affinities small { flex-basis: 100%; font-size: .84rem; }
+.skill-preview .skill-affinities .text-link { display: inline-flex; align-items: center; min-height: 2rem; }
+@media (pointer: coarse), (max-width: 640px) {
+  .skill-preview .skill-affinities .text-link { min-width: 2.75rem; min-height: 2.75rem; justify-content: center; }
+}

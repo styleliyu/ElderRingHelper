@@ -1,3 +1,4 @@
+import { element } from "../dom";
 import type { ModItemFact, ModItemPreview } from "../api/types";
 import { isEn, t } from "../i18n";
 import { resolveRoute } from "../router";
@@ -8,8 +9,7 @@ const VIEW_KEY = "elden-rag:catalog-layout:v1";
 type Layout = "grid" | "list";
 
 export function catalogSortSelect(state: SearchState, change: (sort: SearchState["sort"]) => void): HTMLSelectElement {
-  const select = document.createElement("select");
-  select.className = "catalog-sort";
+  const select = element("select", "catalog-sort");
   select.setAttribute("aria-label", t("目录排序", "Catalog order"));
   select.title = t("图鉴默认优先展示带图标的词条。也可按中文或英文名称排序。", "Show illustrated entries first or order all entries by Chinese or English name.");
   select.append(new Option(t("图鉴顺序", "Gallery order"), "default"));
@@ -35,8 +35,7 @@ function savedLayout(): Layout {
 }
 
 export function catalogViewSwitch(results: HTMLElement): HTMLElement {
-  const group = document.createElement("div");
-  group.className = "catalog-view";
+  const group = element("div", "catalog-view");
   group.setAttribute("role", "group");
   group.setAttribute("aria-label", t("词条布局", "Entry layout"));
   const select = (layout: Layout): void => {
@@ -46,7 +45,7 @@ export function catalogViewSwitch(results: HTMLElement): HTMLElement {
     }
   };
   for (const [layout, title] of [["grid", t("图鉴", "Grid")], ["list", t("列表", "List")]] as const) {
-    const button = document.createElement("button");
+    const button = element("button");
     button.type = "button";
     button.dataset.layout = layout;
     button.textContent = title;
@@ -89,8 +88,7 @@ function showMatchedText(host: HTMLElement, value: string, query: string): void 
   }
   const prefix = [...value.slice(0, start)];
   const context = /[\u3400-\u9fff]/u.test(value) ? 8 : 18;
-  const mark = document.createElement("mark");
-  mark.textContent = value.slice(start, start + query.length);
+  const mark = element("mark", undefined, value.slice(start, start + query.length));
   host.append(prefix.length > context + 2 ? "…" + prefix.slice(-context).join("") : prefix.join(""),
     mark, value.slice(start + query.length));
 }
@@ -102,11 +100,9 @@ function appendMatchedFact(host: HTMLElement, fact: ModItemFact, seen: Set<strin
   if (!label || !value || seen.has(catalogTextKey(`${label} ${value}`))) return false;
   const route = resolveRoute(location.hash).route;
   const query = route.kind === "search" ? route.query.get("q")?.trim() ?? "" : "";
-  const match = document.createElement("dl");
-  match.className = "catalog-matched-fact";
-  const term = document.createElement("dt");
-  term.textContent = t("匹配 · ", "Match · ") + label;
-  const definition = document.createElement("dd");
+  const match = element("dl", "catalog-matched-fact");
+  const term = element("dt", undefined, t("匹配 · ", "Match · ") + label);
+  const definition = element("dd");
   definition.title = value;
   showMatchedText(definition, value, query);
   match.append(term, definition);
@@ -115,7 +111,7 @@ function appendMatchedFact(host: HTMLElement, fact: ModItemFact, seen: Set<strin
   if (!isEn() && english && english.length <= 42 && value.length <= 20
     && /[\u3400-\u9fff]/u.test(value) && /[a-z]/iu.test(english) && !/[.!?。！？]/u.test(english)
     && !seen.has(catalogTextKey(english)) && !catalogTextKey(value).includes(catalogTextKey(english))) {
-    const alias = document.createElement("dd");
+    const alias = element("dd");
     alias.lang = "en";
     showMatchedText(alias, english, query);
     match.append(alias);
@@ -138,8 +134,7 @@ export function appendModPreview(host: HTMLElement, item: ModItemPreview, shown:
   const summary = playerText(t(item.summary_zh, item.summary_en));
   const summaryKey = summary && !seen.has(catalogTextKey(summary)) ? catalogTextKey(summary) : "";
   const limit = (summaryKey ? 1 : 2) - Number(Boolean(host.querySelector(".catalog-result-hint")));
-  const facts = document.createElement("dl");
-  facts.className = "catalog-facts";
+  const facts = element("dl", "catalog-facts");
   const ranked = (item.facts ?? []).map(fact => {
     const priority = QUICK_FACTS.indexOf(catalogTextKey(fact.label_en));
     return { fact, priority: priority < 0 ? QUICK_FACTS.length : priority };
@@ -152,11 +147,9 @@ export function appendModPreview(host: HTMLElement, item: ModItemPreview, shown:
     const value = playerText(t(fact.value_zh, fact.value_en));
     if (!label || !value || value.length > (isEn() ? 42 : 22) || seen.has(catalogTextKey(value))) continue;
     if (seen.has(catalogTextKey(`${label} ${value}`)) || alreadyDescribed(value, summaryKey)) continue;
-    const pair = document.createElement("div");
-    const term = document.createElement("dt");
-    term.textContent = label;
-    const definition = document.createElement("dd");
-    definition.textContent = value;
+    const pair = element("div");
+    const term = element("dt", undefined, label);
+    const definition = element("dd", undefined, value);
     pair.append(term, " ", definition);
     facts.append(pair);
     seen.add(catalogTextKey(`${label} ${value}`));
@@ -164,9 +157,7 @@ export function appendModPreview(host: HTMLElement, item: ModItemPreview, shown:
   }
   if (facts.childElementCount) host.append(facts);
   if (summaryKey) {
-    const excerpt = document.createElement("p");
-    excerpt.className = "catalog-summary";
-    excerpt.textContent = summary;
+    const excerpt = element("p", "catalog-summary", summary);
     host.append(excerpt);
   }
 }

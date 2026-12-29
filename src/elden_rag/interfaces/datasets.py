@@ -28,9 +28,11 @@ from elden_rag.application.visual_search_service import IconSearchService
 from elden_rag.config import load_config
 from elden_rag.domain.dataset import Publication
 from elden_rag.domain.mod_items import GuideOutfit, GuideSmithing, ModReplacement, ModRoute
+from elden_rag.interfaces.catalog_counts import public_catalog_counts
 from elden_rag.interfaces.comparison_routes import install_comparisons
-from elden_rag.interfaces.entry_access import entry_capabilities
-from elden_rag.interfaces.public_read import public_read, show_media
+from elden_rag.interfaces.entry_access import bind_guide_reading, entry_capabilities
+from elden_rag.interfaces.catalog_routes import batch_icon_build
+from elden_rag.interfaces.public_read import GAME_DATASETS, is_release_state, names_only, public_read, show_media
 from elden_rag.interfaces.visual_setup import release_visual_services
 from elden_rag.retrieval.embedding import EmbeddingError
 from elden_rag.storage.mod_items import check_mod_sources, read_mod_items
@@ -89,13 +91,32 @@ def _request_choice(
     if picker:
         caps.update(entry_capabilities(app, request, dataset_id=key))
     if not public:
+        if (picker and app is not None and caps.get("catalog") and caps.get("detail")
+                and (caps.get("entry_links") or caps.get("guide_mentions"))
+                and getattr(app.state, "mod_replacements", None)):
+            caps["mod_replacements"] = True
+        if picker and app is not None and caps.get("icon_search") is True:
+            if build := batch_icon_build(app, key, caps):
+                caps["batch_icon_build"] = build
         return choice
+    caps.pop("guide_mentions", None)
     if picker and key == "eldenring" and row["available"] and app is not None:
         from .wiki_topics import reading_collections_available
 
         if reading_collections_available(app):
             caps["reading_collections"] = True
-    if show_media(key, public=True):
+    catalog = getattr(app.state, "catalog_service", None) if app is not None else None
+    restricted = names_only(catalog, key)
+    if not restricted and show_media(key, public=True):
+        if (key in GAME_DATASETS and "catalog_summary" in row
+                and (app is None or not is_release_state(app.state))):
+            summary = row["catalog_summary"]
+            choice["catalog_summary"] = {
+                **summary,
+                "facets": {field: options for field, options in summary.get("facets", {}).items()
+                           if field not in {"weapon_types", "armor_slots", "effects", "subcategories"}},
+                "numeric_fields": {}, "category_labels": {},
+            }
         if "indexed_icon_sources" in caps:
             caps["indexed_icon_sources"] = [
                 source for source in caps["indexed_icon_sources"] if show_media(source, public=True)
@@ -104,9 +125,15 @@ def _request_choice(
 
     for name in ("visual_search", "similar_icons", "icon_search", "indexed_icon_sources"):
         caps.pop(name, None)
-    for field in ("catalog_summary", "mod_collection"):
-        if field in row:
-            choice[field] = {**row[field], "illustrated": 0}
+    if restricted:
+        caps.update(catalog_names_only=True, hybrid=False)
+        choice.pop("mod_collection", None)
+        if "catalog_summary" in row:
+            choice["catalog_summary"] = public_catalog_counts(row["catalog_summary"])
+    else:
+        for field in ("catalog_summary", "mod_collection"):
+            if field in row:
+                choice[field] = {**row[field], "illustrated": 0}
     if app is not None and row["available"] and key.endswith("-guide"):
         choice["media_policy"] = {"mode": "guide_text_only_v1", "mounted": _mounted_media(app)}
     return choice
@@ -274,9 +301,10 @@ def _open_child(app: FastAPI, entry: dict[str, Any], config_path: Path,
             ):
                 raise OverlayBaselineError(detail_err or "dataset detail overlay baseline mismatch")
             raise ValueError("dataset detail build does not match registration")
-        if entry.get("image_mapping_manifest"):
-            images = child.state.entry_images
-            mapping = images.mapping_meta if images else None
+        # The image store may also discover a mapping beside the library manifest.
+        images = getattr(child.state, "entry_images", None)
+        mapping = images.mapping_meta if images else None
+        if entry.get("image_mapping_manifest") or mapping is not None:
             if not mapping or entry["detail_build_id"] not in images.mapping_build_ids:
                 raise ValueError("registered image mapping does not match detail build")
             if publication and mapping["target_release"] != publication.identity.release:
@@ -324,6 +352,7 @@ def _open_child(app: FastAPI, entry: dict[str, Any], config_path: Path,
                 service.guide_numeric_filter = catalog.eligible_guide_numbers
             child.state.mod_stats = {eid: trait.numbers for eid, trait in traits.items() if trait.numbers}
             child.state.mod_items = items
+            bind_guide_reading(child, entry["mod_items_sha256"])
             topics = {eid: guide_topics(key, eid, item) for eid, item in items.items()}
             guide_prices = None
             if schedule := smithing_guide(key, items):
@@ -540,14 +569,20 @@ def install_datasets(app: FastAPI, path: Path | str | None, *,
     _bind_indexed_icons(app, choices)
 
     @cache
+    def child_choices() -> list[dict[str, Any]]:
+        mounted = app.state.dataset_apps
+        return [
+            _picker_choice(row, mounted[row["id"]])
+            if row["available"] and row["id"] in mounted else row
+            for row in registered[1:]
+        ]
+
     def dataset_choices(include_unavailable: bool) -> list[dict[str, Any]]:
         if not include_unavailable:
             return choices
-        mounted = {"eldenring": app, **app.state.dataset_apps}
-        return [
-            _picker_choice(row, mounted[row["id"]]) if row["available"] and row["id"] in mounted else row
-            for row in registered
-        ]
+        # Only the base game's filter totals depend on the request's evidence scope.
+        base = registered[0]
+        return [_picker_choice(base, app) if base["available"] else base, *child_choices()]
 
     # FastAPI can retain endpoint functions beyond the app's lifespan.
     app.state.dataset_choices = dataset_choices

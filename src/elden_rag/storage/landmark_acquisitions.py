@@ -90,6 +90,10 @@ def _treasures() -> dict[str, dict[_Treasure, set[int]]]:
 
 
 def _slots() -> dict[str, _Slot]:
+    return _verified_slots(_treasures())
+
+
+def _verified_slots(treasures: dict[str, dict[_Treasure, set[int]]]) -> dict[str, _Slot]:
     """Verify the whole identity. Numeric item IDs, flag IDs and English names are not unique."""
     xml = _rows(_LOTS, _LOTS_SHA, "ItemLotParam_map")
     table = defaultdict(list)
@@ -97,7 +101,7 @@ def _slots() -> dict[str, _Slot]:
         if record["table"] == "map":
             table[record["lot"], record["slot"]].append(record)
     result = {}
-    for lot, objects in _treasures().items():
+    for lot, objects in treasures.items():
         row = xml.get(lot)
         if not row or len(objects) != 1 or int(row["getItemFlagId"]) <= 0:
             continue

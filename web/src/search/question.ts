@@ -2,6 +2,7 @@ import type { PlayerSearchResponse, SearchQuestion } from "../api/types";
 import type { ViewState } from "../components/state-panel";
 import { STAT_FILTER_LABELS_EN, t } from "../i18n";
 import { STAT_LABELS } from "./filters";
+import { intentLink } from "./intent-links";
 import type { SearchState } from "./state";
 
 export interface SearchPresentation {
@@ -53,7 +54,7 @@ function presentConditions(source: Conditions, duplicates: Set<string>): Conditi
   };
 }
 
-function describeLookup(question: SearchQuestion): string | undefined {
+function describeLookup(question: SearchQuestion, groups: PlayerSearchResponse["groups"]): string | undefined {
   if (question.kind === "swappable") {
     return t("只列出至少有一条战灰兼容记录的装备。", "Showing equipment with at least one documented compatible Ash of War.");
   }
@@ -66,6 +67,11 @@ function describeLookup(question: SearchQuestion): string | undefined {
     case "subject": {
       const detail = question.goals.includes("detail");
       const acquisition = question.goals.includes("acquisition");
+      if (acquisition && groups.some(group => group.results.length)
+        && !groups.some(group => group.results.some(row => row.intent_section === "acquisition" && intentLink(row)))) {
+        return t(`已按名称查找${names}。本页结果暂无可直达的获取记录。`,
+          `Searched by name for ${names}. No direct acquisition links on this page.`);
+      }
       if (detail && acquisition) {
         return t(`已按名称查找${names}的详情和获取方式。`, `Searched for details and ways to obtain ${names}.`);
       }
@@ -108,7 +114,7 @@ export function prepareSearchPresentation(response: PlayerSearchResponse): Searc
     ? t(original, translated) || original || translated
       || (stopped ? t("可以改用原句查找相关资料。", "Try the original wording to look for related entries.")
         : t("只识别了部分查询内容。", "Only part of the query was understood."))
-    : describeLookup(question);
+    : describeLookup(question, response.groups);
   if (!text) return { conditions: presentConditions(conditions, new Set()) };
 
   // Keep the cached response intact. The same notice may be read in another language.
@@ -122,8 +128,8 @@ export function prepareSearchPresentation(response: PlayerSearchResponse): Searc
   }
   const count = question.same_name_count;
   const notice = count && count > 1 ? text + t(
-    `当前库有 ${count} 条同名记录。可输入完整战灰名缩小范围。`,
-    ` This library has ${count} entries with this name. Try the full Ash of War name to narrow the results.`,
+    "有同名记录，可输入完整战灰名缩小范围。",
+    " Multiple entries share this name. Try the full Ash of War name.",
   ) : text;
   return { conditions: remaining, notice };
 }

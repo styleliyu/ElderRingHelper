@@ -18,7 +18,9 @@ from elden_rag.application.visual_search_service import IconSearchService, Inval
 from elden_rag.domain.scope import resolve_scope_request
 from elden_rag.storage.entry_images import EntryImageStore
 from elden_rag.storage.visual_store import MountedIconFiles
-from .public_read import public_read, show_media
+from .catalog_titles import browse_game_titles, browse_titles, public_game_members
+from .entry_access import entry_capabilities
+from .public_read import GAME_DATASETS, is_public_release, names_only, public_read, show_media
 from .seo_urls import listed_article
 from .visual_setup import install_visual_services
 
@@ -42,12 +44,27 @@ class IconBody(CatalogBody):
     entity_id: str | None = Field(default=None, min_length=1, max_length=256)
     rgb: str | None = Field(default=None, min_length=200704, max_length=200704)
     reference: IconReference | None = None
+    batch_build: str | None = Field(default=None, min_length=1, max_length=256)
 
     @model_validator(mode="after")
     def one_source(self) -> IconBody:
         if sum(value is not None for value in (self.entity_id, self.rgb, self.reference)) != 1:
             raise ValueError("provide exactly one icon source")
+        if self.batch_build is not None and self.rgb is None:
+            raise ValueError("batch confirmation requires a crop")
         return self
+
+
+def _media_members(request: Request, catalog: CatalogService, filters: CatalogQuery) -> frozenset[str]:
+    state = request.app.state
+    if not public_read(request) or state.dataset_id not in GAME_DATASETS or is_public_release(request):
+        return catalog.eligible_entity_ids(filters)
+    if filters.weapon_types or filters.armor_slots or filters.effects or filters.numeric_conditions:
+        raise HTTPException(status_code=422, detail="当前公开图库无法核对这些装备条件")
+    try:
+        return public_game_members(catalog, filters)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="当前图库无法确认所选范围") from exc
 
 
 def equipment_hint(hint: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -86,6 +103,23 @@ def _current_icons(app: FastAPI, icons: IconSearchService) -> bool:
         and icons.visual.images is state.entry_images and icons.visual.store.manifest.build == build
         and show_media(build.dataset_id, public=getattr(repo, "public_only", False))
     )
+
+
+def batch_icon_build(app: FastAPI, dataset_id: str, capabilities: dict[str, Any]) -> str | None:
+    """Only the live local gallery that supplied this edition can accept a group of crops."""
+    permission = "guide_mentions" if dataset_id.endswith("-guide") else "entry_links"
+    if capabilities.get(permission) is not True:
+        return None
+    try:
+        state = app.state
+        icons = state.icon_search
+        if (state.dataset_id == dataset_id and isinstance(icons, IconSearchService) and icons.matcher is not None
+                and state.indexed_icon_sources[dataset_id][0] is icons and _current_icons(app, icons)
+                and state.catalog_service.repository is state.detail_projection_service.repository):
+            return icons.manifest.build.detail_build_id
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError, OSError):
+        return None
+    return None
 
 
 def install_catalog_routes(app: FastAPI, *, visual_encoders: VisualEncoderPool | None = None,
@@ -137,7 +171,7 @@ def install_catalog_routes(app: FastAPI, *, visual_encoders: VisualEncoderPool |
         filters = CatalogQuery.model_validate({
             **body.model_dump(exclude={"strict_scope"}), "query": "", "scope": scope.effective_scope,
         })
-        allowed = catalog_service.eligible_entity_ids(_normalize_catalog_query(filters, catalog_service, dataset_id=dataset_id))
+        allowed = _media_members(request, catalog_service, _normalize_catalog_query(filters, catalog_service, dataset_id=dataset_id))
         try:
             cards = visual.search(query, allowed, min(30, body.limit))
         except Exception as exc:
@@ -155,6 +189,16 @@ def install_catalog_routes(app: FastAPI, *, visual_encoders: VisualEncoderPool |
                 or (isinstance(service, IconSearchService) and not _current_icons(request.app, service))
                 or not show_media(dataset_id, public=public)):
             raise HTTPException(status_code=503, detail="图标检索暂不可用")
+
+        def batch_allowed() -> bool:
+            return (not public_read(request) and request.app.state.icon_search is service
+                    and request.app.state.catalog_service is catalog_service
+                    and batch_icon_build(request.app, dataset_id, entry_capabilities(
+                        request.app, request, dataset_id=dataset_id,
+                    )) == body.batch_build)
+
+        if body.batch_build is not None and not batch_allowed():
+            raise HTTPException(status_code=403, detail="请重新确认本机图库和版次")
         if body.offset or body.require_all_terms or body.name_only:
             raise HTTPException(status_code=422, detail="图标检索不支持分页或切换文字匹配方式")
         query = body.query.strip()
@@ -168,7 +212,7 @@ def install_catalog_routes(app: FastAPI, *, visual_encoders: VisualEncoderPool |
                 raise HTTPException(status_code=422, detail="图标像素格式无效") from exc
         scope = resolve_scope_request(body.scope, request.app.state.scope_capability, strict=body.strict_scope)
         filters = CatalogQuery.model_validate({
-            **body.model_dump(exclude={"strict_scope", "entity_id", "rgb", "reference", "query"}),
+            **body.model_dump(exclude={"strict_scope", "entity_id", "rgb", "reference", "query", "batch_build"}),
             "scope": scope.effective_scope,
             # Use the catalogue's member-level scope/filter join with no raw
             # text. Only the visibility-checked fields below see the hint.
@@ -185,7 +229,7 @@ def install_catalog_routes(app: FastAPI, *, visual_encoders: VisualEncoderPool |
                         or body.reference.build_id != source[0].manifest.build.detail_build_id
                         or not show_media(body.reference.dataset_id, public=public)):
                     raise InvalidIconReference
-            allowed = catalog_service.eligible_entity_ids(filters)
+            allowed = _media_members(request, catalog_service, filters)
             if query:
                 allowed = icon_text.match(
                     catalog_service, frozenset(service.visual.entries), allowed, query=query,
@@ -207,6 +251,8 @@ def install_catalog_routes(app: FastAPI, *, visual_encoders: VisualEncoderPool |
         except Exception as exc:
             logging.getLogger(__name__).warning("Icon encoder unavailable for %s", dataset_id)
             raise HTTPException(status_code=503, detail="图标检索暂不可用") from exc
+        if body.batch_build is not None and not batch_allowed():
+            raise HTTPException(status_code=403, detail="本机图库或版次有变")
         return {"dataset_id": dataset_id, "build_id": catalog_service.build_id, "cards": cards}
 
     @app.post("/v1/catalog")
@@ -221,8 +267,17 @@ def install_catalog_routes(app: FastAPI, *, visual_encoders: VisualEncoderPool |
         base_query = CatalogQuery.model_validate(
             {**body.model_dump(exclude={"strict_scope"}), "scope": scope_res.effective_scope}
         )
-        normalized_body = _normalize_catalog_query(base_query, catalog_service, dataset_id=dataset_id)
-        data = catalog_service.browse(normalized_body)
+        titles = public and names_only(catalog_service, dataset_id)
+        shared_game = public and dataset_id in GAME_DATASETS and not is_public_release(request)
+        normalized_body = base_query if titles else _normalize_catalog_query(base_query, catalog_service, dataset_id=dataset_id)
+        if titles:
+            data = browse_titles(catalog_service, normalized_body)
+        elif shared_game:
+            data = browse_game_titles(catalog_service, normalized_body)
+        elif public and dataset_id in GAME_DATASETS:
+            data = catalog_service.browse(normalized_body, public_places=True)
+        else:
+            data = catalog_service.browse(normalized_body)
         # Keep request-specific previews out of shared catalogue rows.
         items = [dict(row) for row in data["items"]
                  if not public or (displayable_record(row) and listed_article(catalog_service, row["id"]) == row["id"])]
@@ -245,7 +300,7 @@ def install_catalog_routes(app: FastAPI, *, visual_encoders: VisualEncoderPool |
                 "facets": facets,
                 "items": [{k: v for k, v in item.items() if k != "mod_diff"} for item in response["items"]],
             }
-        else:
+        elif not titles and not shared_game:
             for item in response["items"]:
                 if item["id"] in catalog_service.equipment_hints:
                     item["equipment_hint"] = equipment_hint(catalog_service.equipment_hints[item["id"]])

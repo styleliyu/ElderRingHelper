@@ -5,6 +5,7 @@ import { testMap } from "./atlas-fixture.test-support";
 import { acquisitionMapLink } from "../entry-detail/acquisition-map";
 import { createApp } from "../app";
 import { setLocale } from "../i18n";
+import { SavedLibrary } from "../saved";
 import { mountMap, type MapOptions } from "./page";
 
 const weapon = "er:weapon:20";
@@ -39,7 +40,7 @@ const places: MapPlaces = {
 };
 let dispose: (() => void) | undefined;
 type Saved = ReturnType<MapOptions["read"]>;
-function start(query = "", initial?: Saved) {
+function start(query = "", initial?: Saved, library?: SavedLibrary) {
   let saved = initial;
   const api = new ApiClient({ mode: "fixture" });
   const mock = vi.spyOn(api, "mapPage").mockResolvedValue(routes());
@@ -47,7 +48,7 @@ function start(query = "", initial?: Saved) {
   const mount = () => {
     dispose?.();
     dispose = mountMap(document.body, {
-      api, query: new URLSearchParams(query), navigate,
+      api, query: new URLSearchParams(query), navigate, library,
       read: () => saved, write: value => { saved = value; },
     });
   };
@@ -63,8 +64,430 @@ afterEach(() => {
   setLocale("zh", false);
 });
 
-const summary = () => document.querySelector(".map-results h2")?.textContent;
+async function expectRows(n: number, places = false) {
+  const results = () => document.querySelector(".map-results")!;
+  await vi.waitFor(() => expect(results().querySelectorAll(places ? ".map-places > li" : ".map-clue")).toHaveLength(n));
+  expect(results().querySelector("h2, .map-result-head:empty")).toBeNull();
+  expect(results().textContent).not.toMatch(/\d+ (?:篇词条|条获取线索|entries\b|clues\b)/);
+}
 const nextPage = () => document.querySelector<HTMLButtonElement>(".map-pages button:last-child")!;
+describe("map loot presets", () => {
+  const type = () => document.querySelector<HTMLSelectElement>('select[aria-label="物品类型"]')!;
+  it.each(["stones", "gloveworts", "growth", "fragments", "tears", "cookbooks", "bearings"])(
+    "applies %s to all reads and preserves the selected area", async key => {
+      const { mock, api, mount, navigate } = start("region=Weeping&loot=" + key);
+      const world = vi.spyOn(api, "worldData").mockResolvedValue(undefined);
+      mock.mockResolvedValueOnce(routes(1));
+      mount();
+      await expectRows(1);
+      expect(type().value).toBe("loot:" + key);
+      expect(mock.mock.calls[0]![1].get("loot")).toBe(key);
+      expect(world.mock.calls.map(([endpoint, params]) => [endpoint, params?.get("loot")])).toEqual([
+        ["basemap", null], ["landmarks", key], ["grace-pins", key],
+      ]);
+      type().dispatchEvent(new Event("change"));
+      expect(navigate.mock.calls[0]![0]).toBe("#/map?loot=" + key + "&region=Weeping");
+    },
+  );
+  it("uses the same compact view for regional totals, both pin requests and paging", async () => {
+    const { mock, mount, api, navigate } = start("region=Weeping");
+    const world = vi.spyOn(api, "worldData").mockResolvedValue(undefined);
+    mock.mockResolvedValueOnce(routes(22));
+    mount();
+    await expectRows(20);
+    expect(type().value).toBe("loot:compact");
+    expect(mock.mock.calls.map(call => call[1].get("loot"))).toEqual(["compact", "compact"]);
+    expect(world.mock.calls.map(([key, params]) => [key, params?.get("loot")])).toEqual([
+      ["basemap", null], ["landmarks", "compact"], ["grace-pins", "compact"],
+    ]);
+    nextPage().click();
+    expect(mock.mock.calls.at(-1)![1].get("loot")).toBe("compact");
+    type().value = "loot:all";
+    type().dispatchEvent(new Event("change"));
+    expect(navigate.mock.calls[0]![0]).toBe("#/map?loot=all&region=Weeping");
+  });
+
+  it("drops the implicit exclusion for a typed search and lets material lookups include bones", () => {
+    const { mount, navigate } = start();
+    mount();
+    document.querySelector("input")!.value = "细小兽骨";
+    document.querySelector("form")!.requestSubmit();
+    expect(decodeURIComponent(navigate.mock.calls[0]![0])).toBe("#/map?q=细小兽骨");
+    type().value = "material";
+    type().dispatchEvent(new Event("change"));
+    expect(decodeURIComponent(navigate.mock.calls[1]![0])).toBe("#/map?q=细小兽骨&entity_type=material");
+  });
+
+  it.each(["entity_id=er:goods:15340", "q=细小兽骨", "entity_type=material", "view=places", "view=graces",
+    "method=pickup", "acquisition_id=er-ap:9", "grace_id=" + "a".repeat(64)])("keeps %s complete", query => {
+    const { mount, mock } = start(query);
+    mount();
+    expect(mock.mock.calls[0]![1].has("loot")).toBe(false);
+  });
+
+  it("retains an explicit category through linked views and listing modes", async () => {
+    const { mount, mock } = start("loot=upgrades&scope=dlc");
+    mount();
+    await expectRows(2);
+    expect(type().value).toBe("loot:upgrades");
+    expect(mock.mock.calls[0]![1].get("loot")).toBe("upgrades");
+    for (const link of document.querySelectorAll<HTMLAnchorElement>("nav a, .map-grouping a")) {
+      expect(link.hash).toContain("loot=upgrades");
+      expect(link.hash).toContain("scope=dlc");
+    }
+  });
+
+  it.each(["close", "other build", "wrong place", "active"])("checks the selected marker before showing a preview (%s)", async scenario => {
+    const { mount, mock, api } = start("loot=gear&scope=base");
+    const place = { entity_id: placeId, name: "洞窟", name_en: null, kind: "place",
+      layer: "M00", x: 5000, y: 5000, entity_type: "location", region: null, scope: "base", route_total: 1 };
+    vi.spyOn(api, "worldData").mockImplementation(async end => end === "basemap" ? testMap
+      : end === "landmarks" ? { items: [place], build_id: "version", dataset_id: "eldenring",
+        availability: "available", total: 1 } : undefined);
+    let finish!: (value: MapRoutes) => void;
+    mock.mockResolvedValueOnce(routes()).mockImplementationOnce(() => new Promise<MapRoutes>(resolve => { finish = resolve; }));
+    mount();
+    await vi.waitFor(() => expect(mock).toHaveBeenCalledTimes(2));
+    const [, params, signal] = mock.mock.calls[1]!;
+    expect(Object.fromEntries(params)).toEqual({
+      loot: "gear", scope: "base", place_id: placeId, group_by: "article", limit: "3", offers: "distinct",
+    });
+    const link = document.querySelector<HTMLAnchorElement>(".world-card a:last-child")!;
+    expect(Object.fromEntries(new URLSearchParams(link.hash.split("?")[1]))).toEqual({
+      loot: "gear", scope: "base", place_id: placeId,
+    });
+    if (scenario === "close") document.querySelector<HTMLButtonElement>(".world-dismiss")!.click();
+    expect(signal?.aborted).toBe(scenario === "close");
+    const result = routes(1);
+    if (scenario === "other build") result.build_id = "old";
+    if (scenario !== "wrong place") result.items[0]!.place_id = placeId;
+    finish(result);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const preview = document.querySelector<HTMLAnchorElement>(".world-preview a");
+    if (scenario === "active") expect(preview?.hash).toBe("#/entry/er%3Aweapon%3A20");
+    else expect(preview).toBeNull();
+  });
+});
+
+describe("map bookmarks", () => {
+  const pin = { entity_id: weapon, name: "测试剑", name_en: "Test Sword", kind: "item_reference",
+    layer: "M00", x: 5000, y: 5000, entity_type: "weapon", region: null, scope: "base", route_total: 2 };
+  const item = { kind: "entry" as const, id: weapon, label: pin.name, entryType: "weapon" };
+  const other = { ...pin, name: "另一把剑", entity_id: "er:weapon:21" };
+  const get = (query: string) => document.querySelector<HTMLElement>(query)!;
+  const row = () => get(".map-item-heading .save-toggle");
+  const card = () => get(".world-card .save-toggle");
+  const mode = () => document.querySelector<HTMLSelectElement>(".world-kind")!;
+  function select(value: string) {
+    mode().value = value;
+    mode().dispatchEvent(new Event("change"));
+    expect(mode().value).toBe(value);
+  }
+  function setup(items = [pin], query = "q=剑") {
+    const library = new SavedLibrary();
+    const page = start(query, undefined, library);
+    vi.spyOn(page.api, "worldData").mockImplementation(async end => end === "basemap" ? testMap
+      : end === "landmarks" ? { items, build_id: "version", dataset_id: "eldenring",
+        availability: "available", total: items.length } : undefined);
+    return { ...page, library };
+  }
+  afterEach(() => localStorage.clear());
+
+  it("checks wanted clues by saved id outside the first global page without converting a named place to a pin", async () => {
+    const cave = { ...other, kind: "place", entity_id: placeId, entity_type: "location" };
+    const { mount, library, mock, api } = setup([pin, cave], "saved=pending");
+    library.set("convergence", item, true);
+    library.set("eldenring", { ...item, completed: true }, true);
+    library.set("eldenring", { ...item, id: other.entity_id, label: "旧名", note: "仅本地" }, true);
+    library.set("eldenring", { ...item, id: placeId, entryType: "location" }, true);
+    library.set("eldenring", { kind: "search", id: "#/search?q=剑", label: "剑" }, true);
+    const before = JSON.stringify(localStorage);
+    const page = routes(1);
+    Object.assign(page.items[0]!, other, { member_id: other.entity_id, place_id: placeId, location: "洞窟" });
+    page.total = 3;
+    mock.mockResolvedValueOnce({ ...routes(1), marker_status: "verified_subset" }).mockResolvedValueOnce(page);
+    const precise = vi.spyOn(api, "mapPoints");
+    mount();
+    await expectRows(1);
+    expect(mock.mock.calls.map(call => Object.fromEntries(call[1]))).toEqual([
+      { limit: "1", offers: "distinct" }, { entity_id: other.entity_id, limit: "1", group_by: "article", offers: "distinct" },
+    ]);
+    expect(vi.mocked(api.worldData).mock.calls.every(call => !call[1]?.size)).toBe(true);
+    expect(get(".map-results").textContent).toContain(other.name);
+    expect(get(".map-results").textContent).toContain("暂无地图参照");
+    expect(get(".map-results").textContent).not.toMatch(/测试剑|旧名|仅本地/);
+    expect(get(".world-pin, .map-locate, .map-matches li")).toBeNull();
+    expect(get(".map-item-all[href]").getAttribute("href")).toBe("#/map?entity_id=er%3Aweapon%3A21");
+    expect(precise).not.toHaveBeenCalled();
+    get(".map-scope button").click();
+    expect(document.activeElement).toBe(get(".map-results"));
+    expect(JSON.stringify(localStorage)).toBe(before);
+  });
+
+  it("paginates saved items separately from the map and resumes the exact source after returning", async () => {
+    const { mount, library, mock, read } = setup([pin, { ...other, layer: "M01" }], "saved=all");
+    const ids = Array.from({ length: 6 }, (_, i) => "er:weapon:" + (i + 21));
+    for (const id of ids) library.set("eldenring", { ...item, id, completed: true }, true);
+    mock.mockImplementation(async (_, params) => {
+      const data = routes(1);
+      const id = params.get("entity_id");
+      if (id) Object.assign(data.items[0]!, { entity_id: id, member_id: id, name: "收藏 " + id, route_id: id.slice(-2).padStart(64, "0") });
+      return data;
+    });
+    mount();
+    await expectRows(5);
+    expect(get(".world-tiles").dataset.layer).toBe("M01");
+    expect(get(".world-pin").dataset.point).toContain(other.entity_id);
+    expect(document.querySelectorAll(".map-matches li")).toHaveLength(1);
+    expect(document.querySelectorAll(".map-locate")).toHaveLength(1);
+    expect(mock).toHaveBeenCalledTimes(6);
+    nextPage().click();
+    await expectRows(1);
+    expect(nextPage().disabled).toBe(true);
+    expect(get(".map-results").textContent).toContain(ids[5]);
+    const source = () => get(".map-clue > a");
+    source().onclick = e => e.preventDefault();
+    source().click();
+    expect(read()?.savedPage).toBe(1);
+    mount();
+    await expectRows(1);
+    expect(document.activeElement).toBe(source());
+    expect(mock.mock.calls.every(call => !call[1].has("cursor"))).toBe(true);
+    row().click();
+    await expectRows(5);
+    expect(get(".map-pages")).toBeNull();
+    expect(get(".map-results").textContent).not.toContain(ids[5]);
+    expect(document.activeElement).toBe(get(".map-results"));
+  });
+
+  it("keeps text sources when tiles are unavailable and never steals focus during a slow return", async () => {
+    const { mount, api, mock, library } = setup([pin], "saved=all");
+    library.set("eldenring", item, true);
+    vi.mocked(api.worldData).mockResolvedValue(undefined);
+    mock.mockResolvedValue(routes(1));
+    mount();
+    await expectRows(1);
+    expect(get(".world-tiles, .map-locate")).toBeNull();
+    expect(get(".map-results").textContent).toContain("暂无地图参照");
+    const source = get(".map-clue > a");
+    source.onclick = e => e.preventDefault();
+    source.click();
+    let finish!: (page: MapRoutes) => void;
+    mock.mockResolvedValueOnce(routes(1)).mockImplementationOnce(() => new Promise<MapRoutes>(resolve => { finish = resolve; }));
+    mount();
+    await vi.waitFor(() => expect(get(".map-scope button")).toBeTruthy());
+    const jump = get(".map-scope button");
+    jump.focus();
+    finish(routes(1));
+    await expectRows(1);
+    expect(document.activeElement).toBe(jump);
+  });
+
+  it.each(["dataset", "build", "id", "unavailable"])("never mixes unverified saved clues into the map (%s)", async failure => {
+    setLocale("en", false);
+    const { mount, mock, library } = setup([pin], "saved=all");
+    library.set("eldenring", item, true);
+    const bad = routes(1);
+    bad.items[0]!.name_en = "Other edition";
+    if (failure === "dataset") bad.dataset_id = "convergence";
+    if (failure === "build") bad.build_id += "-different";
+    if (failure === "id") bad.items[0]!.entity_id = other.entity_id;
+    if (failure === "unavailable") bad.availability = "no_data";
+    mock.mockResolvedValueOnce(routes(1)).mockResolvedValueOnce(bad).mockResolvedValue(routes(1));
+    mount();
+    await vi.waitFor(() => expect(get(".map-results").textContent).toContain("Retry unverified sources"));
+    expect(get(".map-clue")).toBeNull();
+    expect(document.body.textContent).not.toContain("Other edition");
+    get(".map-results button").click();
+    await expectRows(1);
+    expect(get(".map-results").textContent).toContain("Test Sword");
+  });
+
+  it("ignores late clue results after a removal and rejects an unsupported owner or a mixed filter", async () => {
+    const { mount, mock, library, api } = setup([pin], "saved=all");
+    library.set("eldenring", item, true);
+    let finish!: (data: MapRoutes) => void;
+    mock.mockResolvedValueOnce(routes(1)).mockImplementationOnce(() => new Promise<MapRoutes>(resolve => { finish = resolve; }));
+    mount();
+    await vi.waitFor(() => expect(mock).toHaveBeenCalledTimes(2));
+    get(".world-pin").click();
+    card().click();
+    expect(mock.mock.calls[1]![2]?.aborted).toBe(true);
+    finish(routes(1));
+    await vi.waitFor(() => expect(get(".map-results").textContent).toContain("暂无符合的收藏物品"));
+    expect(get(".map-clue, .world-pin")).toBeNull();
+    mock.mockClear();
+    api.setDataset("convergence");
+    mount();
+    expect(mock).not.toHaveBeenCalled();
+    const mixed = setup([pin], "saved=pending&q=剑");
+    mixed.mount();
+    expect(mixed.mock).not.toHaveBeenCalled();
+  });
+
+  it("saves the article once across duplicate clues and references without replacing notes or completion", async () => {
+    const { library, mount, mock } = setup([pin, { ...pin, layer: "M01" }]);
+    const original = { ...item, note: "山下", completed: true };
+    library.set("eldenring", original, true);
+    const data = routes();
+    data.items[0]!.member_id = "er:weapon:22";
+    mock.mockResolvedValue(data);
+    mount();
+    await expectRows(2);
+    expect(document.querySelectorAll(".map-clues .save-toggle")).toHaveLength(1);
+    expect(card().getAttribute("aria-pressed")).toBe("true");
+    card().focus();
+    card().click();
+    expect(document.activeElement).toBe(card());
+    expect(row().textContent).toBe("收藏");
+    row().click();
+    expect(card().textContent).toBe("已收藏");
+    select("pending");
+    expect(get(".world-pin")).toBeNull();
+    expect(get(".map-matches").textContent).toBe("");
+    select("saved");
+    expect(document.querySelectorAll(".map-matches li")).toHaveLength(2);
+    expect(library.list("eldenring")).toEqual([original]);
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+
+  it("filters only saved entry ids in this library, including across layers, and restores the filtered card on Back", async () => {
+    const { mount, library, read } = setup([pin, { ...other, layer: "M01" },
+      { ...pin, kind: "place", entity_id: placeId, entity_type: "location", name: "洞窟" }]);
+    library.set("convergence", item, true);
+    library.set("eldenring", { ...item, id: "er:weapon:999" }, true);
+    library.set("eldenring", { ...item, id: other.entity_id }, true);
+    mount();
+    await expectRows(2);
+    select("saved");
+    expect(get(".world-empty").textContent).toContain("切换地图层");
+    expect(get(".world-pin")).toBeNull();
+    expect(document.querySelectorAll(".map-matches li")).toHaveLength(1);
+    expect(get(".map-matches").textContent).toContain(other.name);
+    row().click();
+    expect(library.list("eldenring")).toContainEqual(item);
+    expect(document.querySelectorAll(".map-matches li")).toHaveLength(2);
+    expect(get(".world-pin").dataset.kind).toBe("item_reference");
+    get(".map-matches li:last-child button").click();
+    expect(mode().value).toBe("saved");
+    expect(get(".world-tiles").dataset.layer).toBe("M01");
+    get(".world-expand").click();
+    const link = get(".world-card a");
+    link.onclick = event => event.preventDefault();
+    link.click();
+    expect(read()?.world?.mode).toBe("saved");
+    mount();
+    await expectRows(2);
+    expect(document.activeElement).toBe(get(".world-full .world-card a"));
+    const detached = card();
+    detached.focus();
+    detached.click();
+    detached.click();
+    expect(document.activeElement).toBe(get(".world-full .world-viewport"));
+    expect(get(".world-card")).toBeNull();
+    expect(get(".world-pin")).toBeNull();
+    expect(document.querySelectorAll(".map-matches li")).toHaveLength(1);
+    expect(library.list("eldenring").map(entry => entry.id)).not.toContain(other.entity_id);
+    expect(library.list("convergence")).toEqual([item]);
+  });
+
+  it("keeps the other card in a group, reacts to storage changes and leaves unrelated focus alone", async () => {
+    setLocale("en", false);
+    const { mount, library } = setup([pin, { ...other, name_en: "Other" }]);
+    library.set("eldenring", item, true);
+    library.set("eldenring", { ...item, id: other.entity_id }, true);
+    mount();
+    await expectRows(2);
+    select("pending");
+    get(".world-pin").click();
+    expect(document.querySelectorAll(".world-card")).toHaveLength(2);
+    expect(card().getAttribute("aria-label")).toBe("Save: Test Sword");
+    card().focus();
+    card().click();
+    expect(document.querySelectorAll(".world-card")).toHaveLength(1);
+    expect(document.activeElement).toBe(get(".world-card a"));
+    expect(get(".world-card a").textContent).toBe("Other");
+    row().focus();
+    library.set("eldenring", { ...item, id: other.entity_id, completed: true }, true);
+    window.dispatchEvent(new StorageEvent("storage", { key: localStorage.key(0) }));
+    expect(document.activeElement).toBe(row());
+    expect(get(".world-card")).toBeNull();
+    expect(get(".world-empty").hidden).toBe(false);
+    expect(get(".world-show-pins").hidden).toBe(true);
+    expect(get(".map-matches").textContent).toBe("");
+    row().click();
+    expect(get(".world-empty").hidden).toBe(true);
+    expect(get(".world-pin").dataset.point).toContain(weapon);
+    expect(document.activeElement).toBe(row());
+    expect(library.list("eldenring")).toContainEqual({ ...item, label: "Test Sword" });
+  });
+
+  it("retains session-only saves and discards a stale build's pins, filter and detached controls", async () => {
+    const { mount, library, mock, api } = setup();
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error(); });
+    mount();
+    await expectRows(2);
+    const old = row();
+    old.click();
+    expect(get(".map-item-heading [role=status]").textContent).toContain("本次");
+    select("saved");
+    expect(get(".world-pin")).toBeTruthy();
+    mock.mockResolvedValue({ ...routes(), build_id: "version-new" });
+    mount();
+    await expectRows(2);
+    expect(mode()).toBeNull();
+    expect(get(".world-pin")).toBeNull();
+    expect(get(".map-matches").textContent).toBe("");
+    old.click();
+    api.setDataset("convergence");
+    row().click();
+    expect(library.list("eldenring")).toEqual([item]);
+    expect(library.list("convergence")).toEqual([]);
+  });
+
+  it("keeps a focused list entry across live edits and never promotes a mentioned place to an item pin", async () => {
+    const cave = { ...pin, kind: "place", name: "洞窟", entity_id: placeId, entity_type: "location",
+      named_only: true, named_references: [clue(1)] };
+    const { mount, library } = setup([pin, cave]);
+    library.set("eldenring", item, true);
+    mount();
+    await expectRows(2);
+    select("saved");
+    const entry = () => get(".map-matches li a");
+    expect(document.querySelectorAll(".map-matches li")).toHaveLength(1);
+    entry().focus();
+    library.set("eldenring", { ...item, id: placeId, entryType: "location" }, true);
+    window.dispatchEvent(new StorageEvent("storage", { key: localStorage.key(1) }));
+    expect(document.activeElement).toBe(entry());
+    expect(document.querySelectorAll(".map-matches li")).toHaveLength(2);
+    select("pending");
+    expect(get(".map-matches").textContent).not.toContain("洞窟");
+    entry().focus();
+    localStorage.clear();
+    window.dispatchEvent(new StorageEvent("storage"));
+    expect(document.activeElement).toBe(mode());
+    expect(row().getAttribute("aria-pressed")).toBe("false");
+    expect(get(".map-matches").childElementCount).toBe(0);
+  });
+
+  it("drops a filtered list when a paging retry replaces the edition with one without a matching sheet", async () => {
+    const { mount, mock } = setup();
+    const next = { ...routes(1), build_id: "version-2" };
+    mock.mockResolvedValueOnce(routes(21)).mockResolvedValue(next);
+    mount();
+    await expectRows(20);
+    row().click();
+    select("saved");
+    expect(get(".map-matches li")).toBeTruthy();
+    nextPage().click();
+    await expectRows(1);
+    expect(get(".map-matches li")).toBeNull();
+    expect(get(".world-card")).toBeNull();
+    expect(mode()).toBeNull();
+    expect(mock.mock.calls.map(call => call[1].get("cursor"))).toEqual([null, "20", null]);
+  });
+});
+
 describe("acquisition and place navigation", () => {
   const ref = { id: "a".repeat(64), name: "海岸", name_en: "Coast", identity: "text" as const, entity_id: null };
   const grace: MapGraces = {
@@ -86,7 +509,7 @@ describe("acquisition and place navigation", () => {
     const byItem = { ...routes(62), next_cursor: null, items: near().items, article_route_totals: { [weapon]: 62 } };
     mock.mockResolvedValueOnce(byItem);
     mount();
-    await vi.waitFor(() => expect(summary()).toBe("1 篇词条 · 62 条获取线索"));
+    await expectRows(1);
     const [endpoint, params] = mock.mock.calls[0]!;
     expect(params.get("group_by")).toBe("article");
     expect(validMapPage(byItem, endpoint, params, "eldenring")).toBe(true);
@@ -95,7 +518,7 @@ describe("acquisition and place navigation", () => {
     const filters = { grace_id: ref.id, within_m: "50", method: "merchant", scope: "base" };
     const paramsOf = (hash: string) => Object.fromEntries(new URLSearchParams(hash.split("?")[1]));
     expect(paramsOf(all.hash)).toEqual({ ...filters, entity_id: weapon });
-    expect(all.textContent).toContain("62");
+    expect(all.textContent).toBe("查看全部线索");
     expect(paramsOf(document.querySelector<HTMLAnchorElement>('[data-route-key="by-clue"]')!.hash))
       .toEqual({ ...filters, list: "clues" });
     const radius = document.querySelector<HTMLSelectElement>(".map-distance")!;
@@ -106,16 +529,51 @@ describe("acquisition and place navigation", () => {
   });
 
   it.each(["list=clues", "entity_id=" + weapon, "route_id=" + clue(0).route_id, "acquisition_id=er-ap:0"])(
-    "keeps all records when the reader targets %s", async query => {
+    "lists each transaction once while preserving individual record lookups for %s", async query => {
       const { mount, mock } = start(query);
       mock.mockResolvedValueOnce(routes(31));
       mount();
-      await vi.waitFor(() => expect(summary()).toContain("31 条"));
+      await expectRows(20);
       expect(mock.mock.calls[0]![1].has("group_by")).toBe(false);
+      expect(mock.mock.calls[0]![1].get("offers")).toBe(/^(route|acquisition)_id=/.test(query) ? null : "distinct");
       expect(document.querySelectorAll(".map-clue")).toHaveLength(20);
       expect(document.querySelector(".map-pages span")?.textContent).toBe("1 / 2");
     },
   );
+
+  it("puts located offers first and discloses unresolved menus without hiding priced rows", async () => {
+    const pending = (i: number): RouteClue => ({
+      ...clue(i), region: null, region_zh: null, region_status: "missing", location: null,
+      has_conditions: null, precision: "unknown",
+    });
+    const { mock, mount } = start("entity_id=" + weapon);
+    mock.mockResolvedValueOnce({ ...routes(4), items: [pending(1), clue(2), pending(3), { ...pending(4), has_conditions: true }] });
+    mount();
+    await expectRows(4);
+    const first = document.querySelector(".map-clue")!;
+    expect(first.textContent).toContain("啜泣半岛");
+    expect(document.querySelectorAll(".map-clues > li > ul > .map-clue")).toHaveLength(2);
+    const menus = document.querySelector<HTMLDetailsElement>(".map-pending-menus")!;
+    expect(menus.open).toBe(false);
+    expect(menus.querySelector("summary")?.textContent).toBe("商人与地点待确认");
+    expect(menus.querySelectorAll(".map-clue")).toHaveLength(2);
+    expect(menus.textContent).not.toContain("商人购买");
+    expect([...menus.querySelectorAll<HTMLAnchorElement>("a[data-acquisition-id]")].map(a => a.dataset.acquisitionId))
+      .toEqual(["er-ap:1", "er-ap:3"]);
+  });
+
+  it("requests verified shop grouping before article pagination without adding it to entry links", async () => {
+    const { mount, mock } = start("method=merchant");
+    mock.mockResolvedValueOnce({ ...routes(2), items: [clue(0)], article_route_totals: { [weapon]: 2 } });
+    mount();
+    await expectRows(1);
+    const params = mock.mock.calls[0]![1];
+    expect(params.get("group_by")).toBe("article");
+    expect(params.get("offers")).toBe("distinct");
+    const all = document.querySelector<HTMLAnchorElement>(".map-item-all")!;
+    expect(all.hash).toContain("entity_id=");
+    expect(all.hash).not.toContain("offers=");
+  });
 
   it("offers the nearest matching distance on an empty search without changing the user's filters", async () => {
     const { mock, mount, navigate } = start(`grace_id=${ref.id}&within_m=10&method=merchant&scope=base&list=clues`);
@@ -147,11 +605,48 @@ describe("acquisition and place navigation", () => {
     mock.mockResolvedValueOnce(grace);
     mount();
     await vi.waitFor(() => expect(document.body.textContent).toContain("按直线 25 米筛选"));
+    expect(document.querySelector(".map-scope")?.textContent).toContain("当前列表不限距离");
     expect(mock.mock.calls[0]![1].has("within_m")).toBe(false);
     const hash = document.querySelector<HTMLAnchorElement>(".map-graces a")!.hash;
     expect(Object.fromEntries(new URLSearchParams(hash.split("?")[1]))).toEqual({
       grace_id: ref.id, within_m: "25", scope: "base",
     });
+  });
+
+  it.each(["25", "10001", ""])("uses the pending radius only for the chosen grace link and preview (%s)", async radius => {
+    setLocale("en", false);
+    const query = new URLSearchParams("view=graces&q=海岸&scope=base&method=merchant&region=Weeping");
+    if (radius) query.set("within_m", radius);
+    const { mock, mount, api } = start(query.toString());
+    const pin = { entity_id: placeId, name: ref.name, name_en: ref.name_en, kind: "grace", grace_id: ref.id,
+      entity_type: "location", layer: "M00", x: 4010, y: 8100, region: "Weeping", scope: "base", route_total: 2 };
+    const world = vi.spyOn(api, "worldData").mockImplementation(async end => end === "basemap" ? testMap
+      : end === "grace-pins" ? { items: [pin], build_id: "version", dataset_id: "eldenring",
+        availability: "available", total: 1 } : undefined);
+    const site = { ...ref, identity: "entity" as const, entity_id: placeId };
+    const sites = { ...grace, items: [{ ...grace.items[0]!, ...site }] };
+    const nearby = routes(1);
+    nearby.items[0]!.grace_refs = [{ ...site, source: "recorded_location", distances_m: [15] }];
+    mock.mockImplementation(async (mode, params) => mode === "graces" ? sites
+      : params.has("grace_id") ? nearby : routes(1));
+    mount();
+    await vi.waitFor(() => expect(document.querySelector(".world-preview a")).not.toBeNull());
+    const filters = { scope: "base", method: "merchant", region: "Weeping" };
+    const chosen = { ...filters, grace_id: ref.id, ...(radius === "25" ? { within_m: radius } : {}) };
+    const initial = world.mock.calls.find(([end]) => end === "grace-pins")![1]!;
+    expect(Object.fromEntries(initial)).toEqual({ ...filters, q: "海岸" });
+    expect(mock.mock.calls[0]![1].has("within_m")).toBe(false);
+    for (const selector of [".map-graces a", ".world-card a:last-child"]) {
+      const link = document.querySelector<HTMLAnchorElement>(selector)!;
+      link.focus();
+      expect(document.activeElement).toBe(link);
+      expect(Object.fromEntries(new URLSearchParams(link.hash.split("?")[1]))).toEqual(chosen);
+    }
+    const preview = mock.mock.calls.find(([, params]) => params.has("grace_id"))![1];
+    expect(Object.fromEntries(preview)).toEqual({ ...chosen, group_by: "article", limit: "3" });
+    const hint = document.querySelector(".map-scope")!.textContent;
+    if (radius === "25") expect(hint).toContain("The current list includes all distances.");
+    else expect(hint).toBe("");
   });
 
   it("rejects a server response with out-of-range distances or other grace references", () => {
@@ -170,7 +665,7 @@ describe("acquisition and place navigation", () => {
     const { mock, mount } = start("view=graces&q=海岸&scope=base&entity_type=weapon&region=Weeping&method=merchant");
     mock.mockResolvedValueOnce(grace);
     mount();
-    await vi.waitFor(() => expect(summary()).toContain("1 处赐福参照"));
+    await expectRows(1, true);
     const [endpoint, params] = mock.mock.calls[0]!;
     expect(endpoint).toBe("graces");
     expect(params.get("q")).toBe("海岸");
@@ -249,7 +744,7 @@ describe("acquisition and place navigation", () => {
   it("groups several clues for one article without turning inferred regions into coordinates", async () => {
     const { mount, navigate } = start();
     mount();
-    await vi.waitFor(() => expect(summary()).toBe("1 篇词条 · 2 条获取线索"));
+    await expectRows(2);
     expect(document.querySelectorAll(".map-clues > li")).toHaveLength(1);
     expect(document.querySelectorAll(".map-clue")).toHaveLength(2);
     expect(document.querySelector(".map-clue")?.textContent).toContain("流浪商人");
@@ -269,6 +764,283 @@ describe("acquisition and place navigation", () => {
     expect(Object.fromEntries(query)).toEqual({ q: "测试剑", region: "Weeping", method: "merchant", scope: "base", entity_type: "weapon" });
   });
 
+  it("keeps one map status when the page chunk arrives before its clues", async () => {
+    const api = new ApiClient({ mode: "fixture" });
+    vi.spyOn(api, "datasets").mockResolvedValue({ default: "eldenring", datasets: [
+      { id: "eldenring", label: "原版", available: true, capabilities: { map_routes: true } },
+    ] });
+    let finish!: (value: MapRoutes) => void;
+    const request = vi.spyOn(api, "mapPage").mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    history.replaceState(null, "", "/ui/?dataset=eldenring&lang=zh#/home");
+    dispose = createApp(document.body, { api });
+    await vi.waitFor(() => expect(document.querySelector(".nav-places")).not.toBeNull());
+    history.pushState(null, "", "#/map");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    const pending = document.querySelector(".content-panel > .map-loading");
+    expect(pending?.getAttribute("role")).toBe("status");
+    expect(pending?.textContent).toBe("正在载入地图…");
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    expect(document.querySelector(".map-overview > .map-loading")).toBe(pending);
+    expect(document.querySelector(".content-panel > .state-panel--loading")).toBeNull();
+    finish(routes());
+    await expectRows(2);
+    expect(pending?.isConnected).toBe(false);
+  });
+
+  it("keeps filters available and focused through consecutive changes, back and Escape", async () => {
+    const api = new ApiClient({ mode: "fixture" });
+    vi.spyOn(api, "datasets").mockResolvedValue({ default: "eldenring", datasets: [
+      { id: "eldenring", label: "原版", available: true, capabilities: { map_routes: true } },
+    ] });
+    const request = vi.spyOn(api, "mapPage").mockResolvedValue(routes());
+    vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    history.replaceState(null, "", "/ui/?dataset=eldenring&lang=zh#/map");
+    dispose = createApp(document.body, { api });
+    const toggle = () => document.querySelector<HTMLButtonElement>(".map-filter-more")!;
+    const field = (label: string) => document.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+    async function change(label: string, value: string) {
+      const current = field(label);
+      current.focus();
+      current.value = value;
+      current.dispatchEvent(new Event("change", { bubbles: true }));
+      await expectRows(2);
+      expect(field(label)).not.toBe(current);
+      expect(document.activeElement).toBe(field(label));
+      expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    }
+    await expectRows(2);
+    toggle().click();
+    await change("物品类型", "loot:stones");
+    const first = { state: history.state, url: location.href };
+    await change("物品归属", "base");
+    expect(location.hash).toBe("#/map?loot=stones&scope=base");
+    expect(request).toHaveBeenCalledTimes(3);
+    history.replaceState(first.state, "", first.url);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await expectRows(2);
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(field("物品类型").value).toBe("loot:stones");
+    expect(document.activeElement).toBe(field("物品类型"));
+    field("物品类型").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(toggle());
+    expect(history.state.mapView.filtersOpen).toBe(false);
+  });
+
+  it("restores the search control and keeps the pending radius scoped across Back and Forward", async () => {
+    const api = new ApiClient({ mode: "fixture" });
+    vi.spyOn(api, "datasets").mockResolvedValue({ default: "eldenring", datasets: [
+      { id: "eldenring", label: "原版", available: true, capabilities: { map_routes: true } },
+    ] });
+    vi.spyOn(api, "mapPage").mockImplementation(async mode => mode === "graces" ? grace : routes(1));
+    vi.spyOn(api, "worldData").mockImplementation(async end => end === "basemap" ? testMap : undefined);
+    vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    const query = { view: "graces", scope: "base", method: "merchant", within_m: "25" };
+    history.replaceState(null, "", "/ui/?dataset=eldenring&lang=zh#/map?" + new URLSearchParams(query));
+    dispose = createApp(document.body, { api });
+    const search = () => document.querySelector<HTMLButtonElement>(".world-search-visible")!;
+    const params = (hash: string) => Object.fromEntries(new URLSearchParams(hash.split("?")[1]));
+    await expectRows(1, true);
+    const first = search();
+    first.focus();
+    expect(document.activeElement).toBe(first);
+    first.click();
+    await vi.waitFor(() => expect(first.isConnected).toBe(false));
+    await expectRows(1, true);
+    expect(params(location.hash)).toEqual({ ...query, region: "Weeping" });
+    history.back();
+    await vi.waitFor(() => expect(document.activeElement).toBe(search()));
+    expect(params(location.hash)).toEqual(query);
+    history.forward();
+    await vi.waitFor(() => expect(params(location.hash)).toEqual({ ...query, region: "Weeping" }));
+    await expectRows(1, true);
+    search().focus();
+    search().click();
+    expect(document.activeElement).toBe(document.querySelector(".map-results"));
+    expect(params(document.querySelector<HTMLAnchorElement>(".map-graces a")!.hash)).toEqual({
+      scope: "base", method: "merchant", region: "Weeping", within_m: "25", grace_id: ref.id,
+    });
+  });
+
+  it("keeps a translated route in place on the same page without focusing its link", async () => {
+    const api = new ApiClient({ mode: "fixture" });
+    vi.spyOn(api, "datasets").mockResolvedValue({ default: "eldenring", datasets: [
+      { id: "eldenring", label: "原版", available: true, capabilities: { map_routes: true } },
+    ] });
+    vi.spyOn(api, "mapPage").mockImplementation(async (_, params) => routes(22, Number(params.get("cursor"))));
+    vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    history.replaceState(null, "", "/ui/?dataset=eldenring&lang=zh#/map?method=merchant&list=clues");
+    dispose = createApp(document.body, { api });
+    await vi.waitFor(() => expect(nextPage()).toBeTruthy());
+    nextPage().click();
+    await vi.waitFor(() => expect(nextPage().disabled).toBe(true));
+    const rail = () => document.querySelector<HTMLElement>(".map-rail")!;
+    const old = rail();
+    const row = old.querySelectorAll<HTMLElement>(".map-clue")[1]!;
+    row.querySelector("details")!.open = true;
+    await vi.waitFor(() => expect(history.state.mapView.openRoutes).toEqual([clue(21).route_id]));
+    old.scrollTop = 420;
+    vi.spyOn(old, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 120, 320, 480));
+    vi.spyOn(old.querySelector(".map-clue")!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 320, 90));
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 200, 320, 280));
+    vi.spyOn(HTMLAnchorElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.routeKey !== clue(21).route_id) return new DOMRect(0, 130, 60, 24);
+      return new DOMRect(0, old.contains(this) ? 240 : 310, 60, 24);
+    });
+    const toggle = () => document.querySelector<HTMLButtonElement>(".lang-toggle")!.click();
+    toggle();
+    await expectRows(2);
+    expect(rail().querySelector(".map-results")?.getAttribute("aria-label")).toBe("How to obtain");
+    expect(nextPage().disabled).toBe(true);
+    expect(rail().querySelector(".map-route-detail[open]")?.getAttribute("data-route-id")).toBe(clue(21).route_id);
+    await vi.waitFor(() => expect(rail().scrollTop).toBe(490));
+    expect(document.activeElement).toBe(document.body);
+    toggle();
+    await expectRows(2);
+    expect(rail().querySelector(".map-results")?.getAttribute("aria-label")).toBe("获取方式");
+  });
+
+  it.each(["place", "wheel", "missing", "other history"])("guards the place reading position on locale change: %s", async scenario => {
+    const { mount, mock, read } = start("view=places");
+    mock.mockImplementation(async mode => mode === "places" ? places : routes());
+    mount();
+    await expectRows(1, true);
+    const rail = () => document.querySelector<HTMLElement>(".map-rail")!;
+    const link = rail().querySelector<HTMLAnchorElement>(".map-places li > a")!;
+    rail().scrollTop = 350;
+    vi.spyOn(rail(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 60, 350, 600));
+    vi.spyOn(link.parentElement!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 290, 350, 90));
+    vi.spyOn(HTMLAnchorElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, this === link ? 300 : 280, 150, 32);
+    });
+    if (scenario === "other history") read()!.key = "different";
+    if (scenario === "missing") mock.mockResolvedValueOnce({ ...places, items: [{ ...places.items[0]!, id: "er:place:80" }] });
+    setLocale("en", false);
+    mount();
+    if (scenario === "wheel") window.dispatchEvent(new Event("wheel"));
+    await expectRows(1, true);
+    expect(document.activeElement).toBe(document.body);
+    expect(rail().scrollTop).toBe(scenario === "place" ? 330 : 0);
+    if (scenario !== "place") expect(window.scrollTo).not.toHaveBeenCalled();
+  });
+
+  async function returningClues(linkY?: number, maxTop = Infinity) {
+    const { mount, mock, api, read, navigate } = start("list=clues");
+    const data = routes();
+    data.items[1]!.member_id = "er:weapon:21";
+    mock.mockResolvedValue(data);
+    mount();
+    await expectRows(2);
+    Object.assign(read()!, { focus: clue(1).route_id, y: 1200, listY: 276, linkY, openRoutes: data.items.map(r => r.route_id) });
+
+    const finish: Array<() => void> = [];
+    const request = vi.spyOn(api, "entryDetail").mockImplementation(member => new Promise(resolve => {
+      const index = data.items.findIndex(r => r.member_id === member);
+      finish[index] = () => resolve({
+        status: "found", build_id: "version", entry: { entity_id: member, availability: "available", name_zh: "测试剑" },
+        sections: [{ kind: "acquisition", availability: "available", data: {
+          records: [{ acquisition_id: clue(index).acquisition_id, acquisition_type: "merchant", location: "测试地点" }],
+        } }],
+      });
+    }));
+    mount();
+    const rail = document.querySelector<HTMLElement>(".map-rail")!;
+    let top = 0;
+    Object.defineProperty(rail, "scrollTop", {
+      get: () => top,
+      set: (value: number) => { top = rail.querySelector(".acquisition-card") ? Math.min(value, maxTop) : 0; },
+    });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    const target = rail.querySelectorAll<HTMLAnchorElement>(".map-clue > a")[1]!;
+    expect(document.activeElement).toBe(target);
+    expect(window.scrollTo).toHaveBeenCalledTimes(1);
+    finish[1]!();
+    await vi.waitFor(() => expect(rail.querySelectorAll(".acquisition-card")).toHaveLength(1));
+    expect(rail.scrollTop).toBe(0);
+    expect(window.scrollTo).toHaveBeenCalledTimes(1);
+    return { rail, target, navigate, read, finish: async () => {
+      finish[0]!();
+      await vi.waitFor(() => expect(rail.querySelectorAll(".acquisition-card")).toHaveLength(2));
+    } };
+  }
+
+  it.each(["missing target", "early interaction"])("skips open-clue focus and scroll on %s", async reason => {
+    const { mount, read } = start("list=clues");
+    mount();
+    await expectRows(2);
+    Object.assign(read()!, {
+      focus: clue(reason === "missing target" ? 9 : 1).route_id, y: 1200, listY: 276, openRoutes: [clue(0).route_id],
+    });
+    mount();
+    if (reason === "early interaction") window.dispatchEvent(new Event("wheel"));
+    await vi.waitFor(() => expect(document.querySelector(".map-route-detail[open]")).toBeTruthy());
+    expect(document.activeElement).toBe(document.body);
+    expect(window.scrollTo).not.toHaveBeenCalled();
+  });
+
+  it("stops waiting for overdue reopened clues", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { rail, finish } = await returningClues();
+      await vi.advanceTimersByTimeAsync(3100);
+      await finish();
+      expect(rail.scrollTop).toBe(0);
+      expect(window.scrollTo).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("anchors a second return to the link clicked while earlier clues were loading", async () => {
+    const { rail, target, read, finish } = await returningClues(581, 176);
+    const bounds = vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 581, 60, 32));
+    target.addEventListener("click", event => event.preventDefault());
+    target.click();
+    expect(read()?.linkY).toBe(581);
+    bounds.mockReturnValue(new DOMRect(0, 794, 60, 32));
+    await finish();
+    expect(rail.scrollTop).toBe(176);
+    expect(window.scrollTo).toHaveBeenLastCalledWith({ top: 37, behavior: "instant" });
+    expect(document.activeElement).toBe(target);
+    target.click();
+    expect(read()?.linkY).toBeUndefined();
+  });
+
+  it("restores the rail and page once after all reopened clues settle without refocusing", async () => {
+    const { rail, target, finish } = await returningClues();
+    const focus = vi.spyOn(target, "focus");
+    await finish();
+    expect(document.activeElement).toBe(target);
+    expect(focus).not.toHaveBeenCalled();
+    expect(rail.scrollTop).toBe(276);
+    expect(window.scrollTo).toHaveBeenCalledTimes(2);
+    expect(window.scrollTo).toHaveBeenLastCalledWith({ top: 1200, behavior: "instant" });
+    rail.setAttribute("aria-busy", "true");
+    await Promise.resolve();
+    expect(window.scrollTo).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["wheel", "touchstart", "pointerdown", "keydown", "scroll", "filter", "blur", "removed"])(
+    "yields the open-clue return to %s before the final response", async reason => {
+      const { rail, target, finish, navigate } = await returningClues();
+      if (reason === "scroll") rail.scrollTop = 30;
+      else if (reason === "removed") target.remove();
+      else if (reason === "blur") document.querySelector("input")!.focus();
+      else if (reason === "filter") {
+        const filter = document.querySelector("select")!;
+        filter.value = "Weeping";
+        filter.dispatchEvent(new Event("change", { bubbles: true }));
+        expect(navigate).toHaveBeenCalled();
+      } else window.dispatchEvent(new Event(reason));
+      const owner = document.activeElement;
+      await finish();
+      expect(document.activeElement).toBe(owner);
+      expect(rail.scrollTop).toBe(reason === "scroll" ? 30 : 0);
+      expect(window.scrollTo).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("restores the exact route on a late page and discards cursors from a stale version", async () => {
     const { mount, mock, read } = start();
     mock.mockResolvedValueOnce(routes(21)).mockResolvedValueOnce(routes(21, 20))
@@ -278,6 +1050,7 @@ describe("acquisition and place navigation", () => {
     await vi.waitFor(() => expect(nextPage()).toBeTruthy());
     nextPage().click();
     await vi.waitFor(() => expect(nextPage().disabled).toBe(true));
+    document.querySelector<HTMLButtonElement>(".map-filter-more")!.click();
     const link = document.querySelector<HTMLAnchorElement>(".map-clue > a")!;
     link.onclick = event => event.preventDefault();
     link.click();
@@ -285,6 +1058,7 @@ describe("acquisition and place navigation", () => {
     expect(read()?.cursors).toEqual(["20"]);
     mount();
     await vi.waitFor(() => expect(document.activeElement?.getAttribute("data-route-key")).toBe(clue(20).route_id));
+    expect(document.querySelector(".map-filter--open .map-filter-more")?.getAttribute("aria-expanded")).toBe("true");
     mount();
     await vi.waitFor(() => expect(nextPage()?.disabled).toBe(false));
     expect(mock.mock.calls.map(call => call[1].get("cursor"))).toEqual([null, "20", "20", "20", null]);
@@ -296,7 +1070,7 @@ describe("acquisition and place navigation", () => {
     const { mount, mock } = start("view=places&region=Weeping&q=test&entity_type=weapon&scope=base&method=pickup&entity_id=stale");
     mock.mockResolvedValueOnce(places);
     mount();
-    await vi.waitFor(() => expect(summary()).toBe("1 place · 3 clues"));
+    await expectRows(1, true);
     expect(mock.mock.calls[0]![0]).toBe("places");
     expect(mock.mock.calls[0]![1].has("entity_id")).toBe(false);
     const link = document.querySelector<HTMLAnchorElement>(".map-places a")!;
@@ -304,7 +1078,36 @@ describe("acquisition and place navigation", () => {
     expect(Object.fromEntries(new URLSearchParams(link.hash.split("?")[1]))).toEqual({
       place_id: placeId, region: "Weeping", entity_type: "weapon", scope: "base", method: "pickup",
     });
-    expect(document.querySelector(".map-places li span")?.textContent).toContain("2 entries");
+    expect(link.parentElement!.querySelector("small")?.textContent).toContain("Weeping");
+    expect(link.parentElement!.textContent).not.toMatch(/\d+ (entries|clues)/);
+  });
+
+  it.each(["tools", "zoom", "layer"])("keeps the live map and its %s in place when matching markers arrive", async action => {
+    const { mount, api, mock } = start();
+    let finish!: (routes: MapRoutes) => void;
+    mock.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    vi.spyOn(api, "worldData").mockImplementation(async end => end === "basemap" ? testMap : undefined);
+    mount();
+    const get = (s: string) => document.querySelector<HTMLElement>(s)!;
+    await vi.waitFor(() => expect(get(".world-atlas[aria-busy=true]")).not.toBeNull());
+    const tiles = get(".world-tiles"), layer = get('.world-layer[data-layer="underground"]');
+    const summary = get(".world-controls summary"), plus = get(".world-step + button");
+    layer.click();
+    if (action !== "layer") summary.click();
+    if (action === "zoom") plus.click();
+    const selected = action === "tools" ? summary : action === "zoom" ? plus : layer;
+    selected.focus();
+    const firstView = tiles.dataset.center;
+    finish(routes());
+    await vi.waitFor(() => expect(get(".world-expand")).not.toBeNull());
+    expect(get(".world-tiles")).toBe(tiles);
+    expect(tiles.dataset.center).toBe(firstView);
+    expect(get(".world-controls").hasAttribute("open")).toBe(action !== "layer");
+    expect(document.activeElement).toBe(selected);
+    plus.click();
+    expect(get(".world-zoom").textContent).toBe(action === "zoom" ? "4×" : "2×");
+    expect(get(".world-atlas[aria-busy=true]")).toBeNull();
+    expect(get(".world-region")).not.toBeNull();
   });
 
   it("lets the reader zoom before cold routes finish and retains their camera for matching data", async () => {
@@ -318,16 +1121,41 @@ describe("acquisition and place navigation", () => {
     expect(get(".world-empty")?.hidden).toBe(true);
     expect(get(".world-pin, .world-label, .world-total")).toBeNull();
     get('.world-layer[data-layer="underground"]')!.click();
-    get(".world-zoom + button")!.click();
+    get(".world-step + button")!.click();
     get(".world-viewport")!.focus();
     const center = get(".world-tiles")!.dataset.center;
     finish(routes());
-    await vi.waitFor(() => expect(get(".map-results h2")).not.toBeNull());
+    await expectRows(2);
     expect(get(".world-atlas[aria-busy=true]")).toBeNull();
     expect(get(".world-tiles")?.dataset.layer).toBe("M01");
     expect(get(".world-tiles")?.dataset.center).toEqual(center);
     expect(read()?.world?.zoom).toBe(2);
     expect(document.activeElement).toBe(get(".world-viewport"));
+  });
+
+  it("does not show an earlier basemap after a failed read is retried", async () => {
+    const { mount, api, mock } = start();
+    let fail!: (error: Error) => void;
+    mock.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; })).mockReturnValue(new Promise(() => {}));
+    let oldSheet!: (sheet: typeof testMap) => void;
+    let requested = 0;
+    vi.spyOn(api, "worldData").mockImplementation(async end =>
+      end === "basemap" && ++requested === 1 ? new Promise(resolve => { oldSheet = resolve; }) : undefined);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      mount();
+      await vi.advanceTimersByTimeAsync(230);
+      fail(new Error("offline"));
+      await vi.advanceTimersByTimeAsync(1);
+      document.querySelector<HTMLButtonElement>(".map-results button")!.click();
+      expect(requested).toBe(2);
+      oldSheet(testMap);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(document.querySelector(".world-tiles")).toBeNull();
+      expect(document.querySelector(".map-loading")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("discards the preview when the route edition differs", async () => {
@@ -338,7 +1166,7 @@ describe("acquisition and place navigation", () => {
     mount();
     await vi.waitFor(() => expect(document.querySelector(".world-tiles")).not.toBeNull());
     finish({ ...routes(), build_id: "other" });
-    await vi.waitFor(() => expect(document.querySelector(".map-results h2")).not.toBeNull());
+    await expectRows(2);
     expect(document.querySelector(".world-tiles, .world-pin")).toBeNull();
     expect(document.querySelector(".world-region")).not.toBeNull();
   });
@@ -362,14 +1190,31 @@ describe("acquisition and place navigation", () => {
     await vi.waitFor(() => expect(get(".world-card a")?.textContent).toBe("测试洞窟"));
     expect(get(".world-tiles").dataset.layer).toBe("M00");
     expect(get(".world-tiles").dataset.center).toMatch(/^5000,5000,/);
-    expect(get(".map-matches h3").textContent).toContain("匹配标记 · 2");
+    expect(get(".map-matches h3").firstChild?.textContent).toBe("匹配标记");
+    expect(document.querySelectorAll(".map-matches li")).toHaveLength(2);
     expect(get(".world-show-pins").hidden).toBe(false);
+    get(".world-expand").click();
+    get(".world-show-pins").focus();
+    expect(document.activeElement).toBe(get(".world-show-pins"));
     get(".world-show-pins").click();
-    expect(get(".map-matches h3").textContent).toContain("视野内 · 1");
+    expect(document.activeElement).toBe(get(".map-matches h3"));
+    expect(get(".map-matches h3").firstChild?.textContent).toBe("展开时视野");
+    expect(document.querySelectorAll(".map-matches li")).toHaveLength(1);
+    get(".map-matches h3 button").click();
+    expect(get(".map-matches h3").firstChild?.textContent).toBe("匹配标记");
+    expect(document.querySelectorAll(".map-matches li")).toHaveLength(2);
+    expect(get(".map-matches h3 button").textContent).toBe("展开时视野");
+    get(".map-matches h3 button").click();
+    expect(get(".map-matches h3").firstChild?.textContent).toBe("展开时视野");
+    expect(document.querySelectorAll(".map-matches li")).toHaveLength(1);
+    get(".world-show-pins").click();
+    expect(get(".map-matches h3").firstChild?.textContent).toBe("视野内");
+    expect(document.querySelectorAll(".map-matches li")).toHaveLength(1);
     expect(get(".map-matches").textContent).not.toContain("测试剑");
     expect(read()?.onlyVisible).toBe(true);
     mount();
-    await vi.waitFor(() => expect(get(".map-matches h3")?.textContent).toContain("视野内 · 1"));
+    await vi.waitFor(() => expect(get(".map-matches h3")?.firstChild?.textContent).toBe("视野内"));
+    expect(document.querySelectorAll(".map-matches li")).toHaveLength(1);
     get(".map-matches h3 button").click();
     expect(get(".map-matches").textContent).toContain("测试剑");
     const kind = get(".world-kind") as HTMLSelectElement;
@@ -380,6 +1225,270 @@ describe("acquisition and place navigation", () => {
     expect(kind.value).toBe("item_reference");
     expect(get(".world-tiles").dataset.layer).toBe("M01");
     expect(get(".world-card a").textContent).toBe("测试剑");
+  });
+
+  it("highlights only the rendered row for a single pin, without moving the reader or selecting a match", async () => {
+    const { mount, api, mock, read, navigate } = start("q=测试洞窟");
+    const places = Array.from({ length: 12 }, (_, i) => ({
+      entity_id: "er:place:" + i, name: "测试洞窟", name_en: null, kind: "place", layer: "M00",
+      x: i ? 5000 + i : 4600, y: 5000, entity_type: "location", region: null, scope: "base", route_total: 0,
+    }));
+    const grace = { ...places[0]!, kind: "grace", grace_id: "a".repeat(64), x: 5400, route_total: 1 };
+    const world = vi.spyOn(api, "worldData").mockImplementation(async end => {
+      if (end === "basemap") return testMap;
+      const items = end === "landmarks" ? places : [grace];
+      return { items, build_id: "version", dataset_id: "eldenring", availability: "available", total: items.length };
+    });
+    mount();
+    await vi.waitFor(() => expect(document.querySelectorAll(".map-matches li")).toHaveLength(12));
+    const list = document.querySelector(".map-matches ul")!;
+    const lit = () => [...list.querySelectorAll("li.world-highlight")];
+    const pin = (kind: string) => document.querySelector<HTMLButtonElement>('.world-pin[data-kind="' + kind + '"]')!;
+    const place = pin("place"), group = pin("group"), site = pin("grace");
+    const saved = read(), requests = [mock.mock.calls.length, world.mock.calls.length];
+    const active = document.activeElement;
+    list.scrollTop = 95;
+    const observer = new MutationObserver(() => {});
+    observer.observe(list, { subtree: true, attributes: true, childList: true });
+    place.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+    place.dispatchEvent(new MouseEvent("pointermove", { bubbles: true }));
+    expect(lit()).toEqual([list.firstElementChild]);
+    expect(observer.takeRecords().map(record => record.target)).toEqual([list.firstElementChild]);
+    observer.disconnect();
+    place.dispatchEvent(new MouseEvent("pointerout", { bubbles: true }));
+    expect(lit()).toHaveLength(0);
+    site.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+    expect(lit()).toHaveLength(0);
+    expect(list.childElementCount).toBe(12);
+    expect(list.scrollTop).toBe(95);
+    expect(document.activeElement).toBe(active);
+    place.focus();
+    expect(lit()).toEqual([list.firstElementChild]);
+    expect(document.activeElement).toBe(place);
+    group.focus();
+    expect(lit()).toHaveLength(0);
+    expect(document.activeElement).toBe(group);
+    expect(read()).toBe(saved);
+    expect([mock.mock.calls.length, world.mock.calls.length]).toEqual(requests);
+    expect(navigate).not.toHaveBeenCalled();
+    document.querySelector<HTMLButtonElement>(".map-matches > button")!.click();
+    const entry = list.children[12]!.querySelector("a")!;
+    expect(entry.hash).toBe(list.querySelector("a")!.hash);
+    entry.focus();
+    expect(document.querySelector(".world-pin.world-highlight")).toBe(site);
+    expect(document.activeElement).toBe(entry);
+    entry.blur();
+    expect(lit()).toHaveLength(0);
+    site.focus();
+    expect(lit()).toEqual([list.children[12]]);
+    site.blur();
+    expect(lit()).toHaveLength(0);
+  });
+
+  it("keeps keyboard access to the next batch of matching pins and its exact entry link on return", async () => {
+    const { mount, api } = start("q=测试洞窟");
+    const rows = Array.from({ length: 12 }, (_, i) => ({
+      entity_id: "er:place:" + i, name: "测试洞窟", name_en: null, kind: "place", layer: "M00", x: 5000 + i, y: 5000,
+      entity_type: "location", region: null, scope: "base", route_total: 0,
+    }));
+    const site = { ...rows[0]!, kind: "grace", grace_id: "a".repeat(64), route_total: 1 };
+    vi.spyOn(api, "worldData").mockImplementation(async end => {
+      if (end === "basemap") return testMap;
+      const items = end === "landmarks" ? rows : [site];
+      return { items, build_id: "version", dataset_id: "eldenring", availability: "available", total: items.length };
+    });
+    const list = () => document.querySelector<HTMLUListElement>(".map-matches ul")!;
+    mount();
+    await vi.waitFor(() => expect(list()?.childElementCount).toBe(12));
+    const first = list().querySelector("button")!;
+    first.focus();
+    Object.defineProperties(list(), { clientHeight: { value: 220 }, scrollHeight: { value: 528 } });
+    list().scrollTop = 50;
+    list().dispatchEvent(new Event("scroll"));
+    expect(list().childElementCount).toBe(12);
+    list().scrollTop = 285;
+    list().dispatchEvent(new Event("scroll"));
+    expect(list().childElementCount).toBe(13);
+    expect(document.activeElement).toBe(first);
+    expect(list().scrollTop).toBe(285);
+    mount();
+    await vi.waitFor(() => expect(list()?.childElementCount).toBe(12));
+    const more = document.querySelector<HTMLButtonElement>(".map-matches > button")!;
+    more.focus();
+    more.click();
+    expect(document.activeElement).toBe(list().children[12]!.querySelector("button"));
+    expect(document.activeElement?.getAttribute("aria-label")).toContain("赐福");
+    expect(list().querySelector("button")?.getAttribute("aria-label")).toContain("地点");
+    const link = list().children[12]!.querySelector("a")!;
+    expect(link.hash).toBe(list().querySelector("a")!.hash);
+    link.onclick = event => event.preventDefault();
+    link.focus();
+    list().scrollTop = 310;
+    link.click();
+    mount();
+    await vi.waitFor(() => expect(list()?.childElementCount).toBe(13));
+    expect(document.activeElement).toBe(list().children[12]!.querySelector("a"));
+    expect(list().scrollTop).toBe(310);
+    document.querySelector<HTMLButtonElement>(".map-matches h3 button")!.click();
+    expect(list().childElementCount).toBe(12);
+    const kind = document.querySelector<HTMLSelectElement>(".world-kind")!;
+    kind.value = "grace";
+    kind.dispatchEvent(new Event("change"));
+    expect(list().childElementCount).toBe(1);
+    expect(list().querySelector("button")?.dataset.kind).toBe("grace");
+  });
+
+  it("returns to the second source in a group of co-located pins on the expanded map", async () => {
+    const { mount, api, read } = start("entity_id=" + weapon);
+    const rows = [placeId, "er:place:11"].map((entity_id, i) => ({
+      entity_id, name: "地点" + i, name_en: null, kind: "place", layer: "M00", x: 5000, y: 5000,
+      entity_type: "location", region: null, scope: "base", route_total: 0,
+      named_only: true, named_references: [clue(i)],
+    }));
+    vi.spyOn(api, "worldData").mockImplementation(async end => end === "basemap" ? testMap
+      : end === "landmarks" ? { items: rows, build_id: "version", dataset_id: "eldenring",
+        availability: "available", total: rows.length } : undefined);
+    const source = () => document.querySelector<HTMLAnchorElement>('.world-card a[data-acquisition-id="er-ap:1"]');
+    mount();
+    await vi.waitFor(() => expect(source()).not.toBeNull());
+    document.querySelector<HTMLButtonElement>(".world-expand")!.click();
+    const kind = document.querySelector<HTMLSelectElement>(".world-kind")!;
+    kind.value = "place";
+    kind.dispatchEvent(new Event("change"));
+    document.querySelector<HTMLButtonElement>(".world-step")!.click();
+    document.querySelector<HTMLButtonElement>(".world-pin")!.click();
+    const center = document.querySelector<HTMLElement>(".world-tiles")!.dataset.center;
+    const link = source()!;
+    link.closest(".world-panel")!.scrollTop = 18;
+    link.onclick = event => event.preventDefault();
+    link.click();
+    expect(read()?.focus).toBe(link.dataset.routeKey);
+    mount();
+    await vi.waitFor(() => expect(document.querySelector(".world-pin")).not.toBeNull());
+    expect(document.querySelectorAll(".world-card")).toHaveLength(2);
+    expect(document.activeElement).toBe(source());
+    expect(source()!.closest(".world-panel")!.scrollTop).toBe(18);
+    expect(document.querySelector<HTMLSelectElement>(".world-kind")!.value).toBe("place");
+    expect(document.querySelector<HTMLElement>(".world-full .world-tiles")?.dataset.center).toBe(center);
+  });
+
+  it.each(["offscreen", "visible", "wheel", "withdrawn"])("keeps keyboard access while the expanded preview returns (%s)", async scenario => {
+    const { mount, mock, api, read } = start("loot=gear&scope=base");
+    const place = { entity_id: placeId, name: "洞窟", name_en: null, kind: "place",
+      layer: "M00", x: 5000, y: 5000, entity_type: "location", region: null, scope: "base", route_total: 1 };
+    vi.spyOn(api, "worldData").mockImplementation(async end => end === "basemap" ? testMap
+      : end === "landmarks" ? { items: [place], build_id: "version", dataset_id: "eldenring",
+        availability: "available", total: 1 } : undefined);
+    const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(390);
+    const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(758);
+    const result = routes(1);
+    result.items[0]!.place_id = placeId;
+    let finish!: (value: MapRoutes) => void;
+    mock.mockResolvedValueOnce(routes()).mockResolvedValueOnce(result)
+      .mockResolvedValueOnce(routes()).mockImplementationOnce(() => new Promise<MapRoutes>(resolve => { finish = resolve; }));
+    mount();
+    const entry = () => document.querySelector<HTMLAnchorElement>(".world-preview a");
+    await vi.waitFor(() => expect(entry()).not.toBeNull());
+    document.querySelector<HTMLButtonElement>(".world-expand")!.click();
+    const viewport = () => document.querySelector<HTMLElement>(".world-full .world-viewport")!;
+    if (scenario === "offscreen") {
+      for (const [type, y] of [["pointerdown", 424], ["pointermove", 704], ["pointerup", 704]] as const) {
+        viewport().dispatchEvent(Object.assign(new MouseEvent(type, { clientX: 195, clientY: y }), { pointerId: 1 }));
+      }
+    }
+    entry()!.onclick = e => e.preventDefault();
+    entry()!.click();
+    expect(read()?.focus).toMatch(/^preview\//);
+    width.mockReturnValue(844);
+    height.mockReturnValue(304);
+    mount();
+    await vi.waitFor(() => expect(viewport()).not.toBeNull());
+    expect(document.activeElement).toBe(viewport());
+    if (scenario === "offscreen") {
+      expect(document.querySelector(".world-card")).toBeNull();
+      viewport().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(viewport()).toBeNull();
+      return;
+    }
+    if (scenario === "wheel") viewport().dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+    finish(scenario === "withdrawn" ? routes(0) : result);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (scenario === "visible") expect(entry()).not.toBeNull();
+    expect(document.activeElement).toBe(scenario === "visible" ? entry() : viewport());
+  });
+
+  it.each(["offscreen", "visible", "outside focus"])("restores an expanded item pin after rotation (%s)", async scenario => {
+    const { mount, api, read } = start("q=测试剑");
+    const item = { entity_id: weapon, name: "测试剑", name_en: null, kind: "item_reference", layer: "M01",
+      x: 2300, y: 2700, entity_type: "weapon", region: null, scope: "base", route_total: 2 };
+    vi.spyOn(api, "worldData").mockImplementation(async end => end === "basemap" ? testMap
+      : end === "landmarks" ? { items: [item], build_id: "version", dataset_id: "eldenring",
+        availability: "available", total: 1 } : undefined);
+    const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(390);
+    const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(758);
+    mount();
+    await vi.waitFor(() => expect(document.querySelector(".world-card a")).not.toBeNull());
+    document.querySelector<HTMLButtonElement>(".world-expand")!.click();
+    const viewport = document.querySelector(".world-viewport")!;
+    if (scenario !== "visible") {
+      for (const [type, y] of [["pointerdown", 424], ["pointermove", 704], ["pointerup", 704]] as const) {
+        viewport.dispatchEvent(Object.assign(new MouseEvent(type, { clientX: 195, clientY: y }), { pointerId: 1 }));
+      }
+    }
+    const link = document.querySelector<HTMLAnchorElement>(".world-card a")!;
+    link.onclick = e => e.preventDefault();
+    link.click();
+    expect(read()?.focus).toBe(link.dataset.routeKey);
+    width.mockReturnValue(844);
+    height.mockReturnValue(304);
+    mount();
+    const outside = document.createElement("input");
+    if (scenario === "outside focus") {
+      document.body.append(outside);
+      outside.focus();
+    }
+    await vi.waitFor(() => expect(document.querySelector(".world-full .world-viewport")).not.toBeNull());
+    if (scenario === "visible") {
+      expect(document.activeElement?.getAttribute("data-route-key")).toBe(link.dataset.routeKey);
+      return;
+    }
+    expect(document.querySelector(".world-card, .world-pin")).toBeNull();
+    if (scenario === "outside focus") return expect(document.activeElement).toBe(outside);
+    expect(document.activeElement).toBe(document.querySelector(".world-viewport"));
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(document.querySelector(".world-full")).toBeNull();
+    expect(document.activeElement).toBe(document.querySelector(".world-expand"));
+  });
+
+  it.each(["zh", "en"] as const)("keeps directory hints with same-name pins, links and cards in %s", async lang => {
+    const { mount, api, mock } = start("q=洞窟");
+    setLocale(lang, false);
+    const rows = ["高原", "湖区", "雪原 · 近「高塔」"].map((hint, i) => ({
+      entity_id: "er:place:" + (10 + i), layer: "M00", x: 4800 + 200 * i, y: 5000,
+      name: "洞窟", name_en: "Cave", kind: "place", entity_type: "location", scope: "base",
+      route_total: 0, region: null, disambiguation_hint: hint,
+      disambiguation_hint_en: ["Plateau", "Lakes", "Snowfield · Near Tower"][i]!,
+    }));
+    vi.spyOn(api, "worldData").mockImplementation(async end => end === "basemap" ? testMap
+      : end === "landmarks" ? { items: rows, build_id: "version", dataset_id: "eldenring",
+        availability: "available", total: rows.length } : undefined);
+    mock.mockResolvedValue(routes(1));
+    mount();
+    await vi.waitFor(() => expect(document.querySelectorAll(".map-matches li")).toHaveLength(3));
+    const list = [...document.querySelectorAll(".map-matches li")];
+    for (const [index, row] of rows.entries()) {
+      const context = lang === "en" ? row.disambiguation_hint_en : row.disambiguation_hint;
+      const li = list[index]!;
+      expect(li.querySelector("small")?.textContent).toBe(context);
+      for (const label of li.querySelectorAll("button,a")) expect(label.getAttribute("aria-label")).toContain(context);
+    }
+    list[2]!.querySelector("small")!.click();
+    const expected = lang === "en" ? "Snowfield · Near Tower" : "雪原 · 近「高塔」";
+    const card = document.querySelector(".world-card")!;
+    expect(card.querySelector("a small")?.textContent).toBe(expected);
+    expect(card.querySelector("a")?.getAttribute("href")).toContain("er%3Aplace%3A12");
+    expect(card.querySelector("a:last-child")?.getAttribute("aria-label")).toContain(expected);
+    expect(document.querySelector('.world-pin[aria-pressed="true"]')?.getAttribute("aria-label")).toContain(expected);
   });
 
   it("distinguishes same-name places in one layer and only locates the exact place on a clue", async () => {
@@ -484,6 +1593,47 @@ describe("acquisition and place navigation", () => {
     });
   });
 
+  it.each([
+    ["region=Weeping", ".world-label[data-region=Weeping]", false],
+    ["region=Weeping", ".world-search-visible", true],
+    ["regions=Limgrave%7CWeeping", ".world-search-visible", true],
+  ] as const)("reveals the current results on reselecting %s from %s", async (query, selector, full) => {
+    const { mount, mock, navigate, api, read } = start(query);
+    const data = routes();
+    if (query.startsWith("regions=")) data.regions = [
+      { id: "Weeping", name: "啜泣半岛", total: 1 }, { id: "Limgrave", name: "宁姆格福", total: 1 },
+    ];
+    mock.mockResolvedValue(data);
+    vi.spyOn(api, "worldData").mockImplementation(async end => end === "basemap" ? testMap : undefined);
+    mount();
+    await expectRows(2);
+    const expand = document.querySelector<HTMLButtonElement>(".world-expand")!;
+    if (full) expand.click();
+    expect(!!document.querySelector(".world-full")).toBe(full);
+    const camera = read()?.world;
+    const result = document.querySelector<HTMLElement>(".map-results")!;
+    result.scrollIntoView = vi.fn();
+    const calls = mock.mock.calls.length;
+    const action = document.querySelector<HTMLButtonElement>(selector)!;
+    expect(action.closest("[hidden]")).toBeNull();
+    expect(action.disabled).toBe(false);
+    action.focus();
+    expect(document.activeElement).toBe(action);
+    action.click();
+    expect(document.querySelector(".world-full, .world-atlas[aria-modal=true]")).toBeNull();
+    expect(expand.getAttribute("aria-pressed")).toBe("false");
+    if (full) {
+      expect(expand.closest(".world-atlas")?.getAttribute("role")).toBe("region");
+      expect(camera).toBeDefined();
+      expect(read()?.world).toEqual(camera);
+    }
+    expect(document.activeElement).toBe(result);
+    expect(result.getAttribute("aria-label")).toBe("获取方式");
+    expect(result.scrollIntoView).toHaveBeenCalledWith({ block: "start", behavior: "instant" });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(mock).toHaveBeenCalledTimes(calls);
+  });
+
   it("preserves the selected group on filtering and supports narrowing to one region", async () => {
     const { mount, mock, navigate } = start("regions=Limgrave%7CWeeping&entity_type=weapon&scope=base");
     const data = routes(2);
@@ -527,7 +1677,9 @@ describe("acquisition and place navigation", () => {
     page.regions = [{ id: "A", name: "甲", total: 1 }, { id: "B", name: "乙", total: 1 }];
     mock.mockResolvedValueOnce(page);
     mount();
-    await vi.waitFor(() => expect(document.querySelector(".world-total")?.textContent).toContain("2 条线索"));
+    await expectRows(3);
+    expect(Array.from(document.querySelectorAll(".world-region"), node => node.textContent)).toEqual(["甲", "乙"]);
+    expect(document.querySelector(".world-total")).toBeNull();
     document.querySelector<HTMLButtonElement>('.world-region[data-region="A"]')!.click();
     const query = new URLSearchParams(navigate.mock.calls[0]![0].split("?")[1]);
     expect(Object.fromEntries(query)).toEqual({ region: "A", scope: "base", entity_type: "weapon" });

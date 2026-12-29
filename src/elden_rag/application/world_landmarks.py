@@ -13,6 +13,8 @@ from typing import Literal, get_args
 from pydantic import Field
 
 from elden_rag.application.catalog import CatalogService
+from elden_rag.application.location_disambiguation import _compass_direction, _resolve_region_from_geo_and_id
+from elden_rag.application.map_loot import matches_loot
 from elden_rag.application.map_routes import (
     ItemScope, ItemType, MapQuery, MapReader, MapRoute, UnknownMapEntry,
     _article_scope, _kind, _normal, _region, _text,
@@ -36,6 +38,8 @@ class WorldLandmark(StrictModel):
     entity_id: str
     name: str
     name_en: str | None
+    disambiguation_hint: str | None = None
+    disambiguation_hint_en: str | None = None
     entity_type: ItemType | Literal["location"]
     scope: ItemScope
     kind: Literal["place", "item_reference"]
@@ -52,7 +56,7 @@ class NamedLandmark(WorldLandmark):
 
 
 class WorldLandmarks(StrictModel):
-    dataset_id: Literal["eldenring"] = "eldenring"
+    dataset_id: Literal["eldenring"]
     build_id: str
     availability: Literal["available", "empty"]
     total: int
@@ -166,6 +170,7 @@ class _Index:
     points: tuple[WorldLandmark, ...]
     names: dict[str, str]
     routes: dict[str, str]
+    homonyms: tuple[WorldLandmark, ...]
 
 
 def _counts(rows: Iterable[MapRoute]) -> Counter[str]:
@@ -203,7 +208,42 @@ def _project(
         r.route_id: "\0".join(map(normal, (r.name, r.name_en, r.location, r.location_zh, r.region, r.region_zh)))
         for r in rows if r.entity_id in names or r.place_id in names
     }
-    return _Index(tuple(sorted(points, key=lambda p: (p.layer, p.y, p.x, p.entity_id))), names, routes)
+    places = [p for p in points if p.kind == "place"]
+    counts = Counter((p.layer, p.name) for p in places)
+    homonyms = tuple(
+        p for p in places if counts[p.layer, p.name] > 1 and len(positions[p.entity_id]) == 1
+    )
+    return _Index(tuple(sorted(points, key=lambda p: (p.layer, p.y, p.x, p.entity_id))), names, routes, homonyms)
+
+
+def _place_context(catalog: CatalogService, points: tuple[WorldLandmark, ...]) -> dict[str, dict[str, str]]:
+    """Only reuse a directory region confirmed by the place ID. Nearby names have no layer binding."""
+    hints = getattr(catalog, "article_disambiguation", {})
+    groups: dict[tuple[Layer, str, str, str], list[WorldLandmark]] = defaultdict(list)
+    for point in points:
+        hint = hints.get(point.entity_id)
+        if not isinstance(hint, dict):
+            continue
+        zh, en = _resolve_region_from_geo_and_id(point.entity_id, None, {})
+        if zh and en and all(
+            isinstance(value, str) and _title(value) and value.partition(" · ")[0] == region
+            for value, region in ((hint.get("zh"), zh), (hint.get("en"), en))
+        ):
+            groups[point.layer, point.name, zh, en].append(point)
+
+    labels = {}
+    for (_, _, zh, en), peers in groups.items():
+        # Use the entire group before any viewport or route filtering. Map y increases southward.
+        cx = sum(p.x for p in peers) / len(peers)
+        cy = sum(p.y for p in peers) / len(peers)
+        for point in peers:
+            local, english = zh, en
+            if (point.x, point.y) != (cx, cy):
+                side, direction = _compass_direction(point.x - cx, cy - point.y)
+                local += " · " + side
+                english += " · " + direction
+            labels[point.entity_id] = {"disambiguation_hint": local, "disambiguation_hint_en": english}
+    return labels
 
 
 def _matches_region(query: MapQuery, region: str | None, labels: dict) -> bool:
@@ -286,12 +326,14 @@ def _select(
     points = []
     for point in index.points:
         eid = point.entity_id
+        if point.kind == "item_reference" and not matches_loot(query.loot, eid, point.entity_type):
+            continue
         # A filtered place_link attests the place itself, even if the selected
         # article has no map reference of its own. Its method is never copied to an acquisition.
         attached = point.kind == "place" and focused and totals[eid] > 0
         if links := named.get(eid):
             points.append(NamedLandmark(
-                **point.model_dump(exclude={"route_total"}), route_total=totals[eid],
+                **point.model_dump(exclude={"route_total"}, exclude_unset=True), route_total=totals[eid],
                 named_only=not totals[eid], named_references=links,
             ))
             continue
@@ -301,7 +343,8 @@ def _select(
                 or (query.scope != "all" and query.scope != point.scope and not attached)):
             continue
         if not totals[eid] and (
-            route_required or (place and eid != place) or (text and eid not in hits)
+            (query.loot not in ("all", "compact") and point.kind == "place")
+            or route_required or (place and eid != place) or (text and eid not in hits)
             or (query.entity_id and query.entity_id != eid)
             or not _matches_region(query, point.region, catalog.region_labels)
         ):
@@ -349,17 +392,24 @@ class WorldLandmarkReader:
         if not refs:
             raise ValueError("missing world reference set")
         rows = reader._candidates(catalog, repo, {})
-        owner = (catalog, repo, snapshot, refs, _visibility(catalog, refs))
+        visibility = _visibility(catalog, refs)
+        owner = (catalog, repo, snapshot, refs, visibility)
         with self._lock:
             if self._index is None or self._rows is not rows or self._owner != owner:
                 self._index = _project(catalog, refs, tuple(rows))
                 self._owner, self._rows = owner, rows
             index = self._index
         items = _select(catalog, reader, index, query, places_only=places_only, refs=refs)
-        if _snapshot(catalog, repo) != snapshot or world_landmarks(repo) != refs:
+        if index.homonyms:
+            labels = _place_context(catalog, index.homonyms)
+            items = tuple(p.model_copy(update=labels[p.entity_id]) if p.entity_id in labels else p for p in items)
+        if (_snapshot(catalog, repo) != snapshot or world_landmarks(repo) != refs
+                or _visibility(catalog, refs) != visibility):
             raise ValueError("world reference edition changed")
-        return WorldLandmarks(build_id=repo.build_id, availability="available" if items else "empty",
-                              total=len(items), items=items)
+        return WorldLandmarks(
+            dataset_id="eldenring", build_id=repo.build_id, availability="available" if items else "empty",
+            total=len(items), items=items,
+        )
 
 
 def _grace_index(

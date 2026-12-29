@@ -1,0 +1,38 @@
+.remembrance-rewards > ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: .75rem 1.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.remembrance-rewards li {
+  --reward-icon-size: 2.25rem;
+  --reward-icon-gap: .5rem;
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  padding-block-start: .6rem;
+  border-block-start: 1px solid var(--color-line);
+  overflow-wrap: anywhere;
+}
+
+.remembrance-rewards li > a {
+  justify-self: start;
+  min-width: 0;
+  gap: var(--reward-icon-gap);
+}
+.remembrance-rewards .entry-thumbnail {
+  flex: none;
+  width: var(--reward-icon-size);
+  height: var(--reward-icon-size);
+  margin: 0;
+}
+.remembrance-rewards li > p { margin: .25rem 0 0; }
+.remembrance-rewards li:has(.entry-thumbnail) > :is(.entry-name-en, p) {
+  margin-inline-start: calc(var(--reward-icon-size) + var(--reward-icon-gap));
+}
+@media (max-width: 959px), (pointer: coarse) {
+  .remembrance-rewards li { --reward-icon-size: 2.75rem; }
+}

@@ -1,131 +1,68 @@
-.quest-flow {
-  margin-block: 1rem;
-  min-inline-size: 0;
-  container: quest-flow / inline-size;
-  scroll-margin-top: 8.5rem;
-  font-size: .9rem;
+.quest-branches { display: grid; gap: .45rem; }
+.quest-branches > .questline-list { display: grid; gap: .4rem; }
+.quest-branches > .questline-list--optional { display: flex; gap: 0 1.4rem; }
+.quest-branch {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: .25rem .9rem;
 }
-.quest-flow__toolbar, .quest-flow__line, .quest-flow__labels {
-  display: flex;
-  align-items: center;
-  gap: .35rem .6rem;
-  flex-wrap: wrap;
+.quest-branch > :not(.quest-branch__kind) { grid-column: 2; }
+.quest-branch--direct { grid-template-columns: minmax(0, 1fr); }
+.quest-branch--direct > :not(.quest-branch__kind) { grid-column: 1; }
+.quest-branch__kind {
+  font-size: .81rem;
+  color: var(--color-muted);
 }
-.quest-flow__toolbar { margin-bottom: .7rem; }
-.quest-flow__control, .quest-flow__node, .quest-flow__walk, .quest-flow__return {
-  font: inherit;
-  color: var(--color-ink);
-  cursor: pointer;
-  overflow-wrap: anywhere;
-  text-align: left;
-  padding: .48rem .72rem;
-  line-height: 1.5;
+.questline-list--exclusive .quest-branch:not(:first-child) .quest-branch__kind {
+  visibility: hidden;
+}
+.quest-branch[data-kind="failure"] .quest-branch__kind { color: var(--color-error); }
+.quest-branch > a { justify-self: start; line-height: 1.65; }
+.quest-branch > a small { color: var(--color-muted); white-space: nowrap; font-size: .82rem; }
+.quest-branches > .quest-decisions {
+  display: grid;
+  gap: .6rem;
+}
+.quest-decisions .quest-branch {
   min-width: 0;
-  background: var(--color-surface);
-  border: 1px solid var(--color-line-strong);
-  border-radius: var(--radius-sm);
+  row-gap: .1rem;
 }
-.quest-flow__control[aria-pressed=true], .quest-flow__node[aria-current=step] {
-  border-color: var(--color-accent);
+.quest-decisions .quest-branch > .quest-consequence {
+  grid-column-end: -1;
+  color: var(--color-muted);
+  font: 400 .87rem/1.65 var(--font-body);
+  text-wrap: pretty;
+}
+.quest-decisions .quest-branch[data-kind="failure"] > .quest-consequence {
   color: var(--color-accent-strong);
-  background: var(--color-accent-soft);
 }
-.quest-flow button:hover { border-color: var(--color-accent); }
-.quest-flow :is(a, button):focus-visible, .quest-flow__return:focus-visible {
-  outline: 2px solid var(--color-focus);
-  outline-offset: 1px;
-}
-.quest-flow__control[data-flow-view=decisions] { margin-left: auto; color: var(--color-accent-strong); }
-.quest-flow__body {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(18rem, 1fr);
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-}
-.quest-flow__viewport, .quest-flow__inspector {
-  max-height: min(31rem, 62vh);
-  overflow: auto;
-  scrollbar-gutter: stable;
-  padding: .95rem;
-  overflow-wrap: anywhere;
-  min-width: 0;
-}
-.quest-flow__viewport { background: var(--color-canvas-deep); container: quest-route / inline-size; }
-.quest-flow__route[hidden], .quest-flow__stops[hidden] { display: none; }
-.quest-flow__component + .quest-flow__component {
-  margin-block-start: .9rem;
-  padding-block-start: .85rem;
-  border-top: 1px dashed var(--color-line-strong);
-}
-.quest-flow__separate, .quest-flow__note { font-size: .82rem; color: var(--color-muted); margin: 0 0 .5rem; }
-.quest-flow__row {
-  display: grid;
-  grid-template-columns: repeat(var(--count), minmax(0, 1fr));
-  justify-items: center;
-}
-.quest-flow__row + .quest-flow__row { margin-top: .75rem; }
-.quest-flow__row--many { grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); row-gap: .5rem; }
-.quest-flow__node {
-  display: grid;
-  width: min(100% - .45rem, 22rem);
-  align-content: center;
-  gap: .25rem;
-}
-.quest-flow__title { font-weight: 620; }
-.quest-flow__labels { gap: .1rem .65rem; }
-.quest-flow__badge { font-size: .81rem; color: var(--color-muted); }
-.quest-flow__badge[data-flow-kind=reward], .quest-flow__badge[data-flow-kind=merge] { color: var(--color-positive); }
-.quest-flow__badge[data-flow-kind=optional], .quest-flow__badge[data-flow-kind=terminal] { color: var(--color-accent-strong); }
-.quest-flow__wires { display: block; width: 100%; height: 1.6rem; fill: none; stroke: var(--color-muted); stroke-width: 1.4; }
-.quest-flow__wires [data-flow-kind=optional] { stroke-dasharray: 4 3; }
-.quest-flow__wires :is([data-flow-kind=exclusive], [data-flow-kind=failure]) { stroke: var(--color-error); }
-.quest-flow__stops { display: grid; gap: .55rem; }
-.quest-flow__stops .quest-flow__node { width: 100%; }
-.quest-flow__inspector {
-  border-inline-start: 1px solid var(--color-line);
-  display: grid;
-  gap: .65rem;
-  align-content: start;
-  line-height: 1.55;
-}
-.quest-flow__inspector :is(h4,p) { margin: 0; }
-.quest-flow__inspector .quest-flow__heading { color: var(--color-accent-strong); font-size: 1rem; }
-.quest-flow__jump { justify-self: start; }
-.quest-flow__assets { display: grid; gap: .4rem; }
-.quest-flow__inspector .quest-flow__danger {
-  color: var(--color-error);
-  padding: .5rem .7rem;
-  border-radius: var(--radius-sm);
-  background: var(--color-error-soft);
-}
-.quest-flow__option {
-  border-top: 1px solid var(--color-line);
-  padding: .7rem 0;
+.quest-step__checks {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: .3rem .65rem;
+  gap: .2rem .7rem;
+  font-size: .83rem;
 }
-.quest-flow__option > :is(p, button) { flex-basis: 100%; }
-.quest-flow__option > .quest-flow__walk { background: var(--color-canvas-deep); }
-.quest-flow__line .quest-flow__walk { padding: .25rem .4rem; }
-.quest-flow__walk, .quest-flow__return { color: var(--color-accent-strong); }
-.quest-flow__return { justify-self: start; font-size: .85rem; }
-.quest-flow__badge:is([data-flow-kind=warning],[data-flow-kind=exclusive],[data-flow-kind=failure]),
-.quest-flow__option:is([data-flow-kind=exclusive],[data-flow-kind=failure]) .quest-flow__kind { color: var(--color-error); }
-@container quest-flow (max-width: 46rem) {
-  .quest-flow__body { grid-template-columns: minmax(0, 1fr); }
-  .quest-flow__viewport, .quest-flow__inspector { max-height: min(20rem, 40vh); padding: .65rem; }
-  .quest-flow__inspector { border-inline-start: 0; border-top: 1px solid var(--color-line); }
-  .quest-flow :is(button, .quest-flow__jump) { min-height: 2.7rem; align-content: center; }
-  .quest-flow__toolbar { gap: .45rem; }
-  .quest-flow__control { padding-inline: .45rem; }
+.quest-reading .questline-stage-link { color: var(--color-accent-strong); text-decoration: none; }
+.quest-reading .quest-origin { justify-self: start; font-size: .84rem; color: var(--color-muted); }
+.quest-reading .questline-stage-link:is(:hover, :focus-visible) { text-decoration: underline; }
+.quest-crossings { border-top: 1px solid var(--color-line); padding-block: .7rem; }
+.quest-crossings summary { cursor: pointer; color: var(--color-muted); }
+.quest-crossings ul { display: grid; gap: .55rem; margin: .8rem 0 .25rem; padding: 0; list-style: none; }
+.quest-crossings li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem 1rem; }
+.quest-crossings li span { flex: 0 1 12rem; }
+.quest-crossings a { font-size: .9rem; }
+.quest-crossings li div { display: flex; flex-wrap: wrap; flex: 1 1 18rem; gap: .35rem 1rem; }
+.questline-stage__heading :is(.quest-step__separate, .questline-stage-link) {
+  font: 400 .81rem/1.5 var(--font-body);
+  color: var(--color-muted);
 }
-@container quest-route (max-width: 27rem) {
-  .quest-flow__row { grid-template-columns: minmax(0, 1fr); gap: .45rem; }
-  .quest-flow__row:has(> :nth-child(2)) { padding-inline-start: .8rem; border-left: 2px solid var(--color-line-strong); }
-  .quest-flow__wires { display: none; }
-  .quest-flow__row + .quest-flow__wires + .quest-flow__row { margin-top: .5rem; }
-  .quest-flow__node { width: 100%; }
+.quest-step__risk, .quest-step__conflict {
+  color: var(--color-error);
+  font: 550 .82rem/1.55 var(--font-body);
+}
+.quest-step__risk .entry-topic-link { display: inline; margin: 0; font: inherit; }
+@media (pointer: coarse), (max-width: 40rem) {
+  .quest-branch > a { padding-block: .45rem; }
 }

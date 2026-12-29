@@ -135,7 +135,8 @@ def test_descriptions_preferences_and_effects_keep_their_own_ranking_budget(monk
 
 @pytest.mark.parametrize(("zh", "en", "count"), [
     ("自带出血的武器", "weapons with innate bleed", 1),
-    ("出血流武器，不要带冻伤", "weapons for a bleed build excluding frostbite", 2),
+    ("出血流武器，不要带冻伤", "weapons for a bleed build without frostbite", 1),
+    ("出血流武器，排除已知带冻伤", "weapons for a bleed build excluding frostbite", 2),
 ])
 def test_notices_stay_paired_when_a_second_rule_adds_a_warning(zh, en, count):
     left, right = map(parse_conditions, (zh, en))

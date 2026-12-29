@@ -5,6 +5,7 @@ from collections import defaultdict
 import json
 import math
 from pathlib import Path
+import stat
 from threading import Lock
 from typing import Literal
 from weakref import WeakKeyDictionary
@@ -36,11 +37,20 @@ _Grid = tuple[int, int, int]
 _XYZ = tuple[float, float, float]
 
 
-def _stamp(path: Path) -> tuple:
-    if (not path.is_absolute() or path.drive.startswith("\\\\") or path.resolve(strict=True) != path
-            or not path.is_file()):
-        raise ValueError("missing local grace source")
-    info = path.stat()
+def _stamp(path: Path, checked_dirs: set[Path] | None = None) -> tuple:
+    if not path.is_absolute() or path.drive.startswith("\\\\"):
+        raise ValueError("missing local source")
+    # Only share parent resolution within one scan of the fixed source filenames.
+    if checked_dirs is None or any(c in path.name for c in "~:") or path.name.endswith((" ", ".")):
+        if path.resolve(strict=True) != path:
+            raise ValueError("indirect local source")
+    elif path.parent not in checked_dirs:
+        if path.parent.resolve(strict=True) != path.parent:
+            raise ValueError("indirect source directory")
+        checked_dirs.add(path.parent)
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError("expected regular local source")
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 

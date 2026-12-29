@@ -143,6 +143,35 @@ def _get(client, path=ROUTES, **params):
     return response.json()
 
 
+def test_loot_presets_filter_before_grouping_and_bind_cursors(mounted):
+    client, _, rows = mounted
+    catalog = client.app.state.catalog_service
+    bone, seed = "er:goods:15340", "er:goods:10010"
+    for key in (bone, seed):
+        catalog.article_types[key] = ["material"]
+        catalog.article_names[key] = "Same label"
+        catalog._canonical_by_member[key] = key
+        catalog._member_dlc[key] = 0
+        rows.append(_row(key, key, region="North"))
+    catalog._all_entity_ids = frozenset(catalog.article_names)
+    complete = _get(client)
+    assert _get(client, loot="all") == complete
+    assert _get(client, loot="common", group_by="article")["article_route_totals"] == {bone: 1}
+    assert _get(client, loot="upgrades", group_by="article")["article_route_totals"] == {seed: 1}
+    assert _get(client, loot="growth", group_by="article")["article_route_totals"] == {seed: 1}
+    assert _get(client, loot="stones")["total"] == 0
+    assert _get(client, loot="compact", entity_type="material")["items"] == _get(client, entity_id=seed)["items"]
+    assert _get(client, loot="gear")["items"] == [r for r in complete["items"] if r["entity_type"] == "weapon"]
+    assert _get(client, PLACES, loot="gear") == _get(client, PLACES)
+    assert _get(client, PLACES, loot="magic")["total"] == 0
+    token = _get(client, loot="compact", limit=1)["next_cursor"]
+    assert token and client.get(ROUTES, params={"cursor": token, "loot": "gear"}).status_code == 409
+    assert client.get(ROUTES, params={"cursor": token}).status_code == 409
+    for path in (ROUTES, PLACES, "/v1/map/graces", "/v1/map/landmarks", "/v1/map/grace-pins", "/v1/map/markers"):
+        for query in ("loot=other", "loot=gear&loot=magic"):
+            assert client.get(f"{path}?{query}").status_code == 422
+
+
 def test_reused_inputs_recheck_each_record_and_refresh_when_repository_changes(mounted):
     from elden_rag.retrieval.pagination import filter_hash
 
@@ -214,6 +243,43 @@ def test_failed_concurrent_geography_read_never_installs_a_partial_index(mounted
         assert failure.status_code == 503 and "never-return" not in failure.text
         assert not client.app.state.map_reader._rows
     assert _get(client)["total"] == 8
+
+
+def test_distinct_shop_view_filters_then_counts_pairs_before_paging(mounted, monkeypatch):
+    from elden_rag.application import map_routes
+
+    client, _, rows = mounted
+    rows.extend([
+        _row("offer-1", ITEM, "merchant", earliest_stage="At start"),
+        _row("offer-2", ITEM, "merchant", region="North", location="Market", earliest_stage="At start"),
+    ])
+    monkeypatch.setattr(map_routes, "shop_counterparts", lambda _: {"offer-1": "offer-2"})
+    raw = _get(client, method="merchant")
+    assert raw["total"] == 3
+    assert all("unlocated_offer" not in row for row in raw["items"])
+    args = dict(method="merchant", offers="distinct")
+    first = _get(client, limit=1, **args)
+    last = _get(client, cursor=first["next_cursor"], limit=1, **args)
+    assert not last["next_cursor"] and first["total"] == last["total"] == 2
+    assert first["methods"] == {"merchant": 2}
+    assert {row["acquisition_id"] for row in first["items"] + last["items"]} == {"row-2", "offer-2"}
+    assert _get(client, group_by="article", **args)["article_route_totals"] == {ITEM: 2}
+    assert _get(client, region="North", **args)["items"][0]["acquisition_id"] == "offer-2"
+    bare = next(row for row in raw["items"] if row["acquisition_id"] == "offer-1")
+    for field in ("route_id", "acquisition_id"):
+        assert _get(client, **args, **{field: bare[field]})["items"] == [bare]
+    assert _get(client, method="merchant") == raw
+    raw_cursor = _get(client, method="merchant", limit=1)["next_cursor"]
+    assert client.get(ROUTES, params={**args, "cursor": raw_cursor}).status_code == 409
+    assert client.get(ROUTES, params={"method": "merchant", "cursor": first["next_cursor"]}).status_code == 409
+
+
+@pytest.mark.parametrize("path", [
+    ROUTES + "?offers=anything", ROUTES + "?offers=distinct&offers=distinct",
+    PLACES + "?offers=distinct", "/v1/map/graces?offers=distinct",
+])
+def test_unknown_or_misplaced_offer_views_are_rejected(mounted, path):
+    assert mounted[0].get(path).status_code == 422
 
 
 def test_article_pages_keep_all_filtered_facets_and_real_representative_routes(mounted):

@@ -108,6 +108,33 @@ def test_member_alias_resolves_to_one_canonical_primary_row_and_no_source_fields
             assert _request(client, text)["items"] == []
 
 
+@pytest.mark.parametrize("warm_local", [False, True])
+def test_names_only_guide_excludes_aliases_and_hints_across_mounted_and_direct_reads(
+    dataset, monkeypatch, warm_local,
+):
+    monkeypatch.delenv("ELDEN_RAG_PUBLIC_BASE_URL", raising=False)
+    root = dataset("eldenring", [_row("base", "古刀")], anchors={"base": ["Shadow"]})
+    key = "restricted-guide"
+    child = dataset(key, [_row("blade", "长刀", "Long Blade"), _row("bow", "弓", "Bow")],
+                    anchors={"blade": ["Shadow"], "bow": ["Long"]})
+    root.state.dataset_apps[key] = child
+    child.state.catalog_service.public_names_only = True
+    child.state.catalog_service.article_disambiguation["blade"] = {"zh": "东门", "en": "East Gate"}
+    expected = {"id": "blade", "dataset": key, "type": "weapon", "name": "长刀", "name_en": "Long Blade"}
+    with (TestClient(root) as public, TestClient(child) as direct,
+          TestClient(child, base_url="http://localhost", client=("127.0.0.1", 4001)) as local):
+        if warm_local:
+            assert _request(local, "Shadow", [key])["items"] == [{**expected, "hint": "东门", "hint_en": "East Gate"}]
+        for client in (public, direct):
+            for alias in ("Shadow", "shad", "adow"):
+                assert _request(client, alias, [key]) == {"items": [], "unavailable": []}
+            for title in ("长刀", "LONG BLADE", "Long", "Blade"):
+                assert _request(client, title, [key], limit=1)["items"] == [expected]
+        assert [i["id"] for i in _request(public, "Shadow", [key, "eldenring"])["items"]] == ["base"]
+        assert _request(local, "Shadow", [key])["items"] == [{**expected, "hint": "东门", "hint_en": "East Gate"}]
+        assert _request(public, "Shadow", [key])["items"] == []
+
+
 def test_images_use_the_owning_catalog_build_and_missing_artwork_is_optional(dataset):
     image = EntryImage(**{
         field: ImageResource(url=f"/datasets/mod/media/entry-images/ei-0123456789abcdef/{kind}/00001.webp",

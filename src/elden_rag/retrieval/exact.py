@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Mapping
+import hashlib
 from pathlib import Path
+import re
 from typing import Any
 import unicodedata
 
+from elden_rag.domain.detail_mechanics import DETAIL_GAME_VERSION
 from elden_rag.retrieval.base import (
     Candidate,
     SearchRequest,
@@ -20,6 +24,101 @@ from elden_rag.retrieval.readers import ExactReader
 
 
 _ROOT = Path(__file__).resolve().parents[3]
+_NAMED_RECORDS = {"item_description", "character_profile", "location", "other"}
+_BASE_PLACE_LABEL = re.compile(
+    r"(?:交界地|地下区域|宁姆格福|啜泣半岛|湖之利耶尼亚|亚坛高原|格密尔火山|盖利德|桂奥尔龙墓|巨人山顶|化圣雪原)"
+    r"(?:·第[1-9][0-9]*处)?"
+)
+_DLC_PLACE_LABEL = re.compile(r"(?:幽影之地|墓地平原|幽影亚坛|谷底森林|青蓝海岸)(?:·第[1-9][0-9]*处)?")
+
+
+def _local_place_record(row: Mapping[str, Any]) -> bool:
+    return (
+        row.get("availability", "available") == "available" and row.get("reviewed", True) is True
+        and row.get("withdrawn", False) is False and row.get("revoked", False) is False
+        and ("uses" not in row or isinstance(row["uses"], list) and "local" in row["uses"])
+        and row.get("game_version") in (None, DETAIL_GAME_VERSION)
+    )
+
+
+def _local_place_build(repository: ExactReader) -> str | None:
+    manifest = getattr(repository, "manifest", None)
+    if (getattr(repository, "public_only", None) is not False or getattr(repository, "is_mod_guide", False)
+            or getattr(repository, "_overlay_mode", False) or getattr(repository, "_closed", False)
+            or not isinstance(manifest, Mapping) or manifest.get("overlay_base") is not None
+            or manifest.get("profile", "local-full") != "local-full" or manifest.get("public_only")
+            or manifest.get("dataset_id") not in (None, "eldenring") or not _local_place_record(manifest)):
+        return None
+    options = manifest.get("options", {})
+    build = repository.build_id
+    if (not isinstance(options, Mapping) or options.get("detail_game_version", DETAIL_GAME_VERSION) != DETAIL_GAME_VERSION
+            or manifest.get("active_build_id") != build or manifest.get("build_id", build) != build):
+        return None
+    return build
+
+
+def _original_place_title(
+    repository: ExactReader, entity_id: str, entity: dict[str, Any], chunk: dict[str, Any],
+) -> bool:
+    """Only the member's complete PlaceName record can support a disambiguated name."""
+    build = _local_place_build(repository)
+    record = entity_id.removeprefix("er:place:")
+    dlc = entity.get("is_dlc")
+    if (not build or not re.fullmatch("[0-9]+", record) or entity_id != f"er:place:{record}"
+            or entity.get("entity_id") != entity_id or entity.get("game_id") != f"Place:{record}"
+            or entity.get("verification_status") != "verified_by_game_id" or dlc not in (0, 1)
+            or entity.get("build_id") != build or chunk.get("build_id") != build
+            or not _local_place_record(entity) or not _local_place_record(chunk)):
+        return False
+    title, _, suffix = entity["name_zh"].rpartition("（")
+    label = suffix.removesuffix("）")
+    region = _DLC_PLACE_LABEL if dlc else _BASE_PLACE_LABEL
+    if (not title.strip() or not suffix.endswith("）") or title != chunk.get("title") or title != chunk.get("text")
+            or not (region.fullmatch(label) or label == entity.get("name_en") and re.search("[A-Za-z]", label))):
+        return False
+
+    # The original base-game export lacks a DLC flag. Its document namespace,
+    # source file and record must agree independently of any display suffix.
+    document = f"zhocn-dlc:place:{record}" if dlc else f"zhocn:place:{record}"
+    sources = chunk.get("sources")
+    if (not isinstance(sources, list) or len(sources) != 1 or not isinstance(sources[0], Mapping)
+            or chunk.get("is_dlc") not in ((1,) if dlc else (None, 0))
+            or chunk.get("entity_ids") != [entity_id]
+            or any(row.get(key) not in (None, entity_id) for row in (entity, chunk, sources[0])
+                   for key in ("member_id", "entity_id", "owner_entity_id"))
+            or chunk.get("document_ids") != [document]
+            or chunk.get("document_spans") != [
+                {"document_id": document, "document_sequence": 0, "start": 0, "end": len(title)}
+            ]):
+        return False
+    source = sources[0]
+    return (
+        _local_place_record(source) and source.get("kind") in (None, "fact")
+        and source.get("is_dlc") in (None, dlc) and source.get("build_id", build) == build
+        and source.get("table") == "PlaceName.fmg" and source.get("record_ids") == [record]
+        and source.get("dataset") == ("eldenring-local-game" if dlc else "elden-ring-msg")
+        and source.get("file") == ("zhocn/item_dlc02.msgbnd.dcx" if dlc else "zhocn/item.msgbnd.dcx.json")
+        and re.fullmatch("[0-9a-f]{64}" if dlc else "[0-9a-f]{40}", str(source.get("revision"))) is not None
+        and chunk.get("content_type") == "location" and chunk.get("language") == "zh-CN"
+        and chunk.get("evidence_type", "chunk") == "chunk" and chunk.get("evidence_kind") == "original_text"
+        and chunk.get("evidence_strength") == "direct" and chunk.get("sequence_count") == 1
+        and chunk.get("sequence_index") == 0 and chunk.get("publicly_releasable") == 0
+        and chunk.get("content_hash") == "sha256:" + hashlib.sha256(title.encode()).hexdigest()
+        and re.fullmatch("chunk:[0-9a-f]{32}", str(chunk.get("chunk_id"))) is not None
+        and chunk.get("evidence_id") == "evidence:" + chunk["chunk_id"][6:]
+    )
+
+
+def _owned_passage(chunk: dict[str, Any], description: str, text: str) -> bool:
+    """Some upgrade records repeat the complete base description under their own title."""
+    if description and text.partition("\n")[2].strip() == description:
+        return True
+    return (
+        chunk.get("content_type") == "character_profile"
+        and len(chunk["entity_ids"]) == 1
+        and any(isinstance(source, dict) and source.get("table") == "biography"
+                for source in chunk.get("sources") or ())
+    )
 
 
 class ExactRetriever:
@@ -200,6 +299,7 @@ class ExactRetriever:
             evidence_ids = self._evidence_ids(
                 entity_id,
                 entity,
+                allow_local_descriptions=request.allow_local_descriptions,
                 chunks=(
                     chunks_by_entity.get(entity_id, ())
                     if chunks_by_entity is not None
@@ -277,6 +377,7 @@ class ExactRetriever:
         entity: dict[str, Any],
         *,
         chunks: tuple[dict[str, Any], ...] | None = None,
+        allow_local_descriptions: bool = True,
     ) -> tuple[str, ...]:
         if self.evidence_limit == 0:
             return ()
@@ -288,11 +389,15 @@ class ExactRetriever:
         name_zh = self._normalise_name(str(entity.get("name_zh") or ""))
         name_en = self._normalise_name(str(entity.get("name_en") or ""))
         names = tuple(value for value in (name_zh, name_en) if value)
+        description = str(entity.get("description") or "").strip()
         ranked: list[tuple[int, dict[str, Any]]] = []
         public_summaries: list[dict[str, Any]] = []
         public_only = bool(getattr(self.repository, "public_only", False))
         has_text = False
         for chunk in chunks:
+            owners = chunk.get("entity_ids")
+            if owners is not None and (not isinstance(owners, (list, tuple)) or entity_id not in owners):
+                continue
             text = str(chunk.get("text") or "")
             if text:
                 has_text = True
@@ -312,13 +417,18 @@ class ExactRetriever:
                 rank = 3
             else:
                 rank = 4
-                # A public summary can carry its heading in the title field only.
-                if public_only and chunk.get("publicly_releasable") == 1 and first_key:
-                    title = self._normalise_name(str(chunk.get("title") or ""))
-                    owners = chunk.get("entity_ids")
-                    if (title in names and title in first_key and isinstance(owners, (list, tuple))
-                            and entity_id in owners and chunk.get("evidence_id")):
-                        public_summaries.append(chunk)
+            if public_only:
+                title = self._normalise_name(str(chunk.get("title") or ""))
+                if (chunk.get("publicly_releasable") != 1 or not chunk.get("evidence_id")
+                        or title not in names or title not in first_key or not owners):
+                    continue
+                if rank == 4:
+                    public_summaries.append(chunk)
+            elif rank < 4 and chunk.get("content_type") in _NAMED_RECORDS:
+                # A prefix or suffix is also how another article mentions this one.
+                title = self._normalise_name(str(chunk.get("title") or ""))
+                if title and title not in names and not (owners and _owned_passage(chunk, description, text)):
+                    continue
             ranked.append((rank, chunk))
         direct = [
             chunk
@@ -332,8 +442,16 @@ class ExactRetriever:
             if rank < 4
         ]
         selected = direct or sorted(public_summaries, key=lambda row: str(row["evidence_id"]))
-        if not selected and not (has_text and names):
-            selected = list(chunks)
+        if (not public_only and not selected and entity.get("entity_type") == "location"
+                and entity.get("subcategory") == "place_name" and isinstance(entity.get("name_zh"), str)
+                and "（" in entity["name_zh"]):
+            if allow_local_descriptions and len(chunks) == 1 and _original_place_title(
+                self.repository, entity_id, entity, chunks[0],
+            ):
+                return (chunks[0]["evidence_id"],)
+            return ()
+        if not public_only and not selected and not (has_text and names):
+            selected = [row for _, row in ranked]
         return tuple(
             str(chunk["evidence_id"])
             for chunk in selected[: self.evidence_limit]

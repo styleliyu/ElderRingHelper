@@ -1,20 +1,25 @@
+import { button, element as node, textLink } from "../dom";
 import type { ApiClient } from "../api/client";
 import type { DatasetChoice, EntryDetailResponse, EntryLinks, EntrySuggestions, SkillLinkKind } from "../api/types";
 import { entryThumbnail } from "../components/entry-image";
-import { datasetReferenceLabel, datasetShortName, datasetVersion } from "../dataset-selection";
+import { datasetReferenceLabel, datasetShortName, datasetVersion, isNameOnlyCatalog } from "../dataset-selection";
 import { entryTypeLabel } from "../entry-detail/entry-controls";
-import { displayEntryNames, t } from "../i18n";
+import { displayEntryNames, isEn, t } from "../i18n";
 import { entryHash, selectionHref } from "../router";
-import { commonLinks, type PairTarget } from "./icon-pair";
+import { refocusLookup, rememberLookup, takeLookup, type LookupView } from "./lookup-history";
+import { MAX_OBJECTS, objectSelection, selectionResults, type CheckedObject } from "./object-selection";
+import { playerText } from "./player-display";
+import { relatedGroup, browseRelations } from "./relation-browser";
 import { ownsEntry } from "./multi-icon-source";
-import { canLookupTarget, reverseReads, skillTarget, supported, type ReverseGroup } from "./reverse-links";
+import { canLookupEntry, canLookupTarget, canReadSkillLinks, reverseReads, supported, type ReverseGroup } from "./reverse-links";
+import { canReadShared } from "./shared-relations";
 import "./icon-lookup.css";
 
 export { canLookupInLibrary } from "./reverse-links";
 
 export type LookupApi = Partial<Pick<ApiClient, "datasetId" | "entryDetail" | "entryLinks" | "datasets" | "suggestions"
   | "entrySummaries" | "mapPage" | "providedItems" | "questRewards" | "questPlaces" | "enchantableWeapons"
-  | "readTopic" | "crafting">>;
+  | "readTopic" | "crafting" | "localReader" | "weaponEffects" | "readingMentions">>;
 export interface LookupTarget {
   owner: string;
   id: string;
@@ -22,7 +27,15 @@ export interface LookupTarget {
   type: string;
   build?: string;
 }
-export type ChooseObject = (target: LookupTarget, trigger: HTMLElement) => void;
+export interface ChooseObject {
+  (target: LookupTarget, trigger: HTMLElement): void;
+  accepts?: (owner: string, type: string) => boolean;
+}
+
+interface CropSelection {
+  other?: LookupTarget;
+  current: () => boolean;
+}
 
 interface LookupOptions {
   root: LookupApi;
@@ -32,31 +45,18 @@ interface LookupOptions {
   href: (owner: string, id: string) => string;
   direct?: boolean;
   known?: EntryDetailResponse;
+  article?: HTMLElement;
   selectedIds?: () => string[];
 }
 
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text?: string) {
-  const el = document.createElement(tag);
-  el.className = className;
-  if (text) el.textContent = text;
-  return el;
-}
-
-function button(label: string, run: () => void) {
-  const el = node("button", "button button--quiet", label);
-  el.type = "button";
-  el.onclick = run;
-  return el;
-}
-
 function entry(href: string, name: string) {
-  const a = node("a", "icon-lookup__entry", name);
-  a.href = href;
+  const a = textLink(href, name, "icon-lookup__entry");
   return a;
 }
 
 export function confirmObject(target: LookupTarget, choose: ChooseObject, source = false) {
-  if (!supported(target.owner, target.type) || !ownsEntry(target.owner, target.id, target.type)
+  const accepts = choose.accepts ?? supported;
+  if (!accepts(target.owner, target.type) || !ownsEntry(target.owner, target.id, target.type)
     || !target.name.trim() || typeof target.build !== "string" || !target.build.trim()) return;
   const action = source ? t("查当前词条关联", "Check this entry’s links") : t("确认并查关联", "Confirm and check links");
   const check = button(action, () => choose(target, check));
@@ -73,109 +73,39 @@ function labelFor(type: string, kind: SkillLinkKind) {
 }
 
 function renderList(request: EntryLinks, target: LookupTarget, href: LookupOptions["href"],
-  more: (cursor: string) => Promise<EntryLinks>, signal: AbortSignal) {
-  const section = node("div", "icon-lookup__group");
-  const label = labelFor(target.type, request.kind);
-  const total = request.total === 0 && request.availability !== "empty" ? "" : " · " + request.total;
-  section.append(node("strong", "", label + total));
+  more: (cursor: string, limit?: number) => Promise<EntryLinks>, current: () => boolean) {
+  const title = labelFor(target.type, request.kind);
   if (!request.items.length) {
-    section.append(node("p", "muted", request.availability === "empty"
+    const section = node("div", "icon-lookup__group");
+    section.dataset.kind = request.kind;
+    section.append(node("strong", "", title), node("p", "muted", request.availability === "empty"
       ? t("当前没有符合条件的记录。", "No records match.") : t("当前资料不足。", "Not enough data.")));
     return section;
   }
-  const list = node("ul");
-  const seen = new Set<string>();
-  function append(data: EntryLinks) {
-    for (const item of data.items) {
-      if (seen.has(item.id)) continue;
-      seen.add(item.id);
-      const row = node("li");
-      row.append(entry(href(target.owner, item.id), displayEntryNames(item.name, item.name_en).primary));
-      list.append(row);
+  const cursors = new Set<string>(), ids = new Set<string>();
+  function page(data: EntryLinks): ReverseGroup {
+    const cursor = data.next_cursor;
+    const received = ids.size + data.items.length;
+    if (data.total !== request.total || !data.items.length || (cursor && cursors.has(cursor))
+      || received > data.total || Boolean(cursor) !== (received < data.total)
+      || data.items.some(row => ids.has(row.id)) || new Set(data.items.map(row => row.id)).size !== data.items.length) {
+      throw new Error();
     }
+    if (cursor) cursors.add(cursor);
+    for (const row of data.items) ids.add(row.id);
+    return {
+      kind: request.kind, title, total: request.total,
+      rows: data.items.map(item => ({
+        label: displayEntryNames(item.name, item.name_en).primary, href: href(target.owner, item.id),
+      })),
+      more: cursor ? async limit => page(await more(cursor, limit)) : undefined,
+      all: request.direction === "in" && data.total > 4 ? {
+        href: href(target.owner, target.id) + "?anchor=section-skill-links",
+        label: t("在词条中查看全部", "See the full list in the entry"),
+      } : undefined,
+    };
   }
-  append(request);
-  section.append(list);
-  let cursor = request.next_cursor;
-  if (cursor) {
-    const moreLabel = t("查看更多", "Show more");
-    const next = button(moreLabel, async () => {
-      if (!cursor || signal.aborted) return;
-      next.disabled = true;
-      try {
-        const data = await more(cursor);
-        if (signal.aborted || !section.isConnected) return;
-        if (data.total !== request.total || !data.items.length || data.next_cursor === cursor) throw new Error();
-        const last = list.lastElementChild;
-        append(data);
-        cursor = data.next_cursor;
-        next.hidden = !cursor;
-        next.textContent = moreLabel;
-        last?.nextElementSibling?.querySelector("a")?.focus();
-      } catch {
-        if (!signal.aborted) next.textContent = t("加载失败，重试", "Load failed. Retry");
-      } finally {
-        next.disabled = false;
-      }
-    });
-    const controls = node("div", "icon-lookup__more");
-    controls.append(next);
-    if (request.direction === "in") controls.append(entry(href(target.owner, target.id) + "?anchor=section-skill-links",
-      t("在词条中查看全部", "See the full list in the entry")));
-    section.append(controls);
-  }
-  return section;
-}
-
-function relatedGroup(group: ReverseGroup, current: () => boolean) {
-  const section = node("div", "icon-lookup__group icon-lookup__related");
-  const list = node("ul");
-  const controls = node("div", "icon-lookup__more");
-  const rows = [...group.rows];
-  const total = group.total ?? rows.length;
-  section.append(node("strong", "", group.title + " · " + total), list, controls);
-  let more = group.more;
-  const label = t("查看更多", "Show more");
-  const next = button(label, async () => {
-    if (!current() || next.disabled) return;
-    next.disabled = true;
-    try {
-      if (!rows.length && more) {
-        const page = await more();
-        if (!current()) return;
-        if (page.total !== total || !page.rows.length) throw new Error();
-        rows.push(...page.rows);
-        more = page.more;
-      }
-      const last = list.lastElementChild;
-      append(12);
-      last?.nextElementSibling?.querySelector("a")?.focus();
-    } catch {
-      if (current()) next.textContent = t("加载失败，重试", "Load failed. Retry");
-    } finally {
-      next.disabled = false;
-    }
-  });
-  function append(limit: number) {
-    for (const { label, href, note, related } of rows.splice(0, limit)) {
-      const row = node("li");
-      row.append(entry(href, label));
-      if (note) row.append(node("small", "muted", note));
-      if (related?.length) {
-        const links = node("div", "icon-lookup__also");
-        for (const item of related) links.append(entry(item.href, item.label));
-        row.append(links);
-      }
-      list.append(row);
-    }
-    next.textContent = label;
-    next.hidden = !rows.length && !more;
-    controls.hidden = next.hidden && !group.all;
-  }
-  append(4);
-  controls.append(next);
-  if (group.all) controls.append(entry(group.all.href, group.all.label));
-  return section;
+  return relatedGroup(page(request), current);
 }
 
 export function createIconLookup(options: LookupOptions) {
@@ -184,7 +114,8 @@ export function createIconLookup(options: LookupOptions) {
   const result = node("div", "icon-lookup__result");
   result.hidden = true;
   result.tabIndex = -1;
-  const index = new Map(choices?.filter(choice => choice.available).map(choice => [choice.id, choice]));
+  const index = new Map(choices?.filter(choice => choice.available && !isNameOnlyCatalog(choice))
+    .map(choice => [choice.id, choice]));
   const library = (owner: string) => {
     const book = index.get(owner);
     return book ? [datasetShortName(book), datasetVersion(book)].filter(Boolean).join(" · ") : datasetReferenceLabel(owner);
@@ -194,20 +125,26 @@ export function createIconLookup(options: LookupOptions) {
   let last: HTMLElement | undefined;
   let recovery: HTMLElement | undefined;
   let resetScope: () => void = () => clear();
-  let first: PairTarget | undefined;
-  let pin: ((item: PairTarget) => void) | undefined;
-  const selectedPair = node("div", "icon-lookup__recovery icon-lookup__pair");
+  let selection: CheckedObject[] = [];
+  let pin: ((entries: CheckedObject[], extend: boolean, start?: boolean) => void) | undefined;
+  let selectedPair: HTMLElement | undefined;
+  const items = node("div", "icon-lookup__candidates");
+  const live = node("p", "muted");
 
   function reset() {
-    first = undefined;
-    selectedPair.remove();
+    selection = [];
+    selectedPair?.remove();
+    selectedPair = undefined;
     resetScope();
   }
 
   function clear(focus = false) {
     active?.abort();
+    result.onclick = null;
+    if (selectedPair) selectedPair.onclick = null;
     result.replaceChildren();
     result.hidden = true;
+    items.hidden = false;
     if (focus && last?.isConnected) {
       last.focus({ preventScroll: true });
       last.scrollIntoView?.({ block: "nearest" });
@@ -215,16 +152,32 @@ export function createIconLookup(options: LookupOptions) {
     last = undefined;
   }
 
-  async function inspect(target: LookupTarget, trigger: HTMLElement) {
+  async function inspect(target: LookupTarget, trigger: HTMLElement, view?: LookupView, crops?: CropSelection, previous = selection) {
+    if (trigger.classList.contains("icon-lookup-confirm") && (!trigger.isConnected || trigger.closest("section")?.inert)) return;
     const { owner, id, type, name, build } = target;
-    const partner = first;
-    const selected = () => ids.includes(owner) && (!options.selectedIds || options.selectedIds().includes(owner));
+    const other = crops?.other;
+    const partner = crops ? undefined : previous[0]?.item;
+    const selected = () => ids.includes(owner) && (!options.selectedIds || options.selectedIds().includes(owner))
+      && (!crops || crops.current());
     if (!selected() || (choices && !index.has(owner)) || !ownsEntry(owner, id, type)) return;
+    if (crops && (!build?.trim() || (other && (other.owner !== owner || other.build !== build || other.id === id
+      || other.type !== type || !ownsEntry(owner, other.id, type) || owner.endsWith("-guide")
+      || (type !== "material" && type !== "skill"))))) return;
     clear();
+    // Confirming a screenshot or an existing entry also supersedes a pending name search.
+    items.hidden = Boolean(direct && items.contains(trigger));
+    if (items.hidden || (query && !query.signal.aborted)) live.replaceChildren();
+    query?.abort();
     last = trigger;
     const { signal } = active = new AbortController();
     const header = node("div", "icon-lookup__header");
-    header.append(entry(href(owner, id), name));
+    const subject = entry(href(owner, id), name);
+    subject.hidden = !name;
+    if (other) {
+      const pair = node("span");
+      pair.append(subject, " + ", entry(href(owner, other.id), other.name));
+      header.append(pair);
+    } else header.append(subject);
     if (!direct || !options.known) header.append(button(t("收起", "Collapse"), () => clear(true)));
     const status = node("p", "muted", t("正在核对词条…", "Checking entry…"));
     status.setAttribute("role", "status");
@@ -232,14 +185,27 @@ export function createIconLookup(options: LookupOptions) {
     result.append(header, scope, status);
     result.hidden = false;
     result.focus({ preventScroll: true });
-    result.scrollIntoView?.({ block: "nearest" });
-    if (partner && (partner.owner !== owner || partner.type !== type || partner.id === id)) {
-      status.textContent = t("请在同一资料库选择同类的另一条目。", "Choose another entry of the same type and library.");
-      return;
+    result.scrollIntoView?.({ block: "nearest", behavior: "instant" });
+    const panes = [panel.closest("dialog"), panel.closest(".multi-icon-setup")];
+    const scrollPositions = () => panes.map(pane => pane?.scrollTop);
+    let expected = scrollPositions();
+    // Later groups can push the first row below the fold. Leave a visible row or a manual scroll alone.
+    function reveal() {
+      if (view || document.activeElement !== result || panes.some((pane, i) => pane?.scrollTop !== expected[i])) return;
+      const bottom = (result.querySelector("li") ?? result).getBoundingClientRect().bottom;
+      if (!panes.some(pane => pane && bottom > pane.getBoundingClientRect().bottom)) return;
+      result.scrollIntoView?.({ block: "start", behavior: "instant" });
+      expected = scrollPositions();
     }
     try {
+      if (partner && (partner.owner !== owner || partner.type !== type
+        || previous.length >= MAX_OBJECTS || previous.some(pick => pick.item.id === id))) {
+        status.textContent = t("请在同一资料库选择同类的另一条目。", "Choose another entry of the same type and library.");
+        return;
+      }
       const api = client(owner);
-      const current = () => !signal.aborted && panel.isConnected && selected() && (!api.datasetId || api.datasetId === owner);
+      const current = () => !signal.aborted && panel.isConnected && selected()
+        && (api.datasetId === owner || (!api.datasetId && !crops && !view));
       if (!current() || !api.entryDetail) throw new Error();
       const choice = choices ? index.get(owner)
         : (await root.datasets?.(signal))?.datasets.find(item => item.id === owner && item.available);
@@ -251,60 +217,83 @@ export function createIconLookup(options: LookupOptions) {
         status.textContent = t("此处暂无可核对的反查资料，打开词条查看详情。", "No verified links here. Open the entry for details.");
         return;
       }
-      const known = options.known;
-      const detail = known && known.entry?.entity_id === id && known.build_id === build && api.datasetId === owner
-        ? known : await api.entryDetail<EntryDetailResponse>(id, new URLSearchParams(), signal);
-      if (!current()) return;
-      if (detail.status !== "found" || detail.schema_version !== "entry-detail-v1" || detail.profile !== "local-full"
-        || typeof detail.build_id !== "string" || !detail.build_id.trim()
-        || (build !== undefined && detail.build_id !== build) || detail.entry?.entity_id !== id || detail.entry.entity_type !== type
-        || !["available", "partial"].includes(detail.entry.availability)) {
-        throw new Error();
-      }
       const material = type === "material";
-      const pairable = api.datasetId === owner && !owner.endsWith("-guide") && (material
-        ? choice.capabilities?.detail && detail.links?.crafting && api.crafting
-        : type === "skill" && choice.capabilities?.entry_links && api.entryLinks);
-      const item = { ...target, build: detail.build_id, revision: detail.data_version };
-      if (partner) {
-        if (!pairable) throw new Error();
-        status.textContent = t("正在核对双方的全部记录…", "Checking both complete lists…");
-        const group = await commonLinks(partner, item, api, signal, key => href(owner, key));
-        if (!current()) return;
-        if (!group.rows.length) {
-          status.textContent = material ? t("已收录的配方没有同时使用这两种材料。", "No recorded recipe uses both materials.")
-            : t("已收录的武器中没有两种战技都能装的。", "No recorded weapon accepts both alternatives.");
-          return;
-        }
-        status.textContent = material ? t("配方可能还需其他材料或制作笔记。", "Recipes may require other materials or cookbooks.")
-          : t("每把武器均可分别安装这两种战技，一次只能选一种。", "Each weapon accepts either skill, one at a time.");
-        result.append(relatedGroup(group, current));
+      const extend = !!direct && !!pin && !options.known && !crops && (material || type === "skill")
+        && choice.capabilities?.detail === true && choice.capabilities.entry_links === true && canReadShared(api, owner);
+      if (view?.additional && !extend) throw new Error();
+      const verify = async (key: string, label = name) => {
+        const known = options.known;
+        const detail = known && known.entry?.entity_id === key && known.build_id === build && api.datasetId === owner
+          ? known : await api.entryDetail!<EntryDetailResponse>(key, new URLSearchParams(), signal);
+        if (!current() || detail.status !== "found" || detail.schema_version !== "entry-detail-v1" || detail.profile !== "local-full"
+          || ("dataset_id" in detail && detail.dataset_id !== owner)
+          || typeof detail.build_id !== "string" || !detail.build_id.trim() || (build !== undefined && detail.build_id !== build)
+          || detail.entry?.entity_id !== key || detail.entry.entity_type !== type
+          || !["available", "partial"].includes(detail.entry.availability)
+          || (view && detail.data_version !== view.revision)) throw new Error();
+        const pairable = api.datasetId === owner && !owner.endsWith("-guide") && (material
+          ? choice.capabilities?.detail && detail.links?.crafting && api.crafting
+          : type === "skill" && choice.capabilities?.entry_links && api.entryLinks);
+        if ((view?.first && (!pairable || !pin)) || (other && !pairable)) throw new Error();
+        const title = label && (!extend || (!detail.entry.name_zh && !detail.entry.name_en))
+          ? label : displayEntryNames(detail.entry.name_zh, detail.entry.name_en).primary;
+        const item = { owner, type, name: title, id: key, build: detail.build_id, revision: detail.data_version };
+        return { detail, item, pairable };
+      };
+      const checked = await verify(id);
+      const { detail, item, pairable } = checked;
+      if (!current()) return;
+      const prior = other ? [await verify(other.id, other.name)]
+        : view?.first ? await Promise.all([view.first, ...(view.additional ?? [])].map(key => verify(key, "")))
+          : previous;
+      if (!current()) return;
+      subject.textContent = item.name;
+      subject.hidden = false;
+      if (prior.length) {
+        if (!pairable || (prior.length > 1 && !extend) || prior.some(pick =>
+          pick.item.build !== item.build || pick.item.revision !== item.revision)) throw new Error();
+        const members = other ? [checked, ...prior] : [...prior, checked];
+        if (extend) {
+          if (!selection.some(pick => pick.item.id === id)) pin!(members, true);
+          header.remove();
+          scope.remove();
+        } else if (view?.first) pin!(prior, false);
+        if (direct) rememberLookup(result, item, prior.map(pick => pick.item.id), false, selectedPair);
+        const section = await selectionResults(members, api, signal, key => href(owner, key), current, status);
+        if (!current() || !section) return;
+        result.append(section);
+        if (direct) await browseRelations(result, status, current, view);
         return;
       }
+      if (direct) rememberLookup(result, item, [], !!options.known);
       if (pairable && pin) {
         const pair = button(material ? t("选另一材料查共同配方", "Find recipes with another material")
-          : t("选另一战技查共同武器", "Find weapons for two skills"), () => pin!(item));
+          : t("选另一战技查共同武器", "Find weapons for two skills"), () => { if (current()) pin!([checked], extend, true); });
         pair.classList.add("icon-lookup__pair-start");
         status.before(pair);
       }
       const direction = type === "weapon" || type === "shield" ? "out" : "in";
       const kinds: SkillLinkKind[] = type === "ash_of_war" ? ["ash_compatible"] : ["built_in", "ash_compatible"];
-      async function read(kind: SkillLinkKind, cursor?: string) {
+      const initialLimit = (kind: string) => view?.kind === kind ? Math.max(4, view.size) : 4;
+      async function read(kind: SkillLinkKind, cursor?: string, limit = 100): Promise<EntryLinks> {
         const response = await api.entryLinks!(id, detail.build_id,
-          { kind, direction, limit: cursor ? 12 : 4, cursor }, signal);
+          { kind, direction, limit: Math.min(limit, 100), cursor }, signal);
         if (!current() || response.dataset_id !== owner || response.build_id !== detail.build_id
           || response.entity_id !== id || response.kind !== kind || response.direction !== direction
           || !response.items.every(item => ownsEntry(owner, item.id, item.entity_type))) throw new Error();
         return response;
       }
       const reads: Promise<HTMLElement[]>[] = [];
-      if (skillTarget(type) && !owner.endsWith("-guide") && choice.capabilities?.entry_links && api.entryLinks) {
-        for (const kind of kinds) reads.push(read(kind).then(response => response.availability === "not_applicable"
-          ? [] : [renderList(response, target, href, cursor => read(response.kind, cursor), signal)]));
+      if (detail.entry.detail_kind !== "ammo" && canReadSkillLinks(api, choice, type)) {
+        for (const kind of kinds) {
+          reads.push(read(kind, undefined, initialLimit(kind)).then(response => response.availability === "not_applicable"
+            ? [] : [renderList(response, target, href, (cursor, limit) => read(kind, cursor, limit), current)]));
+        }
       }
       const prefix = href(owner, id).split("#")[0];
       for (const pending of reverseReads({
-        api, book: choice, detail, signal, current,
+        api, book: choice, detail, signal, current, article: detail === options.known ? options.article : undefined,
+        providedLimit: initialLimit("provided"),
         href: (target, anchor) => href(owner, target) + (anchor ? "?anchor=" + encodeURIComponent(anchor) : ""),
         page: hash => prefix + hash,
       })) {
@@ -315,28 +304,59 @@ export function createIconLookup(options: LookupOptions) {
         const slot = document.createComment("links");
         result.append(slot);
         const sections = await pending;
-        if (current()) slot.replaceWith(...sections);
+        if (!current()) return;
+        slot.replaceWith(...sections);
+        if (sections.length) reveal();
       }));
       if (!current()) return;
-      if (groups.some(group => group.status === "rejected")) throw new Error();
       status.textContent = "";
+      if (direct) await browseRelations(result, status, current, view);
+      if (!current()) return;
+      if (groups.some(group => group.status === "rejected")) throw new Error();
       if (!result.querySelector(".icon-lookup__group")) {
-        status.textContent = t("当前资料库暂无可核对的关联，可打开词条查看详情。", "No verified links in this library. Open the entry for details.");
+        status.textContent = options.known
+          ? t("当前资料库暂无可核对的关联。", "No verified links in this library.")
+          : t("当前资料库暂无可核对的关联，可打开词条查看详情。", "No verified links in this library. Open the entry for details.");
       }
     } catch {
-      if (signal.aborted || !panel.isConnected) return;
-      status.replaceChildren(partner
-        ? t("资料不完整或版本不一致，无法确认交集。", "Incomplete or mismatched records. Cannot verify common results. ")
-        : t("未能核对全部关联。", "Some links could not be verified. "),
-        button(t("重试", "Retry"), () => void inspect(target, trigger)));
+      if (signal.aborted || !panel.isConnected || !selected()) return;
+      let message = t("未能核对全部关联。", "Some links could not be verified. ");
+      if (partner || view?.first || other) {
+        message = type === "material" ? t("资料不完整或版本不一致，无法核实共同配方。", "Cannot verify shared recipes for this edition. ")
+          : t("资料不完整或版本不一致，无法核实共同武器。", "Cannot verify shared weapons for this edition. ");
+      }
+      status.replaceChildren(message,
+        button(t("重试", "Retry"), () => {
+          if (!signal.aborted && selected()) void inspect(target, trigger, view, crops, previous);
+        }));
+    } finally {
+      if (crops && !signal.aborted && !selected()) clear();
+      if (!signal.aborted && panel.isConnected && selected()) {
+        if (view) refocusLookup(result, view);
+        else reveal();
+      }
     }
   }
 
-  const choose: ChooseObject = (target, trigger) => { void inspect(target, trigger); };
+  const choose = (target: LookupTarget, trigger: HTMLElement, view?: LookupView) => { void inspect(target, trigger, view); };
+  choose.accepts = (owner: string, type: string) =>
+    choices || index.has(owner) ? canLookupTarget(index.get(owner), type) : supported(owner, type);
+  function canPair(owner: string, type: string) {
+    if (owner.endsWith("-guide") || !choose.accepts(owner, type)) return false;
+    const book = index.get(owner);
+    if (type === "material") return (!book || !!book.capabilities?.detail) && !!(choices || root.crafting);
+    return type === "skill" && (!book || !!book.capabilities?.entry_links) && !!(choices || root.entryLinks);
+  }
+  function inspectCrops(target: LookupTarget, trigger: HTMLElement, crops: CropSelection) {
+    if (!crops.current()) return;
+    reset();
+    void inspect(target, trigger, undefined, crops);
+  }
   if (root.suggestions) {
     const picker = node("details", "icon-lookup__picker");
     picker.open = Boolean(direct);
-    const title = node("summary", "", t("按名称选择已有词条", "Choose a known entry by name"));
+    const defaultTitle = t("按名称选择已有词条", "Choose a known entry by name");
+    const title = node("summary", "", defaultTitle);
     const input = node("input");
     input.type = "search";
     input.autocomplete = "off";
@@ -344,27 +364,48 @@ export function createIconLookup(options: LookupOptions) {
     input.setAttribute("aria-label", input.placeholder);
     input.maxLength = 200;
     const line = node("div", "icon-lookup__line");
-    const items = node("div", "icon-lookup__candidates");
-    const live = node("p", "muted");
     live.setAttribute("aria-live", "polite");
+    let multiple = false;
     resetScope = () => {
       query?.abort();
       items.replaceChildren();
       live.replaceChildren();
+      if (!selection.length) {
+        multiple = false;
+        picker.hidden = false;
+        title.textContent = defaultTitle;
+      }
       clear();
     };
-    pin = item => {
+    function remove(id: string) {
+      const rest = selection.filter(pick => pick.item.id !== id);
+      if (!rest.length || rest.length === selection.length) return;
       resetScope();
-      first = item;
-      selectedPair.replaceChildren(
-        node("strong", "", library(item.owner)), entry(href(item.owner, item.id), item.name),
-        node("span", "", item.type === "material" ? t("再选一种材料", "Pick another material") : t("再选一个战技", "Pick another skill")),
-        button(t("取消组合", "Cancel pair"), () => { reset(); input.focus(); }),
-      );
+      pin!(rest, true);
+      if (rest.length === 1) input.focus();
+      else void inspect(rest.at(-1)!.item, input, undefined, undefined, rest.slice(0, -1));
+    }
+    pin = (entries, extend, start) => {
+      if (start) resetScope();
+      selection = entries;
+      multiple = extend;
+      const { owner, type } = entries[0]!.item;
+      const material = type === "material";
+      selectedPair?.remove();
+      selectedPair = objectSelection(entries.map(pick => pick.item), library(owner), id => href(owner, id),
+        () => { reset(); picker.open = true; input.focus(); }, extend ? remove : undefined);
       panel.prepend(selectedPair);
+      picker.hidden = entries.length === MAX_OBJECTS;
       picker.open = true;
+      title.textContent = material ? t("再选一种材料", "Pick another material") : t("再选一个战技", "Pick another skill");
       input.value = "";
-      input.focus();
+      if (extend) {
+        query?.abort();
+        items.replaceChildren();
+        items.hidden = false;
+        live.replaceChildren();
+      }
+      if (start) input.focus();
     };
     if (!direct) {
       recovery = node("div", "icon-lookup__recovery");
@@ -381,13 +422,17 @@ export function createIconLookup(options: LookupOptions) {
       const row = node("div", "icon-lookup__option");
       const image = entryThumbnail(item.image, name, "compact", owner);
       const text = node("span");
-      text.append(entry(href(owner, id), name), node("small", "muted", [library(owner), entryTypeLabel(type)].join(" · ")));
+      const hint = playerText(isEn() ? item.hint_en : item.hint);
+      const detail = [library(owner), entryTypeLabel(type), hint].filter(Boolean).join(" · ");
+      text.append(entry(href(owner, id), name), node("small", "muted", detail));
       if (image) row.append(image);
       row.append(text);
-      if (choices ? canLookupTarget(index.get(owner), type) : supported(owner, type)) {
-        const label = first ? t("查交集", "Find shared") : t("查关联", "Check links");
-        const check = button(label, () => choose({ owner, id, type, name }, check));
-        check.setAttribute("aria-label", [label, library(owner), name].join(" · "));
+      if (choose.accepts(owner, type)) {
+        const label = selection.length ? t("加入并查", "Add and check") : t("查关联", "Check links");
+        const check = button(label, () => {
+          if (items.contains(check) && !items.hidden) choose({ owner, id, type, name }, check);
+        });
+        check.setAttribute("aria-label", [label, name, detail].join(" · "));
         row.append(check);
       }
       return row;
@@ -395,35 +440,51 @@ export function createIconLookup(options: LookupOptions) {
     async function find() {
       const text = input.value.trim();
       if (!text || !root.suggestions) { input.focus(); return; }
+      if (selection.length >= MAX_OBJECTS) return;
+      if (multiple && items.hidden) clear();
       query?.abort();
-      const { signal } = query = new AbortController();
-      live.textContent = t("正在查找…", "Looking up entries…");
+      items.hidden = false;
+      const first = selection[0]?.item;
       const selected = options.selectedIds?.() ?? ids;
       const owners = ids.filter(id => (!first || first.owner === id) && selected.includes(id) && (!choices || index.has(id)));
       if (!owners.length) { live.textContent = t("请先选择一个资料库。", "Choose a library first."); return; }
+      const { signal } = query = new AbortController();
+      live.textContent = t("正在查找…", "Looking up entries…");
       try {
         const matches = await root.suggestions(text, owners, signal);
         if (signal.aborted || !panel.isConnected) return;
         const seen = new Set<string>();
+        let duplicate = false;
         const rows = matches.items.filter(item => {
           const key = item?.dataset + "/" + item?.id;
-          if (!item || (first && (item.type !== first.type || item.id === first.id))
+          if (!item || (first && item.type !== first.type)
             || seen.has(key) || !owners.includes(item.dataset) || !ownsEntry(item.dataset, item.id, item.type)
             || typeof item.name !== "string" || !item.name.trim() || (item.name_en != null && typeof item.name_en !== "string")) return false;
+          if (selection.some(pick => pick.item.id === item.id)) {
+            duplicate = true;
+            return false;
+          }
           seen.add(key);
           return true;
         }).map(candidate);
         if (matches.unavailable.length && !rows.length) throw new Error();
         items.replaceChildren(...rows);
-        clear();
-        live.textContent = rows.length ? t("请选择资料库和词条。", "Choose a library and an entry.")
-          : t("没有找到候选，可换个名称。", "No candidates. Try another name.");
+        if (!multiple) clear();
+        if (rows.length) {
+          live.textContent = first ? t("选中后自动核对整组。", "Pick one to include it in the search.")
+            : t("请核对资料库和词条后手动选择。", "Choose a library and an entry.");
+        } else {
+          live.textContent = duplicate ? t("该词条已选，请换个名称。", "Already selected. Try another name.")
+            : t("没有找到候选，可换个名称。", "No candidates. Try another name.");
+        }
         if (matches.unavailable.length) live.append(t(" 部分资料库未响应。", " Some libraries are unavailable."));
-        if (!rows.length) live.append(" ", entry("#/feedback", t("建议补录", "Suggest a missing entry")));
+        if (!rows.length && !duplicate) live.append(" ", entry("#/feedback", t("建议补录", "Suggest a missing entry")));
       } catch {
         if (!signal.aborted) live.textContent = items.childElementCount
           ? t("查找失败，已保留上次候选。", "Search failed. Previous candidates are still shown.")
           : t("查找失败，请重试。", "Search failed. Try again.");
+      } finally {
+        if (query?.signal === signal) query = undefined;
       }
     }
     input.onkeydown = event => {
@@ -433,6 +494,8 @@ export function createIconLookup(options: LookupOptions) {
     };
     input.oninput = () => {
       query?.abort();
+      if (multiple && items.hidden) clear();
+      items.hidden = false;
       live.textContent = items.childElementCount
         ? t("下方仍是上次查找的候选。", "Still showing candidates from your last search.") : "";
     };
@@ -441,18 +504,20 @@ export function createIconLookup(options: LookupOptions) {
     panel.append(picker);
   }
   panel.append(result);
-  return { panel, choose, clear, recovery, resetScope: reset, dispose: reset };
+  const recipeClient = (owner: string, type = "material") => canPair(owner, type) ? client(owner) : undefined;
+  return { panel, choose, canPair, recipeClient, inspectCrops, clear, recovery, resetScope: reset, dispose: reset };
 }
 
-export function entryLookupButton(api: ApiClient, book: DatasetChoice | undefined, detail: EntryDetailResponse, signal: AbortSignal) {
+export function entryLookupButton(api: ApiClient, book: DatasetChoice | undefined, detail: EntryDetailResponse,
+  signal: AbortSignal, article?: HTMLElement) {
   const { entry, build_id: build } = detail;
   if (!book?.available || book.id !== api.datasetId || signal.aborted
     || detail.status !== "found" || detail.schema_version !== "entry-detail-v1" || typeof build !== "string" || !build.trim()
     || !entry || !["available", "partial"].includes(entry.availability)
-    || !canLookupTarget(book, entry.entity_type) || !ownsEntry(book.id, entry.entity_id, entry.entity_type)) return null;
+    || !ownsEntry(book.id, entry.entity_id, entry.entity_type) || !canLookupEntry(api, book, detail)) return null;
   const name = displayEntryNames(entry.name_zh ?? "", entry.name_en).primary;
   return lookupTrigger(api, [book], signal, {
-    detail, target: { owner: book.id, name, id: entry.entity_id, type: entry.entity_type, build },
+    detail, article, target: { owner: book.id, name, id: entry.entity_id, type: entry.entity_type, build },
   });
 }
 
@@ -461,16 +526,17 @@ export function objectLookupButton(api: ApiClient, choices: DatasetChoice[], sig
 }
 
 function lookupTrigger(api: ApiClient, choices: DatasetChoice[], signal: AbortSignal,
-  source?: { target: LookupTarget; detail: EntryDetailResponse }) {
+  source?: { target: LookupTarget; detail: EntryDetailResponse; article?: HTMLElement }) {
   const title = source ? t("查关联", "Check links") : t("以物查关联", "Find links by entry");
-  const trigger = button(source ? title : t("以物查关联", "Find links"), () => {
+  const trigger = button(source ? title : t("以物查关联", "Find links"), () => open());
+  function open(view?: LookupView) {
     if (signal.aborted || trigger.getAttribute("aria-expanded") === "true") return;
     trigger.setAttribute("aria-expanded", "true");
     const ids = choices.map(book => book.id);
     const dialog = node("dialog", "icon-dialog icon-lookup-dialog");
     dialog.setAttribute("aria-label", title);
     const lookup = createIconLookup({
-      root: source ? {} : api, choices, ids, direct: true, known: source?.detail,
+      root: source ? {} : api, choices, ids, direct: true, known: source?.detail, article: source?.article,
       client: owner => api.forDataset(owner),
       href: (owner, id) => source ? entryHash(id) : selectionHref(owner, ids, entryHash(id)),
     });
@@ -478,30 +544,35 @@ function lookupTrigger(api: ApiClient, choices: DatasetChoice[], signal: AbortSi
     function close() {
       if (disposed) return;
       disposed = true;
-      signal.removeEventListener("abort", close);
-      window.removeEventListener("pagehide", close);
+      unbind();
       trigger.setAttribute("aria-expanded", "false");
       lookup.dispose();
       if (dialog.open && typeof dialog.close === "function") dialog.close();
       dialog.remove();
-      if (!signal.aborted) trigger.focus({ preventScroll: true });
+      if (!signal.aborted) {
+        trigger.focus({ preventScroll: true });
+        trigger.scrollIntoView?.({ block: "nearest" });
+      }
     }
     const header = node("div", "icon-lookup__header");
     header.append(node("h2", "", title), button(t("关闭", "Close"), close));
     dialog.append(header);
-    if (!source) dialog.append(node("p", "muted", t("选物品查获取与用途，选人物、敌人或地点查物品，也可以查战技与适配武器。",
+    if (!source) dialog.append(node("p", "muted", t("手选词条查获取与用途，或从人物、敌人和地点找物品。选多种材料查共同配方，选多个战技查适配武器。",
       "Find sources and uses for an item, items from people, enemies or places, or weapons compatible with a skill.")));
     dialog.append(lookup.panel);
-    signal.addEventListener("abort", close, { once: true });
-    window.addEventListener("pagehide", close, { once: true });
-    dialog.addEventListener("close", close, { once: true });
-    dialog.addEventListener("cancel", event => { event.preventDefault(); close(); });
-    closeOnNavigation(dialog, close);
-    (trigger.closest("form, .entry-nav-bar") ?? trigger).after(dialog);
+    const unbind = bindIconDialog(dialog, signal, close);
+    // The home page restores its own links independently of the modal's scroll position.
+    (trigger.closest(".wiki-home, form, .entry-nav-bar") ?? trigger).after(dialog);
     if (typeof dialog.showModal === "function") dialog.showModal();
     else dialog.setAttribute("open", "");
-    if (source) lookup.choose(source.target, trigger);
+    if (view) lookup.choose({ ...view, name: "" }, dialog.querySelector("input") ?? trigger, view);
+    else if (source) lookup.choose(source.target, trigger);
     else dialog.querySelector("input")?.focus();
+  }
+  if (history.state?.iconLookup) queueMicrotask(() => {
+    if (signal.aborted || !trigger.isConnected) return;
+    const view = takeLookup(choices, source?.target);
+    if (view && (!view.additional || canReadShared(api.forDataset(view.owner), view.owner))) open(view);
   });
   trigger.className = source ? "button button--quiet icon-entry-lookup" : "button button--secondary icon-lookup-trigger";
   trigger.setAttribute("aria-haspopup", "dialog");
@@ -509,9 +580,37 @@ function lookupTrigger(api: ApiClient, choices: DatasetChoice[], signal: AbortSi
   return trigger;
 }
 
-export function closeOnNavigation(dialog: HTMLDialogElement, dismiss: () => void) {
+export function bindIconDialog(dialog: HTMLDialogElement, signal: AbortSignal | undefined, dismiss: () => void) {
+  signal?.addEventListener("abort", dismiss, { once: true });
+  window.addEventListener("pagehide", dismiss, { once: true });
+  dialog.addEventListener("close", dismiss, { once: true });
+  dialog.addEventListener("cancel", event => { event.preventDefault(); dismiss(); });
+  // A touch click can land on a new result after the pressed row was replaced.
+  const pressed = new Map<number, Element | null>();
+  const action = (event: PointerEvent) => event.target instanceof Element
+    ? event.target.closest("a,button,input,label,summary") : null;
+  dialog.addEventListener("pointerdown", event => {
+    if (event.pointerType !== "touch") return;
+    if (event.isPrimary) pressed.clear();
+    pressed.set(event.pointerId, action(event));
+  }, true);
+  dialog.addEventListener("pointercancel", event => pressed.delete(event.pointerId), true);
+  dialog.addEventListener("click", event => {
+    if (!event.detail) return;
+    const start = pressed.get(event.pointerId);
+    pressed.delete(event.pointerId);
+    if (start !== undefined && start !== action(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }, true);
   dialog.addEventListener("click", event => {
     if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && event.button === 0
       && event.target instanceof Element && event.target.closest("a.result-link, a.icon-lookup__entry")) queueMicrotask(dismiss);
   });
+  return () => {
+    signal?.removeEventListener("abort", dismiss);
+    window.removeEventListener("pagehide", dismiss);
+    dialog.removeEventListener("close", dismiss);
+  };
 }

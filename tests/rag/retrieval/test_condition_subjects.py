@@ -151,6 +151,27 @@ def test_affinity_inside_the_registered_title_is_never_a_filter(planner, query):
     assert _subjects(plan) == {"er:weapon:8"}
 
 
+def test_glued_affinity_requires_a_verified_title_and_keeps_each_filter_removable():
+    item = dict(entity_id="blade", entity_type="weapon", name_zh="晨风银牙", name_en="Morning Fang",
+                game_id="Weapon:42", verification_status="verified_by_game_id")
+    resolver = MentionResolver(entities={"blade": item},
+                               aliases=[dict(entity_id="blade", alias="风牙刃", alias_type="alias")])
+    planner = QueryPlanner(mention_resolver=resolver)
+    query = "厚重晨风银牙＋１２面板"
+    for ignored, selection in (
+        ((), {"affinity": "heavy", "upgrade_level": 12}),
+        (("equipment:level",), {"affinity": "heavy"}),
+        (("equipment:affinity",), {"upgrade_level": 12}),
+    ):
+        plan = planner.plan(SearchRequest(query, ignored_conditions=ignored))
+        assert _subjects(plan) == {"blade"}
+        assert plan.diagnostics["query_conditions"]["equipment"] == selection
+        assert plan.mention_matches[0]["text"] == "晨风银牙"
+    for other in ("厚重风牙刃+12", "未知厚重晨风银牙+12", "厚重晨风银牙+12点力量"):
+        assert not planner.plan(other).diagnostics["query_conditions"].get("equipment")
+    assert _subjects(planner.plan("风牙刃 +12")) == {"blade"}
+
+
 def test_collision_of_a_proper_name_and_a_form_stops_upgrade_lookup_but_keeps_plain_lookup():
     entities = {
         eid: dict(entity_id=eid, name_zh="火焰骑士大剑", name_en=name, entity_type="weapon",
@@ -163,6 +184,7 @@ def test_collision_of_a_proper_name_and_a_form_stops_upgrade_lookup_but_keeps_pl
     plan = planner.plan(query)
     assert plan.diagnostics["query_conditions"]["equipment"] == {"upgrade_level": 12}
     assert plan.diagnostics["query_conditions"]["issues"] and not _subjects(plan)
+    assert "Several weapons" in plan.diagnostics["query_conditions"]["issues_en"][0]
     assert not planner.plan("火焰骑士大剑").diagnostics["query_conditions"]["issues"]
     assert not planner.plan(SearchRequest(query, automatic_conditions=False)).diagnostics["query_conditions"]["issues"]
     assert _subjects(planner.plan("Fire Knight's Greatsword +12")) == {"one"}
@@ -219,6 +241,7 @@ def test_shorthand_has_separately_removable_level_affinity_and_title(planner):
     "银牙王的护符+3", "获得 +8 点力量的护符", "Silver Fang +5 strength", "gain +5 dex with Silver Fang",
     "Silver Fang grants +5 wisdom", "Unlisted Silver Fang +4", "神秘晨风银牙+6",
     "银牙+4点力量", "晨风银牙提升 +10 点灵巧", "Silver Fang +10 dex bonus",
+    "晨风银牙+12%", "银牙 +12 ％", "银牙-12", "银牙+1.5", "Morning Fang −12", "Morning Fang +5.5",
 ])
 def test_plus_names_bonuses_and_unknown_compounds_do_not_gain_levels(planner, query):
     plan = planner.plan(query)

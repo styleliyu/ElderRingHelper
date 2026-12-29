@@ -11,6 +11,31 @@ export default defineConfig(({ mode }) => {
     base: "/ui/",
     build: {
       target: "es2022",
+      manifest: true,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              // Keep the original CSS cascade. Both initial scripts are requested from the HTML.
+              { name: "base", tags: ["$initial"], test: /\.css$/ },
+              { name: "lookup", tags: ["$initial"], test: /[\\/]search[\\/](?:icon-dialog|filters|suggestions|question)\.ts$/ },
+              { name: "shell", tags: ["$initial"] },
+              // The home audit includes both groups, even for mutually exclusive library selections.
+              { name: "home-panels", test: /[\\/](?:home[\\/](?:reading-pairs|collection-resume)|topics[\\/]collection-journal|api[\\/]wiki-topics)\.ts$/ },
+              { name: "mod-mechanics", test: /[\\/]mod-mechanics(?:-shelf)?\.ts$/ },
+              { name: "mod-lists", test: /[\\/]mod-(?:changes|replacement-index|rules)\.ts$/ },
+              // Claim common data before the views. Search and comparison must not import a whole article.
+              { name: "shared", test: /[\\/](?:elemental-weapons|entry-detail[\\/](?:enemy-values|weapon-boss-links|guide-stock-data|directory|skill-targets|vanilla-recipe))\.ts$/ },
+              { name: "workshop", test: /[\\/]entry-detail[\\/](?:weapon-effects|shield-ashes)\.ts$/ },
+              { name: "article-body", test: /[\\/](?:entry-detail[\\/](?:reader|feedback|quest-places|quest-rewards)|topics[\\/]page)\.ts$/ },
+              { name: "article", test: /[\\/]entry-detail[\\/]page\.ts$/ },
+              { name: "world-data", test: /[\\/]map[\\/]world-(?:tiles|points)\.ts$/ },
+              { name: "map", test: /[\\/]map[\\/]page\.ts$/ },
+              { name: "tools", test: /[\\/](?:compare-registry|merchant-market|saved-route-data|crafting-list|dataset-comparison[\\/]page)\.ts$/ },
+            ],
+          },
+        },
+      },
       license: { fileName: "third-party-licenses.json" },
       sourcemap: false,
     },

@@ -1,3 +1,4 @@
+import { button } from "../dom";
 import type { ApiClient } from "../api/client";
 import type { EnchantableWeapon, EnchantableWeapons, EnchantableWeaponsQuery } from "../api/enchantable-weapons";
 import { isEnchantmentMedium } from "../api/enchantment-medium";
@@ -5,6 +6,7 @@ import type { EntryDetailResponse } from "../api/types";
 import { hydrateEntryThumbnails } from "../components/entry-image";
 import { AFFINITY_LABELS_ZH, displayEntryNames, localizeAffinity, t } from "../i18n";
 import { resolveRoute } from "../router";
+import { appendCursorPages } from "./cursor-pages";
 import { weaponTypeLabel } from "../search/catalog";
 import { element } from "./matrix-table";
 import { configLabel, weaponHref } from "./mechanic-configuration";
@@ -37,13 +39,6 @@ function restore(key: string): View {
   }
   const { expanded, affinity, weaponType, cursors } = saved;
   return { expanded, affinity, weaponType, cursors };
-}
-
-function button(label: string, action: () => void) {
-  const control = element("button", label, "button button--quiet");
-  control.type = "button";
-  control.onclick = action;
-  return control;
 }
 
 function weapon(item: EnchantableWeapon, list: HTMLElement) {
@@ -85,6 +80,7 @@ export function mountEnchantableWeapons({ api, detail, signal, attach }: Options
   const area = element("section", undefined, "detail-section enchantable-weapons");
   area.dataset.sectionKind = "enchantable_weapons";
   const heading = element("h2", t("可附魔武器", "Enchantable weapons"));
+  heading.tabIndex = -1;
   const note = element("p", hand === "right"
     ? t("武器需持于右手，并满足施法条件。", "Hold the weapon in your right hand and meet the casting requirements.")
     : t("油脂说明未指定用哪只手持武器。", "The grease description does not specify a hand."), "muted");
@@ -109,8 +105,6 @@ export function mountEnchantableWeapons({ api, detail, signal, attach }: Options
 
   function render(result: EnchantableWeapons, view: View, action: Action) {
     const head = element("div", undefined, "skill-links__head");
-    const count = element("strong", t(result.total + " 把武器", result.total + (result.total === 1 ? " weapon" : " weapons")));
-    count.tabIndex = -1;
     const affinity = element("select");
     affinity.setAttribute("aria-label", t("质变", "Affinity"));
     affinity.append(new Option(t("全部质变", "All affinities"), ""));
@@ -127,7 +121,7 @@ export function mountEnchantableWeapons({ api, detail, signal, attach }: Options
       category.value = String(view.weaponType ?? "");
     };
     resetFilters();
-    head.append(count, affinity, category);
+    head.append(affinity, category);
     function filter(field: "affinity" | "weaponType") {
       void load({ expanded: view.expanded, cursors: [], affinity: affinity.value || undefined,
         weaponType: category.value ? Number(category.value) : undefined }, field);
@@ -138,16 +132,11 @@ export function mountEnchantableWeapons({ api, detail, signal, attach }: Options
     const thumbnails = result.items.map(item => weapon(item, list));
     const pages = element("div", undefined, "skill-links__pages");
     if (view.expanded && (view.cursors.length || result.next_cursor)) {
-      const prev = button(t("上一页", "Previous"), () => void load({ ...view, cursors: view.cursors.slice(0, -1) }, "page"));
-      const next = button(t("下一页", "Next"), () => void load({ ...view, cursors: [...view.cursors, result.next_cursor!] }, "page"));
-      prev.disabled = !view.cursors.length;
-      next.disabled = !result.next_cursor;
-      const page = element("span", [view.cursors.length + 1, Math.ceil(result.total / PAGE_SIZE)].join(" / "));
-      page.setAttribute("role", "status");
-      pages.append(prev, page, next);
+      appendCursorPages(pages, view.cursors, result, PAGE_SIZE,
+        cursors => void load({ ...view, cursors }, "page"));
     }
     if (result.total > PREVIEW) {
-      const label = view.expanded ? t("收起", "Show less") : t("查看全部 " + result.total + " 把", "See all " + result.total);
+      const label = view.expanded ? t("收起", "Show less") : t("查看全部", "See all");
       const toggle = button(label, () => void load({ ...view, expanded: !view.expanded, cursors: [] }, "page"));
       toggle.setAttribute("aria-expanded", String(view.expanded));
       pages.append(toggle);
@@ -166,9 +155,9 @@ export function mountEnchantableWeapons({ api, detail, signal, attach }: Options
     }
     hydrateEntryThumbnails(thumbnails, api, pending?.signal, build);
     if (action !== "initial") {
-      const target = action === "page" ? count : action === "affinity" ? affinity : category;
+      const target = action === "page" ? heading : action === "affinity" ? affinity : category;
       target.focus({ preventScroll: true });
-      if (action === "page" && head.getBoundingClientRect().top < 90) head.scrollIntoView?.({ block: "start" });
+      if (action === "page" && heading.getBoundingClientRect().top < 90) area.scrollIntoView?.({ block: "start" });
     }
     remember(view);
   }

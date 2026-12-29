@@ -19,12 +19,12 @@
   margin-bottom: .65rem;
   font-size: .9rem;
 }
-.version-pair__count { font-variant-numeric: tabular-nums; color: var(--color-muted); }
+.version-pair__actions input { flex: 1 1 13rem; max-width: 22rem; }
 .version-pair__actions button { font-size: .85rem; min-height: 2.3rem; padding: .3rem .65rem; }
 .version-pair__actions [aria-pressed="true"] { color: var(--color-accent-strong); background: var(--color-accent-soft); }
 .version-pair__link { margin-inline-start: auto; }
 .version-pair__scope { flex-basis: 100%; line-height: 1.55; }
-.versions tbody tr[hidden] { display: none; }
+.versions [hidden], .version-pair__actions [role="status"]:empty { display: none; }
 .versions table {
   width: 100%;
   table-layout: fixed;
@@ -70,6 +70,7 @@
   font-weight: 650;
 }
 @media (max-width: 36rem) {
+  .version-pair__actions input { flex-basis: 100%; max-width: none; }
   .versions table, .versions thead, .versions tbody { display: block; }
   .versions tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .versions :is(th, td) { padding: .5rem .7rem; }

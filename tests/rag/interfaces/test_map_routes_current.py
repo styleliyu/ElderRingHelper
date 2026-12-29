@@ -200,6 +200,94 @@ def test_current_vanilla_map_lookups(current_vanilla):
     _cross_check(current_vanilla)
 
 
+def test_map_loot_presets_keep_exact_targets_and_preserve_reference_identity(current_vanilla):
+    client = current_vanilla
+    for view, totals in {
+        "all": (7707, 2294), "compact": (7329, 2279), "common": (378, 15),
+        "gear": (2821, 1231), "magic": (420, 287), "upgrades": (996, 43),
+        "growth": (141, 6), "stones": (725, 19), "gloveworts": (144, 20),
+        "tears": (40, 37), "fragments": (48, 24), "cookbooks": (109, 97), "bearings": (105, 62),
+    }.items():
+        page = _get(client, "routes", loot=view, offers="distinct", group_by="article")
+        assert (page["total"], page["article_total"]) == totals
+        if view in ("upgrades", "common", "stones", "gloveworts"):
+            assert page["entity_types"] == {"material": page["total"]}
+            assert sum(page["article_route_totals"].values()) == page["total"]
+        if view in ("tears", "fragments", "cookbooks", "bearings"):
+            assert page["entity_types"] == {"item": page["total"]}
+        if view == "growth":
+            assert set(page["article_route_totals"]) == {
+                f"er:goods:{key}" for key in (10010, 10020, 10030, 10040, 2010000, 2010100)
+            }
+    _, everyday = _walk(client, "routes", loot="common", offers="distinct")
+    common = Counter(row["entity_id"] for row in everyday)
+    assert common["er:goods:15340"] == 15 and min(common.values()) >= 10
+    for target in ({"q": "细小兽骨"}, {"q": "Thin Beast Bones"}, {"entity_id": "er:goods:15340"}):
+        assert _get(client, "routes", **target)["total"] == 15
+    assert _get(client, "routes", loot="compact", q="细小兽骨")["total"] == 0
+    assert _get(client, "routes", loot="compact", entity_id="er:goods:10106")["total"] == 102
+    dlc = _get(client, "routes", loot="upgrades", group_by="article", scope="dlc")
+    assert dlc["article_route_totals"] == {"er:goods:2010000": 45, "er:goods:2010100": 23}
+
+    def pins(endpoint, view):
+        response = client.get("/v1/map/" + endpoint, params={"loot": view})
+        assert response.status_code == 200
+        return {(p["entity_id"], p["layer"], p["x"], p["y"]) for p in response.json()["items"]}
+
+    before = pins("landmarks", "all")
+    after = pins("landmarks", "compact")
+    assert after == {p for p in before if p[0] not in common}
+    assert len(before - after) == 9
+    assert pins("grace-pins", "compact") == pins("grace-pins", "all")
+    assert len(pins("grace-pins", "upgrades")) == 174
+
+
+def test_withdrawn_pickups_do_not_remove_independent_routes_on_the_same_lot(current_vanilla):
+    for item, withdrawn, retained in (
+        ("4660", "er-ap:7900245:1039530050", "er-ap:7772748:1039530050"),
+        ("2003310", "er-ap:7773538:2049430500", "p10-event:chest:2049430500:2049430500:1"),
+        ("10106", "p10-event:pickup:2049430500:2049430501:1", "p10-event:chest:2049430500:2049430501:1"),
+    ):
+        entity_id = f"er:goods:{item}"
+        rejected = f"{withdrawn}:{entity_id}"
+        assert _get(current_vanilla, "routes", acquisition_id=rejected)["total"] == 0
+        _, routes = _walk(current_vanilla, "routes", entity_id=entity_id, offers="distinct")
+        ids = {route["acquisition_id"] for route in routes}
+        assert rejected not in ids
+        assert f"{retained}:{entity_id}" in ids
+
+
+def test_distinct_view_counts_trades_and_keeps_direct_source_links(current_vanilla):
+    client = current_vanilla
+    view = _get(client, "routes", offers="distinct", group_by="article")
+    assert (view["total"], view["article_total"], view["methods"]["merchant"]) == (7707, 2294, 539)
+    raw, rows = _walk(client, "routes", method="merchant")
+    compact, trades = _walk(client, "routes", offers="distinct", method="merchant")
+    assert (raw["total"], raw["article_total"]) == (940, 393)
+    assert compact["article_total"] == raw["article_total"]
+    assert not any("unlocated_offer" in row for row in rows + trades)
+    _check_counts(compact, trades)
+    ids = {row["acquisition_id"] for row in trades}
+    omitted = [row for row in rows if row["acquisition_id"] not in ids]
+    assert len(omitted) == 401 and Counter(row["scope"] for row in omitted) == {"base": 383, "dlc": 18}
+    assert len({row["entity_id"] for row in omitted}) == 312
+    for row in omitted:
+        assert row["acquisition_id"].startswith("p10-shop:") and not row["region"] and not row["location"]
+        suffix = row["acquisition_id"].removeprefix("p10-shop:")
+        partner, = [trade for trade in trades if trade["acquisition_id"].startswith("er-ap:")
+                    and trade["acquisition_id"].split(":", 2)[-1] == suffix]
+        assert partner["member_id"] == row["member_id"] and partner["entity_id"] == row["entity_id"]
+
+    item = "er:goods:8500"
+    located = f"er-ap:7770013:100501:{item}"
+    standby = f"p10-shop:101879:{item}"
+    bare, = [r for r in omitted if r["acquisition_id"] == f"p10-shop:100501:{item}"]
+    assert {r["acquisition_id"] for r in trades if r["entity_id"] == item} == {located, standby}
+    assert _get(client, "routes", entity_id=item, offers="distinct", region="Limgrave")["total"] == 1
+    for field in ("route_id", "acquisition_id"):
+        assert _get(client, "routes", offers="distinct", **{field: bare[field]})["items"] == [bare]
+
+
 def test_current_weapon_pickup_evidence(current_vanilla):
     """Inspect the bound local inputs only. A matching lot is not a point or a travel route."""
     sources = Path("data/sources")

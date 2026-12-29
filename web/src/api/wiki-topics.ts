@@ -1,3 +1,6 @@
+import { count, fields, optional, text, type Row } from "./wiki-validation";
+import { covers } from "../topics/playstyles";
+
 export type TopicId = "remembrances" | "quest-choices";
 export interface TopicSummary {
   id: TopicId;
@@ -36,6 +39,10 @@ export interface Collection {
 
 export interface TopicCollections extends Edition {
   items: Collection[];
+}
+
+export interface TopicDirectory extends TopicCollections {
+  names: Record<string, string>;
 }
 
 export type CollectionRecord = {
@@ -128,15 +135,6 @@ export interface QuestChoiceTopic extends Edition, TopicSummary {
   items: QuestChoiceGroup[];
 }
 
-type Row = Record<string, unknown>;
-const fields = (value: unknown, keys: readonly string[]): value is Row =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
-  && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
-const text = (value: unknown, max = 384): value is string =>
-  typeof value === "string" && !!value.trim() && value.length <= max
-  && !/[\p{C}<>\\]|[a-z]:\/|:\/\/|file:|(?:^|\s)\/\S|(?:api[_-]?key|token|password|secret)\s*[:=]|[0-9a-f]{32,}/iu.test(value);
-const optional = (value: unknown, max?: number) => value === null || text(value, max);
 const entity = (id: unknown): id is string =>
   typeof id === "string" && id.length <= 192 && /^er:[a-z0-9_]+:[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(id);
 const scope = (value: unknown) => value === "base" || value === "dlc" || value === "unknown";
@@ -194,12 +192,25 @@ export function matchesCollections(data: unknown, datasetId: string, buildId?: s
   return true;
 }
 
+export function matchesDirectory(data: unknown, datasetId: string): data is TopicDirectory {
+  if (!fields(data, [...editionFields, "names"])) return false;
+  const { names, ...collections } = data;
+  if (!matchesCollections(collections, datasetId) || !names || typeof names !== "object" || Array.isArray(names)) return false;
+  const visible = new Set(collections.items.flatMap(card => card.chapters.flatMap(chapter => chapter.entries)));
+  return Object.entries(names).every(([id, name]) => visible.has(id) && name !== id && text(name));
+}
+
+export function hasItemRoutes(series: Collection) {
+  return series.target > 0 || !series.slug.startsWith("legendary-") && Object.hasOwn(covers, series.slug);
+}
+
 export function matchesCollectionAcquisitions(
   data: unknown, dataset: string, build: string, series: Collection,
 ): data is CollectionAcquisitions {
   if (!fields(data, [...editionFields, "slug"]) || !edition(data, dataset, build)
-    || data.slug !== series.slug || !series.target || !Array.isArray(data.items) || data.items.length !== series.target) return false;
+    || data.slug !== series.slug || !hasItemRoutes(series) || !Array.isArray(data.items)) return false;
   const entries = series.chapters.flatMap(ch => ch.entries);
+  if (!entries.length || entries.length !== data.items.length || series.target && series.target !== entries.length) return false;
   const seen = new Set<string>();
   for (const [index, item] of data.items.entries()) {
     if (!fields(item, ["entity_id", "records"]) || item.entity_id !== entries[index] || !Array.isArray(item.records)) return false;
@@ -207,7 +218,9 @@ export function matchesCollectionAcquisitions(
       if (!fields(row, ["acquisition_id", "acquisition_type", "region", "region_zh"])
         || !optional(row.region) || !optional(row.region_zh) || !text(row.acquisition_type) || !/^[a-z_]+$/.test(row.acquisition_type)
         || typeof row.acquisition_id !== "string" || !/^[A-Za-z0-9._:-]{1,192}$/.test(row.acquisition_id)
-        || !row.acquisition_id.endsWith(":" + item.entity_id) || seen.has(row.acquisition_id)) return false;
+        || seen.has(row.acquisition_id)) return false;
+      const recipe = !series.target && row.acquisition_type === "crafting" && /^p10-crafting:er:recipe:\d+$/.test(row.acquisition_id);
+      if (!recipe && !row.acquisition_id.endsWith(":" + item.entity_id)) return false;
       seen.add(row.acquisition_id);
     }
   }

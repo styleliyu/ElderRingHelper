@@ -1,4 +1,6 @@
-type Box = { x: number; y: number; size: number };
+import { gridBoxes, MAX_CROP_CANDIDATES, suggestGrid, type GridBox as Box } from "./crop-grid";
+
+export { MAX_CROP_CANDIDATES };
 
 export function findIconBoxes({ data, width: w, height: h }: Pick<ImageData, "data" | "width" | "height">): Box[] {
   const cells: Box[] = [];
@@ -39,6 +41,19 @@ export function findIconBoxes({ data, width: w, height: h }: Pick<ImageData, "da
     if (hi - lo >= 36 && squares / 576 - (total / 576) ** 2 >= 55) cells.push({ x, y, size });
   }
 
+  function fillGaps() {
+    if (cells.length < 3) return cells;
+    const grid = suggestGrid(cells, w, h);
+    if (!grid || grid.matched !== cells.length || grid.rows * grid.columns === cells.length) return cells;
+    // A missing border can hide an icon. The same content and divider checks still reject blank or merged slots.
+    for (const box of gridBoxes(grid.area, grid.rows, grid.columns, grid.inset)) {
+      propose(box.x, box.y, box.size);
+      if (cells.length === MAX_CROP_CANDIDATES) break;
+    }
+    const row = (box: Box) => Math.floor((box.y + box.size / 2 - grid.area.y) * grid.rows / grid.area.height);
+    return cells.sort((a, b) => row(a) - row(b) || a.x - b.x);
+  }
+
   let attempts = 0;
   for (let y = 1; y < h - 18; y++) {
     for (let x = 1; x < w - 18; x++) {
@@ -51,12 +66,12 @@ export function findIconBoxes({ data, width: w, height: h }: Pick<ImageData, "da
         if (across[right]! - across[a]! < min || down[bottom]! - down[a]! < min) break;
         if (across[bottom + d]! - across[bottom]! < min || down[bottom + d]! - down[right]! < min) continue;
         propose(x + 1, y + 1, d - 2);
-        if (cells.length === 25) return cells;
+        if (cells.length === MAX_CROP_CANDIDATES) return cells;
         break;
       }
     }
   }
-  if (cells.length) return cells;
+  if (cells.length) return fillGaps();
 
   // Borderless icons need quiet gutters around their silhouettes.
   const threshold = sum / light.length + 22;
@@ -94,10 +109,10 @@ export function findIconBoxes({ data, width: w, height: h }: Pick<ImageData, "da
       if (columns.some(([a, b]) => a !== left && a < x + side && b > x)
         || rows.some(([a, b]) => a !== top && a < y + side && b > y)) continue;
       propose(x, y, side);
-      if (cells.length === 25) return cells;
+      if (cells.length === MAX_CROP_CANDIDATES) return cells;
     }
   }
-  return cells;
+  return fillGaps();
 }
 
 export function detectCrops(source: ImageBitmap): Box[] {

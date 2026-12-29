@@ -1,3 +1,4 @@
+import { element } from "../dom";
 import type { DatasetChoice, EntryDetailResponse, EntryIdentity, EntryImage, ModItem } from "../api/types";
 import { isGuideDataset } from "../dataset-selection";
 import { t } from "../i18n";
@@ -58,16 +59,14 @@ const REUSED_DESIGNS = new Set([
 ]);
 
 function disclosure(): HTMLDetailsElement {
-  const box = document.createElement("details");
-  box.className = "icon-provenance";
-  const summary = document.createElement("summary");
-  summary.textContent = t("图标来源", "Icon source");
+  const box = element("details", "icon-provenance");
+  const summary = element("summary", undefined, t("图标来源", "Icon source"));
   box.append(summary);
   return box;
 }
 
 function sourceLink(url: URL, label: string): HTMLAnchorElement {
-  const cite = document.createElement("a");
+  const cite = element("a");
   cite.href = url.href;
   cite.target = "_blank";
   cite.rel = "noopener noreferrer";
@@ -99,8 +98,7 @@ function menuDisclosure(item: ModItem, image: EntryImage, entry: EntryIdentity, 
     || s.locator !== region.parameters)) return;
 
   const box = disclosure();
-  const note = document.createElement("span");
-  note.className = "icon-menu-note";
+  const note = element("span", "icon-menu-note");
   const title = (owner.id === "age-of-night-guide" ? t("黑夜时代", release.title) : release.title) + " " + release.version;
   note.textContent = t("图标来自 " + title + " 的游戏菜单。", "From the in-game menu in " + title + ".");
   if (REUSED_DESIGNS.has(entry.entity_id + "/" + region.key)) {
@@ -148,15 +146,13 @@ export function iconProvenance(detail: EntryDetailResponse, owner: DatasetChoice
   const box = disclosure();
   const cite = sourceLink(source.url, source.filename.replaceAll("_", " "));
   cite.title = source.filename;
-  const site = document.createElement("span");
-  site.textContent = source.url.hostname + " ↗";
+  const site = element("span", undefined, source.url.hostname + " ↗");
   cite.append(site);
-  const size = document.createElement("span");
-  size.textContent = t("展示图", "Display image") + " · " + image.detail.width + " × " + image.detail.height + " px";
+  const size = element("span", undefined, t("展示图", "Display image") + " · " + image.detail.width + " × " + image.detail.height + " px");
   box.append(cite, size);
   const edition = entryEdition(owner);
   if (edition) {
-    const note = document.createElement("span");
+    const note = element("span");
     note.textContent = edition.startsWith("v") && !edition.includes(" · ")
       ? t("资料库 ", "Library ") + edition : edition.split(" · ").at(-1)!;
     box.append(note);

@@ -1,3 +1,4 @@
+import { button as makeButton, element } from "../dom";
 import type { ApiClient } from "../api/client";
 import type { EntryImage, ImageResource } from "../api/types";
 import { IMAGE_VARIANT_ZH_TO_EN, isEn, t } from "../i18n";
@@ -10,22 +11,29 @@ export function resolveMediaUrl(url: string): string {
   return `/${trimmed}`;
 }
 
+function validIconSize(size: number): boolean {
+  return Number.isInteger(size) && size > 0 && size <= 4096;
+}
+
 function usableIcon(resource: ImageResource | null | undefined, datasetId?: string): resource is ImageResource {
   if (!resource || typeof resource.url !== "string") return false;
   const path = resolveMediaUrl(resource.url);
   const match = /^\/(?:datasets\/([a-z][a-z0-9-]{0,47})\/)?media\/[a-z0-9_/-]+\.(?:png|webp)$/i.exec(path);
   if (datasetId?.endsWith("-guide") && match?.[1] !== datasetId) return false;
   return Boolean(match && (!datasetId || !match[1] || match[1] === datasetId))
-    && Number.isInteger(resource.width) && Number.isInteger(resource.height)
-    && resource.width > 0 && resource.height > 0 && Math.max(resource.width, resource.height) <= 4096;
+    && validIconSize(resource.width) && validIconSize(resource.height);
+}
+
+function setImageSource(image: HTMLImageElement, resource: ImageResource): void {
+  image.src = resolveMediaUrl(resource.url);
+  image.width = resource.width;
+  image.height = resource.height;
 }
 
 function imageNode(resource: ImageResource, name: string, lazy: boolean): HTMLImageElement {
-  const image = document.createElement("img");
-  image.src = resolveMediaUrl(resource.url);
+  const image = element("img");
+  setImageSource(image, resource);
   image.alt = isEn() ? `${name} icon` : `${name}的图标`;
-  image.width = resource.width;
-  image.height = resource.height;
   image.loading = lazy ? "lazy" : "eager";
   image.decoding = "async";
   return image;
@@ -38,8 +46,7 @@ export function entryThumbnail(
   datasetId?: string,
 ): HTMLElement | null {
   if (!usableIcon(image?.thumbnail, datasetId)) return null;
-  const frame = document.createElement("span");
-  frame.className = size === "compact" ? "entry-thumbnail entry-thumbnail--compact" : "entry-thumbnail";
+  const frame = element("span", size === "compact" ? "entry-thumbnail entry-thumbnail--compact" : "entry-thumbnail");
   const img = imageNode(image.thumbnail, name, true);
   const removeOnBroken = (): void => {
     img.hidden = true;
@@ -82,41 +89,30 @@ export function hydrateEntryThumbnails(
 export function entryPicture(image: EntryImage | null | undefined, name: string, datasetId?: string): HTMLElement | null {
   if (!usableIcon(image?.detail, datasetId)) return null;
   const variants = image.alternatives?.filter(variant => usableIcon(variant.detail, datasetId)) ?? [];
-  const figure = document.createElement("figure");
-  figure.className = "entry-picture";
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "entry-picture__zoom";
+  const figure = element("figure", "entry-picture");
+  const button = makeButton("", undefined, "entry-picture__zoom");
   button.setAttribute("aria-haspopup", "dialog");
   button.setAttribute("aria-label", isEn() ? `Enlarge image of ${name}` : `放大${name}的图片`);
   const img = imageNode(image.detail, name, false);
   let selected = image.detail;
   button.append(img);
-  const hint = document.createElement("figcaption");
   const zoomLabel = t("放大图标", "Enlarge icon");
-  hint.textContent = zoomLabel;
-  const dialog = document.createElement("dialog");
-  dialog.className = "entry-image-dialog";
+  const hint = element("figcaption", undefined, zoomLabel);
+  const dialog = element("dialog", "entry-image-dialog");
   dialog.setAttribute("aria-label", isEn() ? `Enlarged image of ${name}` : `${name}的放大图片`);
-  const close = document.createElement("button");
-  close.type = "button";
-  close.className = "button button--quiet entry-image-dialog__close";
-  close.textContent = t("关闭图片", "Close image");
-  const title = document.createElement("strong");
-  title.textContent = name;
-  const tools = document.createElement("div");
-  tools.className = "entry-image-dialog__tools";
+  const close = makeButton(t("关闭图片", "Close image"), undefined, "button button--quiet entry-image-dialog__close");
+  const title = element("strong", undefined, name);
+  const tools = element("div", "entry-image-dialog__tools");
   tools.append(title, close);
-  const display = document.createElement("div");
-  display.className = "entry-image-dialog__display";
-  const switcher = document.createElement("div");
-  switcher.className = "entry-image-dialog__switcher";
-  const selectedLabel = document.createElement("span");
+  const display = element("div", "entry-image-dialog__display");
+  const switcher = element("div", "entry-image-dialog__switcher");
+  const selectedLabel = element("span");
   selectedLabel.setAttribute("role", "status");
+  const unavailable = () => t("图片暂时无法加载", "Image unavailable");
   const showSelected = (): void => {
     const enlarged = imageNode(selected, name, false);
     enlarged.addEventListener("error", () => {
-      if (display.contains(enlarged)) display.textContent = t("图片暂时无法加载", "Image unavailable");
+      if (display.contains(enlarged)) display.textContent = unavailable();
     }, { once: true });
     display.replaceChildren(enlarged);
   };
@@ -142,53 +138,44 @@ export function entryPicture(image: EntryImage | null | undefined, name: string,
     }
     img.hidden = true;
     button.disabled = true;
-    hint.textContent = t("图片暂时无法加载", "Image unavailable");
+    hint.textContent = unavailable();
   });
   figure.append(button, hint);
   if (variants.length) {
-    const choices = document.createElement("div");
-    choices.className = "entry-picture__variants";
+    const choices = element("div", "entry-picture__variants");
     choices.setAttribute("role", "group");
     choices.setAttribute("aria-label", t("图标样式", "Icon appearance"));
-    for (const variant of variants) {
-      const choice = document.createElement("button");
-      choice.type = "button";
-      choice.className = "button button--quiet";
-      choice.textContent = isEn() ? (IMAGE_VARIANT_ZH_TO_EN[variant.label] ?? variant.label) : variant.label;
-      if (variant.detail.url === image.detail.url) selectedLabel.textContent = choice.textContent;
-      choice.setAttribute("aria-pressed", String(variant.detail.url === image.detail.url));
+    const buttons = variants.map(variant => {
+      const choice = makeButton(isEn() ? (IMAGE_VARIANT_ZH_TO_EN[variant.label] ?? variant.label) : variant.label);
+      const active = variant.detail.url === image.detail.url;
+      if (active) selectedLabel.textContent = choice.textContent;
+      choice.setAttribute("aria-pressed", String(active));
       choice.onclick = () => {
         img.hidden = false;
         button.disabled = false;
         hint.textContent = zoomLabel;
         selected = variant.detail;
         selectedLabel.textContent = choice.textContent;
-        img.src = resolveMediaUrl(variant.detail.url);
-        img.width = variant.detail.width;
-        img.height = variant.detail.height;
+        setImageSource(img, selected);
         figure.closest(".entry-heading")?.classList.toggle("entry-heading--wide", selected.width > selected.height * 1.2);
         if (dialog.open) showSelected();
-        for (const sibling of choices.querySelectorAll("button")) sibling.setAttribute("aria-pressed", String(sibling === choice));
+        for (const sibling of buttons) sibling.setAttribute("aria-pressed", String(sibling === choice));
       };
-      choices.append(choice);
-    }
+      return choice;
+    });
+    choices.append(...buttons);
     if (variants.length > 1) {
       const step = (direction: number): void => {
-        const buttons = [...choices.querySelectorAll("button")];
         const current = buttons.findIndex(choice => choice.getAttribute("aria-pressed") === "true");
-        const next = (current + direction + buttons.length) % buttons.length;
-        buttons[next]?.click();
-        if (!dialog.open) buttons[next]?.focus();
+        const next = buttons[(current + direction + buttons.length) % buttons.length];
+        next?.click();
+        if (!dialog.open) next?.focus();
       };
-      const previous = document.createElement("button");
-      const next = document.createElement("button");
-      previous.type = next.type = "button";
-      previous.className = next.className = "button button--quiet";
-      previous.textContent = t("上一款", "Previous");
-      next.textContent = t("下一款", "Next");
-      previous.onclick = () => step(-1);
-      next.onclick = () => step(1);
-      switcher.append(previous, selectedLabel, next);
+      switcher.append(
+        makeButton(t("上一款", "Previous"), () => step(-1)),
+        selectedLabel,
+        makeButton(t("下一款", "Next"), () => step(1)),
+      );
       const switchVariant = (event: KeyboardEvent): void => {
         if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey
           || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;

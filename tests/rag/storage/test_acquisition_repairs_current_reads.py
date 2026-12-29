@@ -1,4 +1,4 @@
-"""Opt-in check of the ten reviewed vanilla reward bindings on both live read models."""
+"""Check reviewed vanilla reward bindings and pickup exclusions on both live read models."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -16,6 +16,8 @@ from elden_rag.retrieval.route_query import RouteQuery
 from elden_rag.retrieval.structured import StructuredRetriever
 from elden_rag.storage import DetailReadOnlyRepository, ReadOnlyRepository
 from elden_rag.storage.local_repairs import LocalRepairPair, active_repairs, use_repairs
+from tests.rag.storage.merchant_cases import MISPLACED_SHOPS
+from tests.rag.storage.test_acquisition_quarantine import HIDDEN as WITHDRAWN_PICKUPS, KEPT as PICKUP_CONTROLS
 
 
 pytestmark = pytest.mark.private_current
@@ -47,16 +49,67 @@ _FALSE_EXCHANGE = f"p10-shop:9000004:{_SWORD}"
 # This neighbouring clue is outside the approved set. Its ownership remains unresolved.
 _UNREVIEWED = "er-ap:7900116:10064:er:protector:590300"
 _WITH_LOCATION = {"7773802", "7770691", "7773785", "7900114", "7900115"}
+_PICKUP_FLAGS = {
+    "1039530050": "1039537050", "1039530051": "1039537050",
+    "2049430500": "2049437500", "2049430501": "2049437500",
+    "20010480": "20017480",
+}
 _Rows = dict[str, dict[str, Any]]
 
 
-def _raw(repo: ReadOnlyRepository, members: set[str]) -> _Rows:
-    return {r["acquisition_id"]: r for r in repo.iter_acquisitions() if r["entity_id"] in members}
+def _raw(repo: ReadOnlyRepository, members: set[str]) -> tuple[_Rows, _Rows]:
+    rewards, pickups = {}, {}
+    for row in repo.iter_acquisitions():
+        if row["entity_id"] in members:
+            rewards[row["acquisition_id"]] = row
+        if (lot := row["local_param_row_id"]) in _PICKUP_FLAGS:
+            assert row["source_flag_id"] == _PICKUP_FLAGS[lot]
+            assert row["acquisition_id"] not in pickups
+            pickups[row["acquisition_id"]] = row
+    return rewards, pickups
+
+
+def _check_pickups(repo: ReadOnlyRepository, raw: _Rows, *, repaired: bool) -> None:
+    assert raw.keys() == WITHDRAWN_PICKUPS | PICKUP_CONTROLS
+    # A child follows its recorded AP parent. A chest on the same slot has its own source.
+    for parent, child in (
+        ("er-ap:7772748:1039530050:er:goods:4660", "p10-event:pickup:1039530050:1039530051:1:er:goods:4670"),
+        ("er-ap:7773538:2049430500:er:goods:2003310", "p10-event:pickup:2049430500:2049430501:1:er:goods:10106"),
+    ):
+        assert raw[child]["source_record_id"] == parent
+        lot, member = raw[parent]["local_param_row_id"], raw[parent]["entity_id"]
+        chest_origin = raw[f"p10-event:chest:{lot}:{lot}:1:{member}"]["source_record_id"]
+        assert chest_origin != parent and chest_origin.endswith(":" + lot)
+        assert raw[child.replace("pickup", "chest")]["source_record_id"] == chest_origin
+    for key, row in raw.items():
+        assert row["build_id"] == repo.build_id
+        assert row["acquisition_type"] == ("chest" if key.startswith("p10-event:chest:") else "pickup")
+        if key.startswith("er-ap:"):
+            assert key == f"er-ap:{row['source_record_id']}:{row['local_param_row_id']}:{row['entity_id']}"
+        else:
+            assert key.endswith(f":{row['local_param_row_id']}:1:{row['entity_id']}")
+    if repaired:
+        plan = active_repairs(repo)
+        assert plan is not None and plan.withheld_pickups == {
+            key: (raw[key]["entity_id"], raw[key]["region"] or "") for key in WITHDRAWN_PICKUPS
+        }
+    visible = PICKUP_CONTROLS if repaired else raw.keys()
+    batch = repo.get_evidence_many(sorted(raw))
+    assert batch.keys() == visible
+    for key in raw:
+        assert repo.get_evidence(key) == batch.get(key)
+        if key in visible:
+            assert batch[key] == {"evidence_type": "acquisition", **raw[key]}
+    grouped = repo.acquisitions_for_entities({row["entity_id"] for row in raw.values()})
+    observed = [(member, row["acquisition_id"]) for member, rows in grouped.items()
+                for row in rows if row["acquisition_id"] in raw]
+    assert sorted(observed) == sorted((raw[key]["entity_id"], key) for key in visible)
 
 
 def _corrected(repo: ReadOnlyRepository, raw: _Rows) -> _Rows:
     plan = active_repairs(repo)
-    assert plan is not None and plan.excluded == _AWARDS.keys()
+    assert plan is not None and plan.excluded == _AWARDS.keys() | MISPLACED_SHOPS | WITHDRAWN_PICKUPS
+    assert not raw.keys() & MISPLACED_SHOPS
     assert plan.replacements.keys() == _AWARDS.keys()
     assert len(plan.by_id) == len(plan.by_entity) == 10
     visible = raw.copy()
@@ -178,7 +231,11 @@ def test_current_acquisition_reads_bind_only_reviewed_rewards_and_restore_both_r
         pair = LocalRepairPair(repo, detail)
         members = {"er:" + k.rpartition(":er:")[2] for k in (*_RETAINED, *_AWARDS.values())}
         assert len(members) == 16
-        raw = {db: _raw(db, members) for db in (repo, detail)}
+        raw, pickups = {}, {}
+        for db in (repo, detail):
+            raw[db], pickups[db] = _raw(db, members)
+        assert pickups[detail].keys() == pickups[repo].keys()
+        assert all(pickups[detail][k] == dict(row, build_id=detail.build_id) for k, row in pickups[repo].items())
         # The unregistered exchange is preserved only in audit rows, independently of reward corrections.
         baseline = {
             db: {key: row for key, row in rows.items() if key != _FALSE_EXCHANGE} for db, rows in raw.items()
@@ -189,6 +246,7 @@ def test_current_acquisition_reads_bind_only_reviewed_rewards_and_restore_both_r
             )
             assert raw[db][_FALSE_EXCHANGE]["acquisition_type"] == "remembrance_exchange"
             assert active_repairs(db) is None
+            _check_pickups(db, pickups[db], repaired=False)
             _check_reads(db, baseline[db], set(raw[db]))
         _check_details(reader, baseline[detail])
         _check_regional_search(channel, baseline[repo])
@@ -197,12 +255,14 @@ def test_current_acquisition_reads_bind_only_reviewed_rewards_and_restore_both_r
             assert visible[repo].keys() == visible[detail].keys()
             for db in (repo, detail):
                 _check_reads(db, visible[db], raw[db].keys() | visible[db].keys())
-                assert _raw(db, members) == raw[db]
+                _check_pickups(db, pickups[db], repaired=True)
+                assert _raw(db, members) == (raw[db], pickups[db])
             _check_details(reader, visible[detail])
             _check_regional_search(channel, visible[repo])
         for db in (repo, detail):
             assert active_repairs(db) is None
             _check_reads(db, baseline[db], raw[db].keys() | visible[db].keys())
-            assert _raw(db, members) == raw[db]
+            _check_pickups(db, pickups[db], repaired=False)
+            assert _raw(db, members) == (raw[db], pickups[db])
         _check_details(reader, baseline[detail])
         _check_regional_search(channel, baseline[repo])

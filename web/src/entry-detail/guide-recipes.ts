@@ -1,27 +1,21 @@
+import { element as node } from "../dom";
 import type { EntryIdentity, GuideLink } from "../api/types";
 import type { CheckedRecipe } from "../crafting-list-store";
 import { displayEntryNames, t } from "../i18n";
 import { entryHash } from "../router";
-import { batchTotals, ingredient, stillNeeded, type RecipeRows } from "./guide-recipes-math";
+import { batchTotals, ingredient, stillNeeded } from "./guide-recipes-math";
 import { recipeListButton } from "./guide-recipes-list";
 import "./guide-recipes.css";
 
 type Citation = (link: GuideLink) => HTMLDetailsElement;
 
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
-  const el = document.createElement(tag);
-  if (className) el.className = className;
-  if (text) el.textContent = text;
-  return el;
-}
-
-function target(link: GuideLink): HTMLAnchorElement {
+function target(link: CheckedRecipe["rows"][number]["link"]): HTMLAnchorElement {
   const anchor = node("a", "text-link guide-recipe__link", t(link.name_zh, link.name_en));
-  anchor.href = entryHash(link.entity_id) + (link.direction === "incoming" ? "?anchor=section-guide-links" : "");
+  anchor.href = entryHash(link.entity_id) + ("direction" in link && link.direction === "incoming" ? "?anchor=section-guide-links" : "");
   return anchor;
 }
 
-function materialRow(body: HTMLTableSectionElement, row: RecipeRows[number]) {
+function materialRow(body: HTMLTableSectionElement, row: CheckedRecipe["rows"][number]) {
   const tr = body.insertRow();
   const name = node("th");
   name.scope = "row";
@@ -51,7 +45,7 @@ function materialRow(body: HTMLTableSectionElement, row: RecipeRows[number]) {
   return { total, inventory, amount, remaining, name: t(row.link.name_zh, row.link.name_en) };
 }
 
-function calculator(checked: CheckedRecipe): HTMLElement {
+export function recipeCalculator(checked: CheckedRecipe): HTMLElement {
   const { entry, rows } = checked;
   const recipe = node("div", "guide-recipe");
   const output = rows[0]!.output;
@@ -233,13 +227,12 @@ function reverseRecipes(entry: EntryIdentity, links: GuideLink[], title: string,
       if (found) matched++;
       row.hidden = !found || (!expanded && matched > limit);
     }
-    count.textContent = matched
-      ? t(`匹配 ${matched} / ${products.length} 项`, `${matched} of ${products.length} match`)
-      : t("没有匹配的成品。", "No matching items.");
+    count.hidden = !!matched;
+    count.textContent = matched ? "" : t("没有匹配的成品。", "No matching items.");
     more.hidden = matched <= limit;
     more.setAttribute("aria-expanded", String(expanded));
     more.textContent = more.hidden ? "" : expanded ? t("收起列表", "Show fewer")
-      : t(`展开其余 ${matched - limit} 项`, `Show ${matched - limit} more`);
+      : t("展开更多成品", "Show more items");
   };
   search.addEventListener("input", () => { expanded = false; refresh(); });
   more.onclick = event => {
@@ -266,7 +259,7 @@ export function guideRecipes(
   let title = "";
   if (ingredients.length) {
     title = t("制作配方", "Crafting recipe");
-    if (checked) content.append(calculator(checked));
+    if (checked) content.append(recipeCalculator(checked));
     else {
       content.append(node("p", "guide-recipes__incomplete", t(
         "材料或数量尚未核实，暂不计算用量。", "Ingredients or quantities are unconfirmed. Totals are unavailable.",

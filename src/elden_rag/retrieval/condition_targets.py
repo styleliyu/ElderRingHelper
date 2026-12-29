@@ -48,6 +48,13 @@ _JOIN_WORD = r"(?:或(?:者|是)?|和|与|及|以及)"
 _CLASS_JOIN = rf"(?:[、,，]\s*{_JOIN_WORD}?|{_JOIN_WORD}|[&/])"
 _CLASS_TAIL = rf"(?:\s*{_CLASS_JOIN}\s*(?:{_TARGET_NAMES}))"
 _CLASS_LIST = re.compile(rf"(?:{_TARGET_NAMES}){_CLASS_TAIL}+")
+_WEAPON_NAME = "|".join(map(re.escape, sorted(WEAPON_TARGETS, key=len, reverse=True)))
+_WEAPON_LIST = rf"(?:{_WEAPON_NAME})(?:类)?(?:\s*{_CLASS_JOIN}\s*(?:{_WEAPON_NAME})(?:类)?)*"
+_EXCLUDED_CLASSES = re.compile(
+    rf"(?:(?:不要选|不要|不想要|排除|不包括|不含|去掉|别选|除去|除了)\s*(?P<before>{_WEAPON_LIST})"
+    rf"(?:以外|之外|外)?|(?:^|(?<=[\s，,；;]))(?P<after>{_WEAPON_LIST})\s*除外)"
+    r"(?=$|[\s，,；;。？！!?]|的|且|并|但|也)"
+)
 _CLASS_PREFIX = re.compile(rf"^({_TARGET_NAMES})\s*(?=[,，;；]|$)")
 _FINAL = re.compile(rf"({_TARGET_NAMES})(?:是什么|叫什么|有哪些|是哪(?:一)?(?:个|种))?[?？。 ]*$")
 _POSSESSIVE = re.compile(rf"的({_TARGET_NAMES})(?=\s|[?？。]|$)")
@@ -75,12 +82,29 @@ _GROUPS = {"shield": "盾牌", "weapon": "武器", "armor": "防具"}
 
 def explicit_class_spans(text: str) -> tuple[tuple[int, int], ...]:
     """Only an explicit class or plural marker can override a same-named item."""
-    return tuple(match.span() for match in _CLASS_MARKER.finditer(text))
+    return tuple(match.span() for pattern in (_CLASS_MARKER, _EXCLUDED_CLASSES) for match in pattern.finditer(text))
+
+
+def weapon_exclusions(text: str) -> tuple[str, tuple[str, ...]]:
+    """Remove only complete class lists. Named items stay with the subject parser."""
+    excluded = []
+
+    def collect(match: re.Match[str]) -> str:
+        if re.search(r"(?:不|非|不是|没有|或|或者|要么)\s*$", text[:match.start()]):
+            return match[0]
+        excluded.extend(_TARGET_TOKEN.findall(match["before"] or match["after"]))
+        return " "
+
+    remaining = _EXCLUDED_CLASSES.sub(collect, text)
+    return remaining, tuple(dict.fromkeys(excluded))
 
 
 def ungroup_annotations(text: str) -> str:
     """Only parentheses around actual predicates take part in boolean grouping."""
-    return _ANNOTATION.sub(lambda match: " " + match[0][1:-1] + " ", text)
+    text = _ANNOTATION.sub(lambda match: " " + match[0][1:-1] + " ", text)
+    # Keep the original nouns and joins in the display residue. A class union
+    # between two numeric predicates cannot make those predicates alternatives.
+    return _CLASS_LIST.sub(lambda match: " " * len(match[0]), text)
 
 
 def _noun_forms(text: str) -> str:
@@ -136,6 +160,25 @@ class ConditionTarget:
     alternatives: int = 0
     issue: str = ""
     armor_slots: tuple[str, ...] = ()
+
+
+def exclude_weapon_classes(
+    target: ConditionTarget, excluded: tuple[str, ...], *, executable: bool,
+) -> ConditionTarget:
+    """Use the existing positive subtype index so an unrecorded class never passes."""
+    if target.issue:
+        return target
+    if not executable or target.entity_types not in (("weapon",), ("shield",)):
+        return ConditionTarget(issue="排除类型时，请写明武器或盾牌，并加上数值、配置或获取条件。")
+    known = {code for name, codes in WEAPON_TARGETS.items() if _TARGETS[name] == target.entity_types for code in codes}
+    removed = {code for name in excluded for code in WEAPON_TARGETS[name]}
+    if not removed <= known:
+        return ConditionTarget(issue="请分别指定武器或盾牌要排除的类型。")
+    remaining = (set(target.weapon_types) or known) - removed
+    if not remaining:
+        return ConditionTarget(issue="所选类型已全部排除，请调整类别。")
+    label = f"{target.label}（排除{'、'.join(excluded)}）"
+    return ConditionTarget(label, target.entity_types, tuple(sorted(remaining)), target.alternatives)
 
 
 def condition_target(

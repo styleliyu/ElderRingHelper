@@ -49,9 +49,10 @@ function choose(name: string, value: string) {
   select.dispatchEvent(new Event("change"));
 }
 
-function counts(name: string) {
-  return Object.fromEntries([...menu(name).options].map(option =>
-    [option.value, Number(/\((\d+)\)$/.exec(option.text)?.[1])]));
+function choices(name: string) {
+  return Object.fromEntries([...menu(name).options].map(option => [
+    option.value, option.selected ? option.text : Number(/\((\d+)\)$/.exec(option.text)?.[1]),
+  ]));
 }
 
 function toggle() {
@@ -65,24 +66,68 @@ function search(text: string, isComposing = false) {
   return field;
 }
 
+it.each(["zh", "en"] as const)("shows only actual progress in group headings and predictions for alternate filters in %s", locale => {
+  setLocale(locale, false);
+  const en = locale === "en";
+  populate();
+  mount();
+  const entries = host.querySelector<HTMLElement>('.saved-section[data-kind="entry"]')!;
+  const searches = host.querySelector<HTMLElement>('.saved-section[data-kind="search"]')!;
+  const progress = entries.querySelector<HTMLElement>('h2 [role="status"]')!;
+  expect(host.querySelector(".saved-total")).toBeNull();
+  expect(host.querySelector(".saved-context-banner__current")?.textContent).toBe(en ? "2 libraries selected" : "已选 2 个资料库");
+  expect(entries.querySelector("h2")?.firstChild?.textContent).toBe(en ? "Saved entries" : "收藏词条");
+  expect(searches.querySelector("h2")?.textContent).toBe(en ? "Saved filters" : "已保存的筛选");
+  expect(searches.querySelector(".saved-section__count")).toBeNull();
+  expect(progress.hidden).toBe(false);
+  expect(progress.textContent).toBe(en ? "2 completed" : "已完成 2");
+  expect(["source", "type", "status"].map(key => menu(key).selectedOptions[0]?.text)).toEqual(
+    en ? ["All libraries", "All types", "All states"] : ["所有资料库", "所有类别", "所有状态"],
+  );
+
+  choose("type", "search");
+  expect(entries.hidden).toBe(true);
+  expect(searches.hidden).toBe(false);
+  expect(visible()).toEqual([["eldenring", "search"]]);
+  expect(choices("type")).toMatchObject({ "": 5, search: en ? "Saved filters" : "已保存的筛选" });
+  expect(progress.textContent).toBe("");
+  expect(progress.hidden).toBe(true);
+  choose("type", "");
+  choose("status", "pending");
+  expect(entries.hidden).toBe(false);
+  expect(searches.hidden).toBe(true);
+  expect(progress.hidden).toBe(true);
+  expect(visible()).toHaveLength(2);
+  expect(choices("status")).toMatchObject({ "": 5, pending: en ? "Pending" : "待完成", completed: 2 });
+  host.querySelector<HTMLButtonElement>(".saved-reset")!.click();
+  expect(progress.hidden).toBe(false);
+  expect(progress.textContent).toBe(en ? "2 completed" : "已完成 2");
+  expect(document.activeElement).toBe(host.querySelector(".saved-find"));
+});
+
 it("counts each multi-library search once and offers progress plus notes under the other filters", () => {
   populate();
   mount();
-  expect(counts("source")).toEqual({ "": 5, eldenring: 3, convergence: 3 });
-  expect(counts("status")).toEqual({ "": 5, pending: 2, completed: 2, notes: 3, "pending-notes": 2, "completed-notes": 1 });
+  expect(visible()).toHaveLength(5);
+  expect(visible().filter(([, id]) => id === "search")).toHaveLength(1);
+  expect(choices("source")).toEqual({ "": "所有资料库", eldenring: 3, convergence: 3 });
+  expect(choices("status")).toEqual({ "": "所有状态", pending: 2, completed: 2, notes: 3, "pending-notes": 2, "completed-notes": 1 });
   choose("status", "completed-notes");
   expect(visible()).toEqual([["eldenring", weapon.id]]);
-  expect(counts("source")).toEqual({ "": 1, eldenring: 1, convergence: 0 });
-  expect(counts("type")).toMatchObject({ "": 1, weapon: 1, npc: 0, search: 0 });
-  expect(host.querySelector(".saved-total")?.textContent).toBe("1 / 5 条");
-  expect(host.querySelector(".saved-section__count")?.textContent).toContain("已完成 1");
+  expect(choices("status")).toMatchObject({ "": 5, "completed-notes": "已完成且有笔记" });
+  expect(choices("source")).toEqual({ "": "所有资料库", eldenring: 1, convergence: 0 });
+  expect(choices("type")).toMatchObject({ "": "所有类别", weapon: 1, npc: 0, search: 0 });
+  expect(host.querySelector(".saved-total")).toBeNull();
+  expect(host.querySelector(".saved-section__count")?.textContent).toBe("已完成 1");
   choose("source", "convergence");
   expect(visible()).toEqual([]);
-  expect(counts("status")).toMatchObject({ completed: 1, "pending-notes": 1, "completed-notes": 0 });
+  expect(choices("source")).toMatchObject({ "": 1, convergence: "法魂" });
+  expect(choices("status")).toMatchObject({ completed: 1, "pending-notes": 1, "completed-notes": "已完成且有笔记" });
   choose("status", "pending-notes");
   expect(visible()).toEqual([["convergence", weapon.id]]);
   choose("type", "weapon");
-  expect(counts("status")).toMatchObject({ "": 1, pending: 1, completed: 0 });
+  expect(choices("status")).toMatchObject({ "": 1, pending: 1, completed: 0, "completed-notes": 0 });
+  expect(menu("type").selectedOptions[0]?.text).toBe("武器");
   expect(host.querySelector(".saved-notes-count")?.textContent).toBe("1");
 });
 
@@ -95,10 +140,13 @@ it("matches normalized words across fields or exclusively in the note without le
   const before = JSON.stringify(localStorage);
   choose("status", "notes");
   const field = search("月隐   夜晚");
+  expect(host.querySelector(".saved-notes-count")?.textContent).toBe("0");
   expect(visible()).toEqual([["eldenring", weapon.id]]);
   toggle().click();
   expect(toggle().getAttribute("aria-pressed")).toBe("true");
   expect(document.activeElement).toBe(field);
+  expect(toggle().textContent).toBe("仅查笔记");
+  expect(host.querySelector(".saved-empty")?.getAttribute("role")).toBe("status");
   expect(visible()).toEqual([]);
   expect(host.querySelector(".saved-empty")?.textContent).toContain("没有匹配");
   search("夜晚 fp ３６");
@@ -116,6 +164,7 @@ it("matches normalized words across fields or exclusively in the note without le
   expect(visible()).toHaveLength(5);
   expect(field.value).toBe("");
   expect(toggle().getAttribute("aria-pressed")).toBe("false");
+  expect(host.querySelector(".saved-notes-count")?.textContent).toBe("3");
 });
 
 it("preserves active filters through IME, then Escape clears only the local keyword", () => {
@@ -151,7 +200,8 @@ it("does not expand a filtered removal to unrelated items, including through und
   expect(visible()).toEqual([]);
   expect(menu("source").value).toBe("convergence");
   expect(menu("type").value).toBe("weapon");
-  expect(counts("source").convergence).toBe(0);
+  expect(choices("source")).toMatchObject({ "": 0, convergence: "法魂" });
+  expect(host.querySelector(".saved-empty h2")?.textContent).toBe("没有匹配的收藏");
   expect(host.querySelector(".saved-changes")?.textContent).toContain("法魂");
   host.querySelector<HTMLButtonElement>(".saved-undo")!.click();
   expect(visible()).toEqual([["convergence", weapon.id]]);
@@ -160,8 +210,9 @@ it("does not expand a filtered removal to unrelated items, including through und
   progress.click();
   expect(document.activeElement).toBe(menu("status"));
   expect(visible()).toEqual([]);
-  expect(counts("status")).toMatchObject({ "pending-notes": 0, "completed-notes": 1 });
+  expect(choices("status")).toMatchObject({ "pending-notes": "待完成且有笔记", "completed-notes": 1 });
   choose("status", "completed-notes");
+  expect(choices("status")["pending-notes"]).toBe(0);
   expect(visible()).toEqual([["convergence", weapon.id]]);
   expect(library.list("eldenring")).toEqual([{ ...npc, note: "原版" }]);
 });
@@ -180,7 +231,7 @@ it("keeps the active note editable until closed and offers reset after its last 
   editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   await vi.waitFor(() => expect(visible()).toEqual([]));
   expect(toggle().hidden).toBe(false);
-  expect(counts("status").notes).toBe(0);
+  expect(choices("status").notes).toBe(0);
   host.querySelector<HTMLButtonElement>(".saved-reset")!.click();
   expect(visible()).toHaveLength(1);
   expect(toggle().hidden).toBe(true);

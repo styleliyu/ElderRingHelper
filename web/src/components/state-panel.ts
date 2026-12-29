@@ -1,3 +1,4 @@
+import { element, textLink } from "../dom";
 export type ViewStateKind = "loading" | "empty" | "error" | "restricted";
 
 export interface ViewState {
@@ -15,31 +16,18 @@ const ICONS: Record<ViewStateKind, string> = {
 };
 
 export function createStatePanel(state: ViewState): HTMLElement {
-  const panel = document.createElement("section");
-  panel.className = `state-panel state-panel--${state.kind}`;
+  const panel = element("section", `state-panel state-panel--${state.kind}`);
   panel.dataset.state = state.kind;
-  panel.setAttribute("aria-live", state.kind === "loading" ? "polite" : "assertive");
-  panel.setAttribute("aria-busy", state.kind === "loading" ? "true" : "false");
+  const loading = state.kind === "loading";
+  panel.setAttribute("aria-live", loading ? "polite" : "assertive");
+  panel.setAttribute("aria-busy", String(loading));
 
-  const icon = document.createElement("span");
-  icon.className = "state-panel__icon";
+  const icon = element("span", "state-panel__icon", ICONS[state.kind]);
   icon.setAttribute("aria-hidden", "true");
-  icon.textContent = ICONS[state.kind];
 
-  const copy = document.createElement("div");
-  const title = document.createElement("h2");
-  title.textContent = state.title;
-  const message = document.createElement("p");
-  message.textContent = state.message;
-  copy.append(title, message);
-
-  if (state.action) {
-    const link = document.createElement("a");
-    link.className = "text-link";
-    link.href = state.action.href;
-    link.textContent = state.action.label;
-    copy.append(link);
-  }
+  const copy = element("div");
+  copy.append(element("h2", undefined, state.title), element("p", undefined, state.message));
+  if (state.action) copy.append(textLink(state.action.href, state.action.label));
 
   panel.append(icon, copy);
   return panel;

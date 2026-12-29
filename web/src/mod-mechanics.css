@@ -1,0 +1,94 @@
+.mod-mechanics {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mod-mechanics .wiki-home__line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .4rem .75rem;
+}
+.mod-mechanics .mod-mechanics__topic {
+  width: auto;
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: 100%;
+  margin-inline-end: auto;
+  padding: .4rem .65rem;
+  font: inherit;
+  font-size: .94rem;
+}
+@media (max-width: 25rem) {
+  .mod-mechanics .mod-mechanics__topic { order: 1; width: 100%; }
+}
+.mod-mechanics > ul {
+  margin: .6rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.mod-mechanics li + li { border-top: 1px solid var(--color-line); }
+.mod-mechanics li > a.mod-mechanics__link {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .28rem;
+  padding-block: .9rem;
+  color: var(--color-ink);
+  text-decoration: none;
+  line-height: 1.6;
+}
+.mod-mechanics__link h3 {
+  margin: 0;
+  color: var(--color-accent-strong);
+  font: 600 1.08rem/1.5 var(--font-display);
+  text-wrap: pretty;
+}
+.mod-mechanics__link p { margin: 0; font-size: .94rem; }
+.mod-mechanics__source, .mod-mechanics__link .mod-mechanics__condition {
+  color: var(--color-muted);
+  font-size: .85rem;
+}
+.mod-mechanics__link:is(:hover, :focus-visible) h3 {
+  text-decoration: underline;
+  text-underline-offset: .22em;
+}
+
+.mod-mechanics-shelf {
+  min-width: 0;
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+.mod-mechanics-shelf .wiki-home__line { flex-wrap: wrap; }
+.mod-mechanics-shelf > [hidden], .mod-mechanics-shelf .wiki-home__line > [hidden] { display: none; }
+.mod-mechanics-shelf select {
+  min-height: 2.65rem;
+  max-width: 100%;
+  padding: .4rem .65rem;
+  font: inherit;
+  font-size: .94rem;
+}
+.mod-mechanics-shelf > ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: .2rem clamp(1rem, 3vw, 2.25rem);
+  list-style: none;
+  padding: 0;
+}
+.wiki-home > .mod-mechanics-shelf > ul { margin-top: .75rem; }
+.mod-mechanics-shelf li { min-width: 0; border-top: 1px solid var(--color-line); }
+.mod-mechanics-shelf li > a.mod-mechanics-shelf__entry {
+  display: grid;
+  gap: .3rem;
+  align-content: start;
+  height: 100%;
+  padding-block: .85rem;
+  text-decoration: none;
+  line-height: 1.55;
+}
+.mod-mechanics-shelf__entry small { font-size: .82rem; }
+.mod-mechanics-shelf__entry h3 { font: 600 1.08rem/1.5 var(--font-display); color: var(--color-accent-strong); }
+.mod-mechanics-shelf__entry p { font-size: .92rem; }
+.mod-mechanics-shelf__entry:is(:hover, :focus-visible) h3 {
+  text-decoration: underline;
+  text-underline-offset: .22em;
+}

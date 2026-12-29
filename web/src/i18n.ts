@@ -51,12 +51,10 @@ export function displayEntryNames(
 ): { primary: string; secondary: string | null } {
   const zh = nameZh?.trim() || "";
   const en = nameEn?.trim() || "";
-  if (activeLocale === "en") {
-    if (en) return { primary: en, secondary: null };
-    return { primary: zh || "Untitled Entry", secondary: null };
-  }
-  if (zh) return { primary: zh, secondary: en && en !== zh ? en : null };
-  return { primary: en || "未命名词条", secondary: null };
+  return {
+    primary: t(zh || en || "未命名词条", en || zh || "Untitled Entry"),
+    secondary: !isEn() && zh && en && en !== zh ? en : null,
+  };
 }
 
 export function localizedName(
@@ -67,29 +65,26 @@ export function localizedName(
 ): string {
   const zh = nameZh?.trim() || "";
   const en = nameEn?.trim() || "";
-  if (activeLocale === "en") return en || zh || fallbackEn;
-  return zh || en || fallbackZh;
+  return t(zh || en || fallbackZh, en || zh || fallbackEn);
 }
 
 export function datasetDisplayLabel(datasetId: string, fallbackZh?: string, fallbackEn?: string): string {
-  if (activeLocale === "en") {
-    if (fallbackEn) return fallbackEn;
-    if (datasetId === "eldenring") return "Base Game";
-    if (datasetId === "convergence") return "Convergence Mod";
-    if (datasetId === "the-hollow-throne") return "The Hollow Throne Mod";
-    return datasetId;
+  const fallback = isEn() ? fallbackEn : fallbackZh;
+  if (fallback && (isEn() || /[\u3400-\u9fff]/u.test(fallback))) return fallback;
+  if (datasetId === "eldenring") return t("游戏原版", "Base Game");
+  if (datasetId === "convergence") return t("法魂 Mod", "Convergence Mod");
+  if (datasetId === "the-hollow-throne") return t("重回巅峰 Mod", "The Hollow Throne Mod");
+  return fallback || datasetId;
+}
+
+function bilingualLabels(pairs: Record<string, readonly [string, string]>) {
+  const zh: Record<string, string> = {};
+  const en: Record<string, string> = {};
+  for (const [key, [chinese, english]] of Object.entries(pairs)) {
+    zh[key] = chinese;
+    en[key] = english;
   }
-  if (datasetId === "eldenring") {
-    return fallbackZh && /[\u3400-\u9fff]/u.test(fallbackZh) ? fallbackZh : "游戏原版";
-  }
-  if (datasetId === "convergence") {
-    return fallbackZh && /[\u3400-\u9fff]/u.test(fallbackZh) ? fallbackZh : "法魂 Mod";
-  }
-  if (datasetId === "the-hollow-throne") {
-    return fallbackZh && /[\u3400-\u9fff]/u.test(fallbackZh) ? fallbackZh : "重回巅峰 Mod";
-  }
-  if (fallbackZh) return fallbackZh;
-  return datasetId;
+  return [zh, en] as const;
 }
 
 export const CATEGORY_LABELS_EN: Record<string, string> = {
@@ -106,6 +101,37 @@ export const CATEGORY_LABELS_EN: Record<string, string> = {
   locations: "Locations",
   items: "Items",
   mechanics: "Mechanics",
+};
+
+export const ENTITY_TYPES = [
+  ["weapon", "武器"],
+  ["ammo", "箭与弩箭"],
+  ["shield", "盾牌"],
+  ["armor", "防具"],
+  ["talisman", "护符"],
+  ["sorcery", "魔法"],
+  ["incantation", "祷告"],
+  ["character", "人物"],
+  ["other_npc", "其他 NPC"],
+  ["npc", "其他 NPC"],
+  ["creature", "生物"],
+  ["boss", "首领"],
+  ["location", "地点"],
+  ["material", "材料"],
+  ["consumable", "消耗品"],
+  ["item", "一般物品"],
+  ["ash_of_war", "战灰"],
+  ["spirit_ash", "骨灰"],
+  ["skill", "战技"],
+  ["class", "职业"],
+  ["mechanic", "机制"],
+] as const;
+
+export const SEARCH_TYPE_LABELS_ZH: Record<string, string> = Object.fromEntries(ENTITY_TYPES);
+
+export const ENTRY_TYPE_LABELS_ZH: Record<string, string> = {
+  ...SEARCH_TYPE_LABELS_ZH,
+  npc: "人物与生物", ammo: "弹药", spell: "法术", item: "物品",
 };
 
 export const ENTITY_TYPE_LABELS_EN: Record<string, string> = {
@@ -133,115 +159,112 @@ export const ENTITY_TYPE_LABELS_EN: Record<string, string> = {
   mechanic: "Mechanic",
 };
 
-export const WEAPON_TYPE_LABELS_EN: Record<string, string> = {
-  1: "Dagger",
-  3: "Straight Sword",
-  5: "Greatsword",
-  7: "Colossal Sword",
-  9: "Curved Sword",
-  11: "Curved Greatsword",
-  13: "Katana",
-  14: "Twinblade",
-  15: "Thrusting Sword",
-  16: "Heavy Thrusting Sword",
-  17: "Axe",
-  19: "Greataxe",
-  21: "Hammer",
-  23: "Great Hammer",
-  24: "Flail",
-  25: "Spear",
-  28: "Great Spear",
-  29: "Halberd",
-  31: "Reaper",
-  33: "Unarmed",
-  35: "Fist",
-  37: "Claw",
-  39: "Whip",
-  41: "Colossal Weapon",
-  50: "Light Bow",
-  51: "Bow",
-  53: "Greatbow",
-  55: "Crossbow",
-  56: "Ballista",
-  57: "Glintstone Staff",
-  59: "Dual Catalyst",
-  61: "Sacred Seal",
-  65: "Small Shield",
-  67: "Medium Shield",
-  69: "Greatshield",
-  81: "Arrow",
-  83: "Greatarrow",
-  85: "Bolt",
-  86: "Greatbolt",
-  87: "Torch",
-  88: "Hand-to-Hand",
-  89: "Perfume Bottle",
-  90: "Thrusting Shield",
-  91: "Throwing Blade",
-  92: "Backhand Blade",
-  93: "Light Greatsword",
-  94: "Great Katana",
-  95: "Beast Claw",
-};
+export const [WEAPON_TYPE_LABELS_ZH, WEAPON_TYPE_LABELS_EN] = bilingualLabels({
+  1: ["短剑", "Dagger"],
+  3: ["直剑", "Straight Sword"],
+  5: ["大剑", "Greatsword"],
+  7: ["特大剑", "Colossal Sword"],
+  9: ["曲剑", "Curved Sword"],
+  11: ["大曲剑", "Curved Greatsword"],
+  13: ["刀", "Katana"],
+  14: ["双头剑", "Twinblade"],
+  15: ["刺剑", "Thrusting Sword"],
+  16: ["重刺剑", "Heavy Thrusting Sword"],
+  17: ["斧", "Axe"],
+  19: ["大斧", "Greataxe"],
+  21: ["锤", "Hammer"],
+  23: ["大锤", "Great Hammer"],
+  24: ["连枷", "Flail"],
+  25: ["矛", "Spear"],
+  28: ["大矛", "Great Spear"],
+  29: ["戟", "Halberd"],
+  31: ["镰刀", "Reaper"],
+  33: ["徒手", "Unarmed"],
+  35: ["拳头", "Fist"],
+  37: ["钩爪", "Claw"],
+  39: ["软鞭", "Whip"],
+  41: ["特大武器", "Colossal Weapon"],
+  50: ["小弓", "Light Bow"],
+  51: ["长弓", "Bow"],
+  53: ["大弓", "Greatbow"],
+  55: ["弩", "Crossbow"],
+  56: ["弩炮", "Ballista"],
+  57: ["法杖", "Glintstone Staff"],
+  59: ["双施法触媒", "Dual Catalyst"],
+  61: ["圣印记", "Sacred Seal"],
+  65: ["小盾", "Small Shield"],
+  67: ["中盾", "Medium Shield"],
+  69: ["大盾", "Greatshield"],
+  81: ["箭", "Arrow"],
+  83: ["大箭", "Greatarrow"],
+  85: ["弩箭", "Bolt"],
+  86: ["弩炮箭", "Greatbolt"],
+  87: ["火把", "Torch"],
+  88: ["格斗术", "Hand-to-Hand"],
+  89: ["调香瓶", "Perfume Bottle"],
+  90: ["突刺盾", "Thrusting Shield"],
+  91: ["投掷剑", "Throwing Blade"],
+  92: ["反手剑", "Backhand Blade"],
+  93: ["轻大剑", "Light Greatsword"],
+  94: ["大刀", "Great Katana"],
+  95: ["兽爪", "Beast Claw"],
+});
 
-export const MECHANIC_LABELS_EN: Record<string, string> = {
-  physical: "Physical",
-  magic: "Magic",
-  fire: "Fire",
-  lightning: "Lightning",
-  holy: "Holy",
-  strength: "Strength",
-  dexterity: "Dexterity",
-  intelligence: "Intelligence",
-  faith: "Faith",
-  arcane: "Arcane",
-  str: "STR",
-  dex: "DEX",
-  int: "INT",
-  fai: "FAI",
-  arc: "ARC",
-  bleed: "Bleed",
-  blood_loss: "Blood Loss",
-  frost: "Frostbite",
-  poison: "Poison",
-  rot: "Scarlet Rot",
-  scarlet_rot: "Scarlet Rot",
-  sleep: "Sleep",
-  madness: "Madness",
-  death_blight: "Death Blight",
-  strike: "Strike",
-  slash: "Slash",
-  pierce: "Pierce",
-};
+// Keep canonical attributes and aliases in their entry display order.
+const MECHANIC_NAMES = {
+  physical: ["物理", "Physical"],
+  strike: ["打击", "Strike"],
+  slash: ["斩击", "Slash"],
+  pierce: ["突刺", "Pierce"],
+  magic: ["魔力", "Magic"],
+  fire: ["火", "Fire"],
+  lightning: ["雷", "Lightning"],
+  holy: ["圣", "Holy"],
+  strength: ["力气", "Strength"],
+  str: ["力气", "STR"],
+  dexterity: ["灵巧", "Dexterity"],
+  dex: ["灵巧", "DEX"],
+  intelligence: ["智力", "Intelligence"],
+  int: ["智力", "INT"],
+  faith: ["信仰", "Faith"],
+  fai: ["信仰", "FAI"],
+  arcane: ["感应", "Arcane"],
+  arc: ["感应", "ARC"],
+  bleed: ["出血", "Bleed"],
+  blood_loss: ["出血", "Blood Loss"],
+  frost: ["冻伤", "Frostbite"],
+  poison: ["中毒", "Poison"],
+  scarlet_rot: ["猩红腐败", "Scarlet Rot"],
+  rot: ["腐败", "Scarlet Rot"],
+  sleep: ["催眠", "Sleep"],
+  madness: ["发狂", "Madness"],
+  death_blight: ["死亡咒死", "Death Blight"],
+} as const;
+export const [MECHANIC_LABELS_ZH, MECHANIC_LABELS_EN] = bilingualLabels(MECHANIC_NAMES);
 
-export const AFFINITY_LABELS_EN: Record<string, string> = {
-  standard: "Standard",
-  heavy: "Heavy",
-  keen: "Keen",
-  quality: "Quality",
-  fire: "Fire",
-  flame_art: "Flame Art",
-  lightning: "Lightning",
-  sacred: "Sacred",
-  magic: "Magic",
-  cold: "Cold",
-  poison: "Poison",
-  blood: "Blood",
-  occult: "Occult",
-  // Convergence extended affinities (zh key -> English)
-  "普通": "Standard",
-  "厚重": "Heavy",
-  "锋利": "Keen",
-  "优质": "Quality",
-  "火焰": "Fire",
-  "焰术": "Flame Art",
-  "雷电": "Lightning",
-  "神圣": "Sacred",
-  "魔力": "Magic",
-  "寒冷": "Cold",
-  "毒": "Poison",
-  "血": "Blood",
-  "神秘": "Occult",
+// Order follows the numeric affinity IDs used by dataset comparisons.
+export const AFFINITIES = [
+  ["standard", "普通", "Standard"],
+  ["heavy", "厚重", "Heavy"],
+  ["keen", "锋利", "Keen"],
+  ["quality", "优质", "Quality"],
+  ["fire", "火焰", "Fire"],
+  ["flame_art", "焰术", "Flame Art"],
+  ["lightning", "雷电", "Lightning"],
+  ["sacred", "神圣", "Sacred"],
+  ["magic", "魔力", "Magic"],
+  ["cold", "寒冷", "Cold"],
+  ["poison", "毒", "Poison"],
+  ["blood", "血", "Blood"],
+  ["occult", "神秘", "Occult"],
+] as const;
+
+export const AFFINITY_LABELS_ZH: Record<string, string> = Object.fromEntries(
+  AFFINITIES.map(([key, zh]) => [key, zh]),
+);
+
+export const AFFINITY_ZH_TO_EN: Record<string, string> = {
+  ...Object.fromEntries(AFFINITIES.map(([, zh, en]) => [zh, en])),
   "辉石": "Glint",
   "龙人": "Dragonkin",
   "重力": "Gravity",
@@ -261,28 +284,14 @@ export const AFFINITY_LABELS_EN: Record<string, string> = {
   "密契": "Mystic",
 };
 
-export const AFFINITY_LABELS_ZH: Record<string, string> = {
-  standard: "普通",
-  heavy: "厚重",
-  keen: "锋利",
-  quality: "优质",
-  fire: "火焰",
-  flame_art: "焰术",
-  lightning: "雷电",
-  sacred: "神圣",
-  magic: "魔力",
-  cold: "寒冷",
-  poison: "毒",
-  blood: "血",
-  occult: "神秘",
+export const AFFINITY_LABELS_EN: Record<string, string> = {
+  ...Object.fromEntries(AFFINITIES.map(([key, , en]) => [key, en])),
+  ...AFFINITY_ZH_TO_EN,
 };
 
 export function localizeAffinity(raw: string): string {
   const key = raw.replace(/^affinity:/, "").trim();
-  if (activeLocale === "en") {
-    return AFFINITY_LABELS_EN[key] ?? AFFINITY_ZH_TO_EN[key] ?? key;
-  }
-  return AFFINITY_LABELS_ZH[key] ?? key;
+  return (isEn() ? AFFINITY_LABELS_EN : AFFINITY_LABELS_ZH)[key] ?? key;
 }
 
 export const FACET_LABELS_EN: Record<string, string> = {
@@ -317,23 +326,25 @@ export const FACET_LABELS_EN: Record<string, string> = {
   unknown: "Other",
 };
 
-export const STAT_FILTER_LABELS_EN: Record<string, string> = {
-  "requirements.strength": "Strength Req",
-  "requirements.dexterity": "Dexterity Req",
-  "requirements.intelligence": "Intelligence Req",
-  "requirements.faith": "Faith Req",
-  "requirements.arcane": "Arcane Req",
-  weight: "Weight",
-  fp_cost: "FP Cost",
-  stamina_cost: "Stamina Cost",
-  "status_buildup.bleed": "Bleed Buildup",
-  "status_buildup.frost": "Frostbite Buildup",
-  "status_buildup.poison": "Poison Buildup",
-  "status_buildup.scarlet_rot": "Scarlet Rot Buildup",
-  "status_buildup.sleep": "Sleep Buildup",
-  "status_buildup.madness": "Madness Buildup",
-  "status_buildup.death_blight": "Death Blight Buildup",
-};
+// Some filter names differ from the terms on detailed stat cards.
+const FILTER_NAMES_ZH: Record<string, string> = { strength: "力量", sleep: "睡眠", death_blight: "死亡" };
+
+function statFilters(prefix: string, keys: (keyof typeof MECHANIC_NAMES)[], zhSuffix: string, enSuffix: string) {
+  return Object.fromEntries(keys.map(key => {
+    const [zh, en] = MECHANIC_NAMES[key];
+    return [prefix + "." + key, [(FILTER_NAMES_ZH[key] ?? zh) + zhSuffix, en + enSuffix] as const];
+  }));
+}
+
+export const [STAT_FILTER_LABELS_ZH, STAT_FILTER_LABELS_EN] = bilingualLabels({
+  ...statFilters("requirements", ["strength", "dexterity", "intelligence", "faith", "arcane"], "需求", " Req"),
+  weight: ["重量", "Weight"],
+  fp_cost: ["专注值消耗", "FP Cost"],
+  stamina_cost: ["精力消耗", "Stamina Cost"],
+  ...statFilters("status_buildup", [
+    "bleed", "frost", "poison", "scarlet_rot", "sleep", "madness", "death_blight",
+  ], "累积", " Buildup"),
+});
 
 export const MOD_DIFF_BADGE_LABELS_EN: Record<string, string> = {
   added: "Mod Added",
@@ -391,82 +402,63 @@ export const DIFF_FIELD_LABELS_EN: Record<string, string> = {
   swordArtsParamId: "Bound Skill ID",
 };
 
-export const RELATION_LABELS_EN: Record<string, string> = {
-  same_identity: "Same Identity",
-  child_of: "Child Of",
-  sibling_of: "Sibling Of",
-  spouse_of: "Spouse Of",
-  consort_of: "Consort Of",
-  friend_of: "Friend Of",
-  companion_of: "Companion Of",
-  serves: "Serves",
-  hostile_to: "Hostile To",
-  allied_with: "Allied With",
-  family_of: "Family Of",
-  associated_with: "Associated With",
-  mentor_of: "Mentor Of",
-  quest_associated_with: "Quest Associated",
-  key_event_co_participant: "Shared Key Event",
-};
+export const [RELATION_LABELS_ZH, RELATION_LABELS_EN] = bilingualLabels({
+  same_identity: ["同一身份", "Same Identity"],
+  child_of: ["子女", "Child Of"],
+  sibling_of: ["手足", "Sibling Of"],
+  spouse_of: ["配偶", "Spouse Of"],
+  consort_of: ["伴侣", "Consort Of"],
+  friend_of: ["朋友", "Friend Of"],
+  companion_of: ["同伴", "Companion Of"],
+  serves: ["侍奉", "Serves"],
+  hostile_to: ["敌对", "Hostile To"],
+  allied_with: ["结盟", "Allied With"],
+  family_of: ["亲属", "Family Of"],
+  associated_with: ["相关", "Associated With"],
+  mentor_of: ["指导", "Mentor Of"],
+  quest_associated_with: ["支线关联", "Quest Associated"],
+  key_event_co_participant: ["共同参与关键事件", "Shared Key Event"],
+});
 
-export const ACQUISITION_LABELS_EN: Record<string, string> = {
-  pickup: "Pickup",
-  author_guide: "Author’s Guide",
-  map_lot: "World Pickup",
-  chest: "Chest",
-  merchant: "Merchant",
-  enemy_drop: "Enemy Drop",
-  boss_reward: "Boss Reward",
-  remembrance_exchange: "Remembrance Exchange",
-  dragon_communion_exchange: "Dragon Communion Exchange",
-  ash_duplication: "Ash of War Duplication",
-  quest_reward: "Quest Reward",
-  crafting: "Crafting",
-  starting_equipment: "Starting Equipment",
-  unknown: "Acquisition Clue",
-  drop: "Enemy Drop",
-  purchase: "Purchase",
-  reward: "Reward",
-  quest: "Quest",
-  starting: "Starting Gear",
-};
+export const [ACQUISITION_LABELS_ZH, ACQUISITION_LABELS_EN] = bilingualLabels({
+  boss_reward: ["首领奖励", "Boss Reward"],
+  chest: ["宝箱", "Chest"],
+  crafting: ["制作", "Crafting"],
+  enemy_drop: ["敌人掉落", "Enemy Drop"],
+  author_guide: ["作者说明", "Author’s Guide"],
+  merchant: ["购买", "Merchant"],
+  pickup: ["拾取", "Pickup"],
+  map_lot: ["地图拾取", "World Pickup"],
+  quest_reward: ["支线奖励", "Quest Reward"],
+  remembrance_exchange: ["追忆兑换", "Remembrance Exchange"],
+  dragon_communion_exchange: ["龙飨兑换", "Dragon Communion Exchange"],
+  ash_duplication: ["战灰复制", "Ash of War Duplication"],
+  unknown: ["其他获取方式", "Acquisition Clue"],
+  starting_equipment: ["初始装备", "Starting Equipment"],
+  starting: ["初始装备", "Starting Gear"],
+  drop: ["敌人掉落", "Enemy Drop"],
+  purchase: ["购买", "Purchase"],
+  reward: ["奖励", "Reward"],
+  quest: ["任务", "Quest"],
+});
 
-export const QUEST_TRANSITION_LABELS_EN: Record<string, string> = {
-  normal: "Next Step",
-  optional: "Optional Branch",
-  exclusive: "Exclusive Branch",
-  failure: "Failure Branch",
-  terminal: "Quest End",
-};
+export const [SKILL_CLASSIFICATION_LABELS_ZH, SKILL_CLASSIFICATION_LABELS_EN] = bilingualLabels({
+  dedicated: ["专属战技", "Unique Skill"],
+  shared: ["通用战技", "Standard Skill"],
+  unresolved: ["待确认", "Unconfirmed"],
+});
 
-export const SKILL_CLASSIFICATION_LABELS_EN: Record<string, string> = {
-  dedicated: "Unique Skill",
-  shared: "Standard Skill",
-  unresolved: "Unconfirmed",
-};
-
-export const ENEMY_PHASE_LABELS_EN: Record<string, string> = {
-  boss_phase_1: "Phase 1",
-  boss_phase_2: "Phase 2",
-  beast_clergyman: "Beast Clergyman",
-  black_blade: "Maliketh, the Black Blade",
-  blade_of_miquella: "Phase 1 · Blade of Miquella",
-  goddess_of_rot: "Phase 2 · Goddess of Rot",
-  first_elden_lord_phase_1: "Phase 1 · Godfrey",
-  hoarah_loux: "Phase 2 · Hoarah Loux",
-  first_elden_lord_phase_2: "Golden Shade · Godfrey",
-};
-
-export const CLASS_STAT_LABELS_EN: Record<string, string> = {
-  vigor: "Vigor",
-  mind: "Mind",
-  endurance: "Endurance",
-  strength: "Strength",
-  dexterity: "Dexterity",
-  intelligence: "Intelligence",
-  faith: "Faith",
-  arcane: "Arcane",
-};
+export const [ENEMY_PHASE_LABELS_ZH, ENEMY_PHASE_LABELS_EN] = bilingualLabels({
+  boss_phase_1: ["一阶段", "Phase 1"],
+  boss_phase_2: ["二阶段", "Phase 2"],
+  beast_clergyman: ["野兽祭司", "Beast Clergyman"],
+  black_blade: ["黑剑玛利喀斯", "Maliketh, the Black Blade"],
+  blade_of_miquella: ["一阶段 · 米凯拉的锋刃", "Phase 1 · Blade of Miquella"],
+  goddess_of_rot: ["二阶段 · 腐败女神", "Phase 2 · Goddess of Rot"],
+  first_elden_lord_phase_1: ["一阶段 · 葛孚雷", "Phase 1 · Godfrey"],
+  hoarah_loux: ["二阶段 · 荷莱·露", "Phase 2 · Hoarah Loux"],
+  first_elden_lord_phase_2: ["黄金幻影 · 葛孚雷", "Golden Shade · Godfrey"],
+});
 
 export const CLASS_GEAR_SLOT_LABELS_EN: Record<string, string> = {
   right_hand: "Right Hand",
@@ -490,15 +482,6 @@ export const CLASS_GEAR_SLOT_LABELS_EN: Record<string, string> = {
   "腿甲": "Legs",
   "初始法术": "Starting Spell",
   "携带道具": "Starting Item",
-};
-
-export const GEOGRAPHY_GROUP_LABELS_EN: Record<string, string> = {
-  region: "Region",
-  contains: "Sub-locations",
-  item: "Items Found Here",
-  location: "Related Locations",
-  quest: "Related Questlines",
-  enemy: "Enemies Here",
 };
 
 export const GEOGRAPHY_NOTES_EN: Record<string, string> = {
@@ -607,39 +590,6 @@ export const ITEM_CATEGORY_LABELS_EN: Record<string, string> = {
   "items.spell_runes": "Spell Runes",
   "items.relics": "Relics",
   "items.unresolved": "Uncategorized",
-};
-
-export const AFFINITY_ZH_TO_EN: Record<string, string> = {
-  "普通": "Standard",
-  "厚重": "Heavy",
-  "锋利": "Keen",
-  "优质": "Quality",
-  "火焰": "Fire",
-  "焰术": "Flame Art",
-  "雷电": "Lightning",
-  "神圣": "Sacred",
-  "魔力": "Magic",
-  "寒冷": "Cold",
-  "毒": "Poison",
-  "血": "Blood",
-  "神秘": "Occult",
-  "辉石": "Glint",
-  "龙人": "Dragonkin",
-  "重力": "Gravity",
-  "黄金": "Golden",
-  "龙装": "Draconic",
-  "野兽": "Bestial",
-  "黑夜": "Night",
-  "熔岩": "Lava",
-  "癫狂": "Frenzy",
-  "死亡": "Death",
-  "狩猎神祇": "Godslayer",
-  "冰霜": "Frost",
-  "异端": "Aberrant",
-  "血焰": "Bloodflame",
-  "腐败": "Rotten",
-  "风暴": "Storm",
-  "密契": "Mystic",
 };
 
 export const IMAGE_VARIANT_ZH_TO_EN: Record<string, string> = {

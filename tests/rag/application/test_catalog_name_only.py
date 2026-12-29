@@ -105,6 +105,44 @@ def test_original_spelling_member_names_and_literal_boundaries(tmp_path, prepare
         assert catalog.browse(CatalogQuery()) == original
 
 
+@pytest.mark.parametrize("prepared", [False, True])
+def test_width_equivalent_name_fragments_keep_literal_spacing_and_original_alias(tmp_path, prepared):
+    class VariantNames(_Repository):
+        def iter_entities(self):
+            for row in super().iter_entities():
+                if row["entity_id"] == "w2":
+                    row.update(name_zh="银钟长袍（轻装）", name_en="Silver Robe (Altered)")
+                yield row
+
+    repo = VariantNames("银钟护符＋２")
+    if prepared:
+        repo.database_path = tmp_path / "knowledge.sqlite3"
+        with closing(CatalogService(repo)) as builder:
+            builder.write_projection()
+    with closing(CatalogService(repo)) as catalog:
+        assert catalog.prepared == prepared
+        for query in ("长袍（轻装）", "长袍(轻装)", "ＲＯＢＥ （ＡＬＴＥＲＥＤ）"):
+            row, = catalog.browse(_query(query))["items"]
+            assert row["id"] == "w2" and row["name"] == "银钟长袍（轻装）"
+            assert "matched_name" not in row
+            assert catalog.eligible_entity_ids(_query(query, scope="base")) == set()
+        for query in ("护符＋２", "护符+2", "护符＋2"):
+            row, = catalog.browse(_query(query))["items"]
+            assert row["id"] == "w1" and row["matched_name"] == "银钟护符＋２"
+        for query in ("护符+3", "护符 +2", "银钟 护符", "Robe  (Altered)", "长袍(轻 装)"):
+            assert not catalog.browse(_query(query))["items"]
+
+
+def test_number_at_end_of_title_is_not_a_prefix_of_another_grade():
+    repo = _Repository("银露瓶＋１")
+    repo.names["w2"].append(("alias", "银露瓶＋１１"))
+    repo.names["w3"].append(("alias", "银露瓶＋１０"))
+    with closing(CatalogService(repo)) as catalog:
+        assert [item["id"] for item in catalog.browse(_query("银露瓶+1"))["items"]] == ["w1"]
+        assert [item["id"] for item in catalog.browse(_query("露瓶＋１１"))["items"]] == ["w2"]
+        assert catalog.browse(_query("银露瓶+"))["total"] == 3
+
+
 def test_legacy_projection_hints_are_never_display_names(monkeypatch):
     monkeypatch.setattr(
         "elden_rag.application.catalog_builder.build_location_disambiguation",

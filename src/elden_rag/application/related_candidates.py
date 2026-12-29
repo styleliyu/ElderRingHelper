@@ -26,10 +26,18 @@ def quest_projection_candidates(
     repository: ReadOnlyRepository,
     build_id: str,
     limit: int,
+    public_only: bool = False,
 ) -> tuple[Candidate, ...]:
     """Read the bounded quest projection without entering the old indexes."""
 
     if plan.request is None:
+        return ()
+    # The same local index may serve public and private requests concurrently.
+    public_only = (
+        public_only or repository.public_only
+        or not getattr(plan.request, "allow_local_descriptions", True)
+    )
+    if public_only and "quest_step_order" in plan.diagnostics:
         return ()
     # An explicit non-character filter is a caller boundary.  Inferred
     # entity types remain eligible because a location/stage query should
@@ -53,12 +61,17 @@ def quest_projection_candidates(
     if not terms:
         return ()
     try:
-        rows = search(
-            terms,
-            scope=plan.content_scope,
-            limit=limit,
-        )
+        if public_only:
+            rows = search(terms, scope=plan.content_scope, limit=limit, public_only=True)
+            rows = tuple(
+                row for row in rows or ()
+                if isinstance(row, Mapping) and row.get("visibility") == "public_only"
+            )
+        else:
+            rows = search(terms, scope=plan.content_scope, limit=limit)
     except TypeError:
+        if public_only:
+            return ()
         # Keep injected read-only test repositories compatible with the
         # small pre-P4 method shape while the real repository remains
         # explicit about scope and the hard candidate cap.
@@ -109,9 +122,7 @@ def quest_projection_candidates(
                 diagnostics={
                     "entity_type": "character",
                     "quest_projection": True,
-                    "quest_visibility": "public_only"
-                    if repository.public_only
-                    else "local_only",
+                    "quest_visibility": "public_only" if public_only else "local_only",
                     "quest_matches": matches,
                     "quest_source_refs": source_refs,
                     "quest_evidence_levels": evidence_levels,

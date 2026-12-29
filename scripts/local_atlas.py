@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 from dataclasses import dataclass, replace
 from hashlib import file_digest
 import json
@@ -240,7 +241,33 @@ class Atlas:
             dest.rename(target)
 
 
-def warm_catalogs(app) -> None:
+def _warm_vanilla_routes(app) -> None:
+    state = app.state
+    pair = getattr(state, "repair_pair", None)
+    if ("ELDEN_RAG_PUBLIC_BASE_URL" in os.environ or state.dataset_id != "eldenring" or pair is None
+            or getattr(state.knowledge_facade, "search_service", None) is not state.search_service
+            or state.search_service.repository is not pair.search
+            or getattr(state.detail_projection_service, "repository", None) is not pair.detail
+            or state.catalog_service.repository is not pair.detail or not pair.still_mounted()):
+        raise PermissionError
+
+    from fastapi.testclient import TestClient
+
+    # Run the normal request gates, leaving startup and shutdown to Uvicorn.
+    with closing(TestClient(
+        app, base_url="http://127.0.0.1", client=("127.0.0.1", 0), follow_redirects=False,
+    )) as client:
+        response = client.get("/v1/map/routes", params={"limit": 1})
+        response.raise_for_status()
+        page = response.json()
+    if (page.get("dataset_id") != "eldenring" or page.get("build_id") != pair.detail.build_id
+            or page.get("availability") != "available" or not page.get("items")
+            or state.repair_pair is not pair or not pair.revision or not pair.still_mounted()
+            or pair.for_request() is not pair):
+        raise RuntimeError
+
+
+def warm_catalogs(app, *, local_map: bool = False) -> None:
     from elden_rag.interfaces.entry_suggestions import prepare_entry_suggestions
     from elden_rag.retrieval.base import SearchRequest
 
@@ -253,13 +280,24 @@ def warm_catalogs(app) -> None:
             sample = next(name for name in catalog.article_names.values() if name and len(name) <= 100)
             service.search(SearchRequest(query=sample, limit=1, limit_per_group=1))
             prepare_entry_suggestions(mounted)
-            print(f"Ready {key} ({catalog.summary()['total']} entries)", flush=True)
+            total = catalog.summary()["total"]
         except Exception as exc:
             print(f"Could not prime {key} ({type(exc).__name__})", file=sys.stderr)
+            continue
+        scope = ""
+        if local_map and mounted is app and key == "eldenring":
+            try:
+                _warm_vanilla_routes(app)
+            except Exception as exc:
+                print(f"Could not prime local map ({type(exc).__name__})", file=sys.stderr)
+            else:
+                scope = " [local map warmed]"
+        print(f"Ready {key} ({total} entries){scope}", flush=True)
 
 
 def serve(
-    atlas: Atlas, port: int, state: Path, data: Path, *, strict: bool, warm: bool, visual_root: Path | None = None,
+    atlas: Atlas, port: int, state: Path, data: Path, *, strict: bool, warm: bool,
+    visual_root: Path | None = None, warm_local_map: bool = False,
 ) -> None:
     import uvicorn
     from elden_rag.application.search_service import SearchService
@@ -305,13 +343,13 @@ def serve(
         if app.state.dataset_mount_errors:
             print("Unavailable datasets", app.state.dataset_mount_errors, file=sys.stderr)
         if warm:
-            warm_catalogs(app)
+            warm_catalogs(app, local_map=warm_local_map)
         print(f"Local preview http://127.0.0.1:{port}/ui/", flush=True)
         uvicorn.run(app, host="127.0.0.1", port=port, access_log=False)
 
 
 def main() -> None:
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = cli.add_mutually_exclusive_group(required=True)
     mode.add_argument("--tree", type=Path, help="Existing seven-library reader tree")
     mode.add_argument("--bundle", type=Path, help="A private bundle created with --stage")
@@ -324,7 +362,9 @@ def main() -> None:
     cli.add_argument("--data-root", type=Path)
     cli.add_argument("--state", type=Path)
     cli.add_argument("--port", type=int, default=8765)
-    cli.add_argument("--cold", action="store_true", help="Skip local index warmup for cold-start measurements")
+    warmup = cli.add_mutually_exclusive_group()
+    warmup.add_argument("--cold", action="store_true", help="Skip local index warmup for cold-start measurements")
+    warmup.add_argument("--warm-local-map", action="store_true", help="Also prime the base map for a private local reader")
     cli.add_argument("--strict", action="store_true", help="Abort if any registered library cannot be mounted")
     args = cli.parse_args()
     ui = args.ui.resolve(strict=True) if args.ui else None
@@ -350,9 +390,11 @@ def main() -> None:
             for mode in VISUAL_FILES:
                 shutil.copytree(atlas.inputs / mode, transient / mode)
             atlas.add_visuals(transient, args.visual_index)
-            serve(atlas, args.port, state, data, strict=args.strict, warm=not args.cold, visual_root=transient)
+            serve(atlas, args.port, state, data, strict=args.strict, warm=not args.cold,
+                  visual_root=transient, warm_local_map=args.warm_local_map)
         return
-    serve(atlas, args.port, state, data, strict=args.strict, warm=not args.cold)
+    serve(atlas, args.port, state, data, strict=args.strict, warm=not args.cold,
+          warm_local_map=args.warm_local_map)
 
 
 if __name__ == "__main__":

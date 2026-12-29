@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from elden_rag.domain.acquisition import DISPUTED_PLACE_MEMBERS, disputed_acquisition_field
 from elden_rag.retrieval.base import (
     Candidate,
     SearchRequest,
@@ -26,9 +27,11 @@ from elden_rag.retrieval.base import (
     content_scope_allows,
     normalize_query,
     numeric_bounds_allow,
+    shared_game_search,
 )
 from elden_rag.retrieval.ranking import RankingConfig, load_ranking_config
 from elden_rag.retrieval.readers import StructuredReader
+from elden_rag.retrieval.weight_evidence import verified_weight_tags
 from elden_rag.retrieval.conditions import NumericPredicate
 
 
@@ -123,22 +126,68 @@ def _compact(value: Any) -> str:
 
 
 def _field_matches(query: str, value: Any, translations: frozenset[str] = frozenset()) -> bool:
-    normalized = _norm(value)
-    normalized_query = _norm(query)
-    if not normalized or not normalized_query:
-        return False
-    if normalized in normalized_query or normalized_query in normalized:
-        return True
-    return any(
-        term
-        and (
-            _norm(term) in normalized_query
-            or normalized_query in _norm(term)
-            or _norm(term) in normalized
-            or normalized in _norm(term)
-        )
-        for term in translations
-    )
+    """An explicit tag filter must name the field or one of its aliases."""
+    key, field = _norm(query), _norm(value)
+    return bool(key and field and (key == field or key in translations))
+
+
+def _tag_matcher(terms: Mapping[str, frozenset[str]]) -> Callable[[str], frozenset[str]]:
+    # Match the longest alias in each family, e.g. "black flame" before "flame".
+    names = {alias: key for key, aliases in terms.items() for alias in aliases}
+    patterns = [
+        rf"(?<![a-z0-9_]){re.escape(name)}(?![a-z0-9_])" if name.isascii() else re.escape(name)
+        for name in sorted(names, key=len, reverse=True)
+    ]
+    matcher = re.compile("|".join(patterns))
+
+    @lru_cache(maxsize=1024)
+    def matches(query: str) -> frozenset[str]:
+        return frozenset(names[match[0]] for match in matcher.finditer(query))
+
+    return matches
+
+
+_query_themes = _tag_matcher(_THEME_TERMS)
+_query_relations = _tag_matcher(_RELATION_TERMS)
+
+
+def theme_relation(value: str | None) -> bool:
+    # fire_buff is a P0 relation without a translated query alias.
+    return bool(value) and (_norm(value) == "fire_buff" or any(
+        _field_matches(value, key, aliases) for key, aliases in _RELATION_TERMS.items()
+    ))
+
+
+def _required_tags(
+    row: Mapping[str, Any], *, theme: str | None, subtype: str | None, relation: str | None,
+) -> list[str] | None:
+    """A single included fact must prove all requested labels."""
+    family, kind, role = (_norm(row.get(key)) for key in ("theme", "subtype", "relation"))
+    hits = []
+    if theme:
+        if _field_matches(theme, family, _THEME_TERMS.get(family, frozenset())):
+            hits.append("theme")
+        elif _field_matches(theme, kind, _THEME_TERMS.get(kind, frozenset())):
+            hits.append("theme.subtype")
+        else:
+            return None
+    if subtype:
+        if not _field_matches(subtype, kind, _THEME_TERMS.get(kind, frozenset())):
+            return None
+        hits.append("theme.subtype")
+    if relation:
+        if not _field_matches(relation, role, _RELATION_TERMS.get(role, frozenset())):
+            return None
+        hits.append("theme.relation")
+    return hits
+
+
+def _acquisition_matches(query: str, value: Any, query_aliases: tuple[str, ...] = ()) -> bool:
+    """Region and site translations belong to the query, not the stored field."""
+    text, field = _norm(query), _norm(value)
+    return bool(text and field and (
+        text in field or field in text or any(_norm(alias) in field for alias in query_aliases)
+    ))
 
 
 def _query_aliases(
@@ -168,10 +217,6 @@ def _query_expansions(request: SearchRequest) -> tuple[str, ...]:
         elif field == "location":
             values.extend(_LOCATION_TERMS.get(_norm(value), ()))
     return tuple(dict.fromkeys(value for value in values if _norm(value)))
-
-
-def _query_has_any(query: str, terms: frozenset[str]) -> bool:
-    return any(_norm(term) in query for term in terms)
 
 
 def _row_text_matches(query: str, values: tuple[Any, ...]) -> bool:
@@ -294,14 +339,27 @@ class _AcquisitionRows:
     original: tuple[Mapping[str, Any], ...]
     hidden: set[int]
     replacements: dict[int, Mapping[str, Any]]
+    method_updates: dict[int, Mapping[str, Any]]
 
     def __getitem__(self, offset: int) -> Mapping[str, Any]:
-        return self.replacements.get(offset, self.original[offset])
+        return self.replacements.get(offset) or self.method_updates.get(offset) or self.original[offset]
 
     def update_postings(self, offsets: set[int], matches: Callable[[Mapping[str, Any]], bool]) -> None:
         # Both the old owner's postings and any changed field tokens must disappear.
         offsets.difference_update(self.hidden, self.replacements)
         offsets.update(index for index, row in self.replacements.items() if matches(row))
+
+    def update_tokens(self, offsets: set[int], tokens: set[str]) -> None:
+        def matches(row: Mapping[str, Any]) -> bool:
+            return any(not tokens.isdisjoint(_index_tokens(value)) for value in _index_row_values(row))
+
+        self.update_postings(offsets, matches)
+        # Method codes are single ASCII tokens. All owner, region and site postings remain valid.
+        for index, row in self.method_updates.items():
+            if row.get("acquisition_type") in tokens:
+                offsets.add(index)
+            elif index in offsets and self.original[index].get("acquisition_type") in tokens and not matches(row):
+                offsets.remove(index)
 
 
 class StructuredRetriever:
@@ -735,6 +793,58 @@ class StructuredRetriever:
             and numeric_bounds_allow(row, request.filters)
         )
 
+    def _public_theme(self, row: Mapping[str, Any]) -> Mapping[str, Any]:
+        if row.get("fact_type") != "theme_tag":
+            return row
+        if row.get("basis") == "game_text":
+            return {}
+        # P0 derives the fire subtype from title + description even for parameter facts.
+        # The damage remains valid. Only a visible title can support a special subtype.
+        subtype = row.get("subtype")
+        if (row.get("basis") == "structured_mechanism" and row.get("theme") == "fire"
+                and subtype in _THEME_TERMS and subtype != "fire"):
+            entity = self._entities.get(row["entity_id"], {})
+            if not any(subtype in _query_themes(_norm(entity.get(k))) for k in ("name_zh", "name_en")):
+                return {**row, "subtype": None}
+        return row
+
+    def eligible_theme_entities(
+        self, request: SearchRequest, explicit: StructuredFilters,
+    ) -> frozenset[str] | None:
+        """Apply caller-selected themes to every channel, including exact names."""
+        shared = shared_game_search(request, self.repository)
+        facts = [(row, self._public_theme(row) if shared else row) for row in self._facts
+                 if row.get("fact_type") == "theme_tag" and row.get("include_in_build")]
+
+        def known_tag(value: str, field: str, terms: Mapping[str, frozenset[str]]) -> bool:
+            keys = set(terms) | {_norm(view.get(field)) for _, view in facts if view}
+            return any(_field_matches(value, key, terms.get(key, frozenset())) for key in keys)
+
+        # Subtype also carries non-theme classes. Include dataset-specific
+        # labels even when no translation is registered for them.
+        subtype = explicit.subtype
+        owner_type = None
+        if subtype and not known_tag(subtype, "subtype", _THEME_TERMS):
+            owner_type = _norm(subtype)
+            subtype = None
+        selected_relation = shared and theme_relation(explicit.relation)
+        if not explicit.theme and not subtype and not selected_relation:
+            return None
+        if request.stat_context == "pvp":
+            return frozenset()
+        relation = explicit.relation
+        if relation and not selected_relation and not known_tag(relation, "relation", _RELATION_TERMS):
+            relation = None
+        matched = (
+            row for row, view in facts
+            if view and (owner := self._eligible(request, row["entity_id"])) is not None
+            and (not owner_type or owner_type == owner["entity_type"])
+            and _required_tags(view, theme=explicit.theme, subtype=subtype, relation=relation)
+        )
+        if request.filters._named_shared_weight:
+            return frozenset(self._weight_tags(request, tuple(matched)))
+        return frozenset(row["entity_id"] for row in matched)
+
     def matching_configurations(
         self, request: SearchRequest, branches: tuple[tuple[NumericPredicate, ...], ...],
     ) -> dict[str, tuple[dict[str, Any], ...]]:
@@ -769,26 +879,67 @@ class StructuredRetriever:
         # Cache only immutable source positions. Visibility may change between requests.
         return {row["acquisition_id"]: i for i, row in enumerate(self._acquisitions)}
 
+    @cached_property
+    def _disputed_place_fields(self) -> dict[int, str]:
+        """Bind compact postings to the complete source rows once per immutable repository."""
+        repo = self.repository
+        if (getattr(repo, "public_only", False) or getattr(repo, "is_mod_guide", False)
+                or getattr(repo, "_overlay_mode", False)):
+            return {}
+        by_entity = self._row_indexes["acquisitions"]["by_entity"]
+        offsets = {i for eid in DISPUTED_PLACE_MEMBERS for i in by_entity.get(eid, ())}
+        if not offsets:
+            return {}
+        lookup = getattr(repo, "acquisitions_for_entities", None)
+        if callable(lookup):
+            records = (row for batch in lookup(sorted(DISPUTED_PLACE_MEMBERS)).values() for row in batch)
+        else:
+            records = repo.iter_acquisitions()
+        # The first request might already have corrected the acquisition method.
+        if repairs := getattr(repo, "acquisition_repairs", None):
+            records = map(repairs.original, records)
+        conflicts = {row["acquisition_id"]: (row, field) for row in records
+                     if (field := disputed_acquisition_field(row))}
+        disputed = {}
+        # Older compact rows can omit verification fields. An explicit disagreement
+        # with the full record must never override a later review or a concrete place.
+        for i in offsets:
+            row = self._acquisitions[i]
+            if conflict := conflicts.get(row["acquisition_id"]):
+                source, field = conflict
+                if all(value == source.get(key) for key, value in row.items()):
+                    disputed[i] = field
+        return disputed
+
     def _acquisition_rows(self) -> _AcquisitionRows:
         visibility = getattr(self.repository, "acquisition_visibility", None)
         if visibility is None:
             visibility = (None, getattr(self.repository, "excluded_acquisition_ids", ()))
         repairs, excluded = visibility
-        hidden: set[int] = set()
-        replacements: dict[int, Mapping[str, Any]] = {}
+        rows = _AcquisitionRows(self._acquisitions, set(), {}, {})
         if repairs is not None:
-            for old_id in repairs.replacements:
+            # A menu can keep its owner and ID while changing both region and location tokens.
+            for old_id in (*repairs.replacements, *repairs.merchant_updates, *repairs.method_updates,
+                           *repairs.withheld_merchant_places, *repairs.withheld_pickups):
                 offset = self._acquisition_offsets.get(old_id)
                 if offset is None:
                     continue
                 row = repairs.project(self._acquisitions[offset])
                 if row["acquisition_id"] not in excluded:
-                    replacements[offset] = row
+                    method_only = old_id in repairs.method_updates or old_id in repairs.withheld_pickups
+                    changed = rows.method_updates if method_only else rows.replacements
+                    changed[offset] = row
         if excluded:
             offsets = self._acquisition_offsets
-            hidden.update(offsets[key] for key in excluded if key in offsets)
-            hidden.difference_update(replacements)
-        return _AcquisitionRows(self._acquisitions, hidden, replacements)
+            rows.hidden.update(offsets[key] for key in excluded if key in offsets)
+            rows.hidden.difference_update(rows.replacements)
+        for offset, field in self._disputed_place_fields.items():
+            original = self._acquisitions[offset]
+            row = rows[offset]
+            if offset not in rows.hidden and row["acquisition_id"] == original["acquisition_id"]:
+                rows.method_updates.pop(offset, None)
+                rows.replacements[offset] = {**row, field: None}
+        return rows
 
     def matching_acquisition_ids(
         self, request: SearchRequest, predicate: Callable[[Mapping[str, Any]], bool],
@@ -797,7 +948,7 @@ class StructuredRetriever:
         matches: dict[str, set[str]] = {}
         rows = self._acquisition_rows()
         allowed = request.allowed_entity_ids
-        if rows.replacements and allowed is not None:
+        if allowed is not None and (rows.replacements or rows.method_updates):
             # Retained pages recheck only their owners. A moved row has no posting under its new owner.
             by_entity = self._row_indexes["acquisitions"]["by_entity"]
             selected = {index for eid in allowed for index in by_entity.get(eid, ())}
@@ -841,6 +992,10 @@ class StructuredRetriever:
             eid = str(row["entity_id"])
             if _norm(row.get("region")) not in region_names or self._eligible(request, eid) is None:
                 continue
+            if request.filters.acquisition_type and not _acquisition_matches(
+                request.filters.acquisition_type, row.get("acquisition_type"),
+            ):
+                continue
             location = _norm(row.get("location"))
             if not location:
                 continue
@@ -874,6 +1029,13 @@ class StructuredRetriever:
             request,
             association_only=association_only,
         )
+        if request.filters._named_shared_weight:
+            # The owner may have survived on a different, independently valid tag.
+            verified = self._weight_tags(request, tuple(
+                row for row in facts if row["entity_id"] in (request.allowed_entity_ids or ())
+                and row.get("fact_type") == "theme_tag" and row.get("include_in_build")
+            ))
+            facts = tuple(row for row in facts if row in verified.get(row["entity_id"], ()))
         for row in facts:
             self._consider_fact(request, row, aggregates)
         for row in acquisitions:
@@ -1084,11 +1246,13 @@ class StructuredRetriever:
         # Preserve entity-owned acquisition rows when a query names the item
         # in addition to a region/location.  This matters for multilingual
         # aliases whose acquisition row stores only English metadata.
+        # A supplied method such as "chest" can also appear in an armor name.
+        method = _norm(request.filters.acquisition_type)
         query_tokens = {
             token
             for value in _query_expansions(request)
             for token in _index_tokens(value)
-            if self._is_entity_anchor_token(token)
+            if token != method and self._is_entity_anchor_token(token)
         }
         anchor_ids = {
             entity_id
@@ -1141,16 +1305,27 @@ class StructuredRetriever:
             "acquisitions": acquisitions,
             "stats": self._stats,
         }
+        indexes = self._row_indexes
+        if self._facts and shared_game_search(request, self.repository):
+            # Keep the original offsets for live weight verification. Hidden postings must
+            # neither seed an owner nor return when expanding a title or numeric match.
+            public = self._build_row_index(tuple(self._public_theme(row) for row in self._facts))
+            indexes = {**indexes, "facts": public}
         for name, rows in rows_by_name.items():
-            index = self._row_indexes[name]
+            index = indexes[name]
             selected: set[int] = set()
             by_token = index["by_token"]
             for token in query_tokens:
                 selected.update(by_token.get(token, ()))
+            if name == "facts":
+                # A translated alias need not appear in the indexed evidence.
+                for text in (request.normalized_query, request.filters.theme, request.filters.subtype,
+                             request.filters.relation):
+                    if text:
+                        for key in _query_themes(_norm(text)) | _query_relations(_norm(text)):
+                            selected.update(by_token.get(key, ()))
             if name == "acquisitions":
-                acquisitions.update_postings(selected, lambda row: any(
-                    not query_tokens.isdisjoint(_index_tokens(value)) for value in _index_row_values(row)
-                ))
+                acquisitions.update_tokens(selected, query_tokens)
             for row_index in selected:
                 entity_id = str(rows[row_index].get("entity_id") or "")
                 if entity_id:
@@ -1205,7 +1380,7 @@ class StructuredRetriever:
                 row_sets[name].update(
                     index
                     for entity_id in entity_ids
-                    for index in self._row_indexes[name]["by_entity"].get(entity_id, ())
+                    for index in indexes[name]["by_entity"].get(entity_id, ())
                 )
             acquisitions.update_postings(
                 row_sets["acquisitions"], lambda row: row["entity_id"] in entity_ids,
@@ -1247,58 +1422,72 @@ class StructuredRetriever:
         if row_kind not in current["rows"]:
             current["rows"].append(row_kind)
 
-    def _consider_fact(self, request: SearchRequest, row: dict[str, Any], aggregates: dict[str, dict[str, Any]]) -> None:
+    def matching_theme_facts(self, request: SearchRequest, entity_id: str) -> tuple[Mapping[str, Any], ...]:
+        """Inspect an owner's matching projection rows before score and evidence limits."""
+        indices = self._row_indexes["facts"]["by_entity"].get(entity_id, ())
+        rows = (self._facts[index] for index in indices)
+        matched = tuple(row for row in rows if self._fact_fields(request, row))
+        if request.filters._named_shared_weight:
+            matched = self._weight_tags(request, matched).get(entity_id, ())
+        if shared_game_search(request, self.repository):
+            return tuple(self._public_theme(row) for row in matched)
+        return matched
+
+    def _weight_tags(
+        self, request: SearchRequest, rows: tuple[Mapping[str, Any], ...],
+    ) -> dict[str, tuple[Mapping[str, Any], ...]]:
+        tags: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+        for row in rows:
+            tags[row["entity_id"]].append(row)
+        positions = self._row_indexes["stats"]["by_entity"]
+        stats = {eid: tuple(self._stats[i] for i in positions.get(eid, ())
+                            if self._stats[i].get("context") == "shared") for eid in tags}
+        return verified_weight_tags(
+            self.repository, tags, stats,
+            public=not request.allow_local_descriptions or getattr(self.repository, "public_only", False),
+        )
+
+    def _fact_fields(self, request: SearchRequest, row: Mapping[str, Any]) -> tuple[str, ...]:
         if request.stat_context == "pvp":
             # An explicit PvP request must not silently fall back to
             # context-free theme/acquisition rows.
-            return
+            return ()
+        if shared_game_search(request, self.repository):
+            row = self._public_theme(row)
         if row.get("fact_type") != "theme_tag" or not row.get("include_in_build"):
-            return
+            return ()
         entity = self._eligible(request, str(row["entity_id"]))
         if entity is None:
-            return
+            return ()
         query = request.normalized_query
         filters = request.filters
-        theme = str(row.get("theme") or "")
-        subtype = str(row.get("subtype") or "")
-        relation = str(row.get("relation") or "")
-        explicit = filters.theme or filters.subtype or filters.relation
-        if filters.theme and not _field_matches(
-            _norm(filters.theme), theme, _THEME_TERMS.get(theme, frozenset())
+        # The planner also uses subtype for a result class ("types of weapons").
+        # Such a class restricts the owner and supplies no theme evidence.
+        subtype_filter = filters.subtype
+        if subtype_filter in request.entity_types and subtype_filter == entity.get("entity_type"):
+            subtype_filter = None
+        hits = _required_tags(row, theme=filters.theme, subtype=subtype_filter, relation=filters.relation)
+        if hits is None:
+            return ()
+        themes = _query_themes(query)
+        for name, field, required, aliases, cues in (
+            ("theme", "theme", filters.theme, _THEME_TERMS, themes),
+            ("theme.subtype", "subtype", subtype_filter, _THEME_TERMS, themes),
+            ("theme.relation", "relation", filters.relation, _RELATION_TERMS, _query_relations(query)),
         ):
-            return
-        if filters.subtype and not _field_matches(
-            _norm(filters.subtype), subtype, _THEME_TERMS.get(subtype, frozenset())
-        ):
-            return
-        if filters.relation and not _field_matches(
-            _norm(filters.relation), relation, _RELATION_TERMS.get(relation, frozenset())
-        ):
-            return
-        hits: list[str] = []
-        if filters.theme:
-            # The row/filter match was established above.  Coverage passes
-            # may intentionally remove the cue from request.query, so an
-            # explicit structured filter must not require the text to repeat
-            # its canonical value a second time.
-            if _field_matches(_norm(filters.theme), theme, _THEME_TERMS.get(theme, frozenset())):
-                hits.append("theme")
-        elif not filters.theme and (_field_matches(query, theme, _THEME_TERMS.get(theme, frozenset())) or _query_has_any(query, _THEME_TERMS.get(theme, frozenset()))):
-            hits.append("theme")
-        if filters.subtype:
-            if _field_matches(_norm(filters.subtype), subtype, _THEME_TERMS.get(subtype, frozenset())):
-                hits.append("theme.subtype")
-        elif not filters.subtype and (_field_matches(query, subtype, _THEME_TERMS.get(subtype, frozenset())) or _query_has_any(query, _THEME_TERMS.get(subtype, frozenset()))):
-            hits.append("theme.subtype")
-        if filters.relation:
-            if _field_matches(_norm(filters.relation), relation, _RELATION_TERMS.get(relation, frozenset())):
-                hits.append("theme.relation")
-        elif not filters.relation and (_field_matches(query, relation, _RELATION_TERMS.get(relation, frozenset())) or _query_has_any(query, _RELATION_TERMS.get(relation, frozenset()))):
-            hits.append("theme.relation")
+            value = _norm(row.get(field))
+            if not required and (value in cues or (
+                    value and value not in aliases and value in _ASCII_TOKEN_RE.findall(query)
+            )):
+                hits.append(name)
         evidence = _norm(row.get("evidence"))
         if not hits and evidence and _row_text_matches(query, (evidence,)):
             hits.append("theme.evidence")
-        if not hits or (explicit and not hits):
+        return tuple(dict.fromkeys(hits))
+
+    def _consider_fact(self, request: SearchRequest, row: dict[str, Any], aggregates: dict[str, dict[str, Any]]) -> None:
+        hits = self._fact_fields(request, row)
+        if not hits:
             return
         score = max(
             self.ranking.weight(
@@ -1306,14 +1495,14 @@ class StructuredRetriever:
             )
             for hit in hits
         )
-        anchor = self._entity_anchor(str(row["entity_id"]), query)
+        anchor = self._entity_anchor(str(row["entity_id"]), request.normalized_query)
         if anchor:
             score += self._anchor_bonus(anchor)
         self._add(
             aggregates,
             entity_id=str(row["entity_id"]),
             score=score,
-            fields=tuple(hits),
+            fields=hits,
             evidence_id=str(row["fact_id"]),
             reason=f"结构化主题命中: {', '.join(hits)}",
             row_kind=f"fact:{row['fact_id']}",
@@ -1328,50 +1517,17 @@ class StructuredRetriever:
         query = request.normalized_query
         filters = request.filters
         anchor = self._entity_anchor(entity_id, query)
-        row_location = _norm(row.get("location"))
-        query_location_aliases = _query_aliases(query, _LOCATION_TERMS)
-        query_region_aliases = _query_aliases(query, _REGION_TERMS)
-        region_filter_aliases = frozenset(_REGION_TERMS.get(_norm(filters.region), ()))
-        location_filter_aliases = frozenset(_LOCATION_TERMS.get(_norm(filters.location), ()))
         hits: list[str] = []
-        if filters.location and not _field_matches(
-            _norm(filters.location),
-            row.get("location"),
-            location_filter_aliases,
+        for name, field, required, mapping in (
+            ("acquisition.location", "location", filters.location, _LOCATION_TERMS),
+            ("acquisition.region", "region", filters.region, _REGION_TERMS),
+            ("acquisition.type", "acquisition_type", filters.acquisition_type, {}),
         ):
-            return
-        if filters.region and not _field_matches(
-            _norm(filters.region),
-            row.get("region"),
-            region_filter_aliases,
-        ):
-            return
-        if filters.acquisition_type and not _field_matches(
-            _norm(filters.acquisition_type), row.get("acquisition_type")
-        ):
-            return
-        if filters.location and _field_matches(_norm(filters.location), row.get("location")):
-            hits.append("acquisition.location")
-        elif not filters.location and row.get("location") and (
-            _field_matches(query, row["location"])
-            or any(_norm(alias) in row_location for alias in query_location_aliases)
-        ):
-            hits.append("acquisition.location")
-        if filters.region and _field_matches(
-            _norm(filters.region),
-            row.get("region"),
-            region_filter_aliases,
-        ):
-            hits.append("acquisition.region")
-        elif not filters.region and row.get("region") and (
-            _field_matches(query, row["region"])
-            or any(_norm(alias) in _norm(row.get("region")) for alias in query_region_aliases)
-        ):
-            hits.append("acquisition.region")
-        if filters.acquisition_type and _field_matches(_norm(filters.acquisition_type), row.get("acquisition_type")):
-            hits.append("acquisition.type")
-        elif not filters.acquisition_type and row.get("acquisition_type") and _field_matches(query, row["acquisition_type"]):
-            hits.append("acquisition.type")
+            aliases = mapping.get(_norm(required), ()) if required else _query_aliases(query, mapping)
+            if _acquisition_matches(required or query, row.get(field), aliases):
+                hits.append(name)
+            elif required:
+                return
         if anchor:
             hits.append("acquisition.entity")
         if not hits:

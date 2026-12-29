@@ -99,7 +99,6 @@
   background: color-mix(in srgb, var(--color-canvas) 60%, transparent);
   pointer-events: none;
 }
-.spatial-summary { margin: 0; font: 600 1.03rem/1.5 var(--font-display); }
 .spatial-selection { color: var(--color-accent-strong); font-size: .92rem; overflow-wrap: anywhere; }
 .spatial-sites {
   margin: 0;

@@ -1,5 +1,7 @@
 import type { NumericCondition } from "../api/types";
-import { t } from "../i18n";
+import { isEn, t } from "../i18n";
+
+export const MAX_NUMERIC_CONDITIONS = 20;
 
 // Only absolute, nonnegative equipment stats can express ≤ N as [0, N].
 const CAPPED_STATS = new Set([
@@ -70,12 +72,22 @@ export function numericCondition(row: HTMLElement): NumericCondition | undefined
   }
 }
 
+export function numericCaption(row: HTMLElement): string | undefined {
+  if (!numericCondition(row)) return;
+  const { field, operator, lower, upper } = controls(row);
+  const label = field.selectedOptions[0]?.textContent;
+  if (!label) return;
+  const end = operator.value === "between" ? (isEn() ? "–" : "～") + upper.value : "";
+  return label + " " + (operator.selectedOptions[0]?.textContent ?? "") + " " + lower.value + end;
+}
+
 interface Bound { value: number; open: boolean; input: HTMLInputElement }
 interface Bounds { min?: Bound; max?: Bound }
 
 export function validateNumbers(rows: HTMLElement, message: HTMLElement): boolean {
   const fields = new Map<string, Bounds>();
-  let feedback = "";
+  let feedback = rows.childElementCount > MAX_NUMERIC_CONDITIONS && rows.querySelector("[data-player-stat]")
+    ? "数值条件最多 20 条，请移除部分条件。" : "";
   for (const row of rows.querySelectorAll<HTMLElement>(".numeric-row")) {
     const { field, operator, lower, upper } = controls(row);
     for (const input of [field, lower, upper]) input.setAttribute("aria-invalid", "false");

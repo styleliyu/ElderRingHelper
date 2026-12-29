@@ -1,9 +1,11 @@
+import { button } from "../dom";
 import type { ApiClient } from "../api/client";
 import { providedMethods, type ProvidedAcquisition, type ProvidedItems, type ProvidedMethod } from "../api/provided-items";
 import type { EntryDetailResponse } from "../api/types";
 import { hydrateEntryThumbnails } from "../components/entry-image";
 import { displayEntryNames, t } from "../i18n";
 import { acquisitionHash, resolveRoute } from "../router";
+import { appendCursorPages } from "./cursor-pages";
 import { acquisitionLocationLabel } from "./acquisition-view";
 
 const PAGE_SIZE = 20;
@@ -29,13 +31,6 @@ function node<K extends keyof HTMLElementTagNameMap>(tag: K, label = "", css = "
   const el = document.createElement(tag);
   if (label) el.textContent = label;
   if (css) el.className = css;
-  return el;
-}
-
-function button(label: string, click: () => void) {
-  const el = node("button", label, "button button--quiet");
-  el.type = "button";
-  el.onclick = click;
   return el;
 }
 
@@ -151,18 +146,12 @@ export function mountProvidedItems({ api, detail, signal, attach, existingDrops,
 
   function render(result: ProvidedItems, view: View, reason: Action) {
     const head = node("div", "", "provided-items__head");
-    const count = node("strong", t(
-      `${result.total} 件物品 · ${result.record_total} 条记录`,
-      `${result.total} ${result.total === 1 ? "item" : "items"} · ${result.record_total} ${result.record_total === 1 ? "record" : "records"}`,
-    ));
-    count.tabIndex = -1;
-    head.append(count);
     const kinds = providedMethods.filter(method => result.methods[method]);
     if (kinds.length > 1 || view.method) {
       const select = node("select");
       select.setAttribute("aria-label", t("获取方式", "Acquisition method"));
       select.append(new Option(t("全部方式", "All methods"), ""));
-      for (const method of kinds) select.append(new Option(`${methodLabel(method)} (${result.methods[method]})`, method));
+      for (const method of kinds) select.append(new Option(methodLabel(method), method));
       select.value = view.method ?? "";
       select.onchange = () => {
         const method = kinds.find(m => m === select.value);
@@ -188,8 +177,7 @@ export function mountProvidedItems({ api, detail, signal, attach, existingDrops,
       } else {
         const details = node("details");
         const summary = node("summary");
-        const n = item.acquisitions.length;
-        summary.append(title, node("small", t(`${n} 条记录`, `${n} records`)));
+        summary.append(title);
         const routes = node("ul", "", "provided-items__records");
         const labels = new Map<string, HTMLElement>();
         item.acquisitions.forEach((record, i) => {
@@ -216,7 +204,8 @@ export function mountProvidedItems({ api, detail, signal, attach, existingDrops,
       return { entityId: item.entity_id, host: title, label: primary };
     });
 
-    body.replaceChildren(head);
+    body.replaceChildren();
+    if (head.childElementCount) body.append(head);
     if (!drops && (result.methods.enemy_drop || result.methods.boss_reward)) {
       body.append(node("p", t(
         "记录按敌人汇总，具体遭遇、阶段与掉率尚未核实。",
@@ -226,17 +215,8 @@ export function mountProvidedItems({ api, detail, signal, attach, existingDrops,
     body.append(list);
     if (view.cursors.length || result.next_cursor) {
       const nav = node("div", "", "provided-items__pages");
-      const prev = button(t("上一页", "Previous"), () => void load({
-        method: view.method, cursors: view.cursors.slice(0, -1),
-      }, "page"));
-      const next = button(t("下一页", "Next"), () => void load({
-        method: view.method, cursors: [...view.cursors, result.next_cursor!],
-      }, "page"));
-      prev.disabled = !view.cursors.length;
-      next.disabled = !result.next_cursor;
-      const pages = node("span", `${view.cursors.length + 1} / ${Math.ceil(result.total / PAGE_SIZE)}`);
-      pages.setAttribute("role", "status");
-      nav.append(prev, pages, next);
+      appendCursorPages(nav, view.cursors, result, PAGE_SIZE,
+        cursors => void load({ method: view.method, cursors }, "page"));
       body.append(nav);
     }
     coverDrops(result);
@@ -244,8 +224,11 @@ export function mountProvidedItems({ api, detail, signal, attach, existingDrops,
     hydrateEntryThumbnails(thumbnails, api, pending?.signal, build);
     if (reason === "filter") head.querySelector("select")?.focus({ preventScroll: true });
     if (reason === "page") {
-      count.focus({ preventScroll: true });
-      if (head.getBoundingClientRect().top < 80) head.scrollIntoView?.({ behavior: "instant", block: "start" });
+      list.tabIndex = -1;
+      list.focus({ preventScroll: true });
+      if (body.getBoundingClientRect().top < 80) {
+        area.closest(".detail-section")?.scrollIntoView?.({ behavior: "instant", block: "start" });
+      }
     }
     if (reason === "initial" && view.selected
       && (document.activeElement === document.body || document.activeElement === existingDrops || document.activeElement === area)) {

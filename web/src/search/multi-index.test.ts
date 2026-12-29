@@ -55,7 +55,8 @@ describe("jumping to groups and folding completed libraries", () => {
   it("indexes only confirmed positive results and keeps the overview on a jump", () => {
     const { index, groups, panels, show, targets } = setup();
     expect(targets()).toEqual(["source-2", "source-9", "source-10"]);
-    expect(index.jump.getAttribute("aria-label")).toContain("3");
+    expect(index.jump.getAttribute("aria-label")).toBe("定位到有结果的资料库");
+    expect([...index.jump.querySelectorAll("optgroup option")].map(option => option.textContent)).toEqual(["库2", "库9", "库10"]);
     expect(panels.querySelector<HTMLButtonElement>("#multi-empty-source-1")?.hidden).toBe(false);
     expect(groups[3]!.section.hidden).toBe(false);
     expect(groups[5]!.section.hidden).toBe(false);
@@ -81,7 +82,7 @@ describe("jumping to groups and folding completed libraries", () => {
     expect(document.activeElement).toBe(control);
     expect(last.section.dataset.cards).toBeUndefined();
     expect(panels.dataset.columns).toBe("2");
-    expect(index.jump.querySelector('[value="source-10"]')?.textContent).toContain("已收起");
+    expect(index.jump.querySelector('[value="source-10"]')?.textContent).toBe("库10 · 已收起");
     choose(index.jump, "source-10");
     expect(last.body.hidden).toBe(false);
     expect(control.getAttribute("aria-expanded")).toBe("true");
@@ -113,10 +114,13 @@ describe("jumping to groups and folding completed libraries", () => {
     const { index, groups, fold, targets } = setup();
     for (const n of [2, 9, 10]) fold(n).click();
     expect(index.jump.disabled).toBe(false);
-    expect(index.jump.querySelector('[value=":expand"]')?.textContent).toBe("Expand all (3)");
+    expect(index.jump.title).toBe("Jump to a dataset with results");
+    expect(index.jump.querySelector('[value=":expand"]')?.textContent).toBe("Expand all");
+    expect(index.jump.querySelector('[value="source-10"]')?.textContent).toBe("Library 10 · Collapsed");
     choose(index.jump, ":expand");
     expect(document.activeElement).toBe(index.jump);
     expect(groups.every(g => !g.body.hidden)).toBe(true);
+    expect(index.jump.querySelector('[value="source-10"]')?.textContent).toBe("Library 10");
     expect(index.jump.querySelector('[value=":expand"]')).toBeNull();
     fold(2).click();
     groupStatus(groups[1]!, "loading", "…");
@@ -134,6 +138,7 @@ describe("jumping to groups and folding completed libraries", () => {
     groups.forEach(g => groupStatus(g, "error", "Failed"));
     index.update();
     expect(index.jump.disabled).toBe(true);
+    expect(index.jump.getAttribute("aria-label")).toBe("No results to jump to");
     expect(targets()).toHaveLength(0);
   });
 

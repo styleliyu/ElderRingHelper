@@ -13,7 +13,8 @@ const version = "1.17.1";
 const source = { source_id: "local_regulation", kind: "fact" as const, game_version: version,
   revision: "sha256:" + "a".repeat(64) };
 const text = { ...source, game_version: "exe 2.7.1.0; Steam build 25080141", revision: "sha256:" + "b".repeat(64) };
-const grease = { id: "er:goods:1400", name: "火油脂", name_en: "Fire Grease" };
+const grease = { id: "er:goods:1400", name: "火油脂", name_en: "Fire Grease",
+  coating: { field: "fire", amount: 85, seconds: 60, effect: null } };
 const scholar = { id: "er:goods:4460", name: "魔力武器", name_en: "Scholar’s Armament" };
 const rules = { id: "er:mechanic:vanilla-two-hand-and-combat", name: "共持规则", name_en: "Two-handing" };
 const smith = { id: "er:accessory:8110", name: "锻造术护符", name_en: "Smithing Talisman" };
@@ -70,7 +71,7 @@ describe("weapon effects within the recorded configuration", () => {
       const value = detail(sword, affinity, level);
       const data = value.sections[0]!.data!;
       Object.assign(data, { available_affinities: ["standard", "fire"], available_upgrade_levels: [0, 12] });
-      Object.assign((data.stats as object[])[0]!, { attack_power: { physical: 100 + level } });
+      Object.assign((data.stats as object[])[0]!, { attack_power: { physical: 100 + level, fire: affinity === "fire" ? 45 : 0 } });
       return value;
     }
     const api = new ApiClient({ fetcher: async input => {
@@ -92,20 +93,38 @@ describe("weapon effects within the recorded configuration", () => {
       query: new URLSearchParams(), currentUrl: () => window.location.href, navigate: vi.fn(),
       linksAvailable: Promise.resolve(true), matrixAvailable: Promise.resolve(true) });
     function change(field: string, value: string) {
-      const input = root.querySelector<HTMLSelectElement>(".weapon-" + field + "-selector select")!;
+      if (field === "affinity") {
+        root.querySelector<HTMLInputElement>('.weapon-affinity-selector input[value="' + value + '"]')!.click();
+        return;
+      }
+      const input = root.querySelector<HTMLInputElement>(".weapon-upgrade-selector input")!;
       input.value = value;
       input.dispatchEvent(new Event("change", { bubbles: true }));
     }
     const content = () => root.querySelector(".weapon-effects")?.textContent;
     try {
       await vi.waitFor(() => expect(content()).toContain("火油脂"));
+      const workshop = root.querySelector<HTMLDetailsElement>("details.weapon-workshop")!;
+      expect(workshop.open).toBe(false);
+      workshop.open = true;
+      const charge = () => root.querySelector(".detail-stat.coated dd")?.textContent;
+      root.querySelector<HTMLButtonElement>('.coating-option[value="er:goods:1400"]')!.click();
+      expect(charge()).toBe("85");
+      expect(workshop.querySelector("summary")?.textContent).toContain("火油脂");
+      expect(workshop.querySelector(".coating-note")?.textContent).toContain("60 秒");
+      expect(workshop.querySelector(".coating-note a")?.getAttribute("href")).toBe(entryHash(grease.id) + "?anchor=section-overview");
+      expect(queries).toHaveLength(1);
       change("affinity", "fire");
       await vi.waitFor(() => expect(content()).toContain("不可附魔"));
+      expect(charge()).toBeUndefined();
+      expect(workshop.querySelector("summary")?.textContent).not.toContain("火油脂");
       change("upgrade", "12");
-      await vi.waitFor(() => expect(content()).toContain("+12"));
+      await vi.waitFor(() => expect(root.querySelector(".weapon-effects")?.getAttribute("aria-label")).toContain("+12"));
       expect(content()).not.toContain("火油脂");
       change("affinity", "standard");
       await vi.waitFor(() => expect(content()).toContain("火油脂"));
+      expect(charge()).toBeUndefined();
+      expect(workshop.querySelector(".coating-picker summary")?.textContent).toBe("不附魔");
       expect(queries).toEqual(["?affinity=standard&upgrade_level=0", "?affinity=fire&upgrade_level=0",
         "?affinity=fire&upgrade_level=12", "?affinity=standard&upgrade_level=12"]);
     } finally {
@@ -120,10 +139,13 @@ describe("weapon effects within the recorded configuration", () => {
     await vi.waitFor(() => expect(area()?.dataset.enchant).toBe("allowed"));
     expect(root.querySelector(".mechanic-list + .weapon-effects + .mechanic-links")).not.toBeNull();
     expect(area()?.textContent).toContain("右手");
-    expect([...area()!.querySelectorAll("a")].map(link => link.getAttribute("href"))).toEqual([
-      entryHash(grease.id) + "?anchor=section-overview", entryHash(scholar.id) + "?anchor=section-overview",
-      entryHash(rules.id) + "?anchor=section-mechanic",
-    ]);
+    const gripLink = () => area()?.querySelector(".weapon-actions a[data-grip-rule]")?.getAttribute("href");
+    const origin = entryHash(rules.id) + "?anchor=section-mechanic&from_entry=" + encodeURIComponent(sword) + "&from_build=build";
+    expect(gripLink()).toBe(origin + "&from_affinity=standard&from_upgrade=0");
+    for (const item of [grease, scholar]) {
+      area()!.querySelector<HTMLButtonElement>('.coating-option[value="' + item.id + '"]')!.click();
+      expect(area()?.querySelector(".coating-note a")?.getAttribute("href")).toBe(entryHash(item.id) + "?anchor=section-overview");
+    }
     read.mockResolvedValueOnce(response(sword, "fire", 12, false));
     const next = detail(sword, "fire", 12);
     next.sections = [next.sections[0]!];
@@ -132,8 +154,9 @@ describe("weapon effects within the recorded configuration", () => {
     await refresh;
     expect(read).toHaveBeenLastCalledWith(sword, "fire", 12, expect.any(AbortSignal));
     expect(area()?.dataset.enchant).toBe("blocked");
-    expect(area()?.textContent).toContain("+12");
-    expect(area()?.textContent).toContain("此质变仍需核对");
+    expect(area()?.getAttribute("aria-label")).toContain("+12");
+    expect(gripLink()).toBe(origin + "&from_affinity=fire&from_upgrade=12");
+    expect(area()?.textContent).not.toContain("此质变仍需核对");
     expect(area()?.textContent).not.toContain("火油脂");
     expect(root.querySelectorAll(".weapon-effects")).toHaveLength(1);
   });

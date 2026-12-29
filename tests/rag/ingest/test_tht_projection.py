@@ -229,18 +229,22 @@ def test_tht_projection_builds_servable_rag_detail_catalog_and_filters_omnipoten
                 hits = [r["entity_id"] for g in resp.json()["groups"] for r in g["results"]]
                 assert expected_id in hits, f"query={query!r} missed {expected_id} in {hits}"
 
-            # Detail: starting class (Samurai 3007 arrows), weapon diff + skills + affinities, spirit ash reinforcement
-            d_class = client.get("/v1/entries/er:class:3007/detail").json()
-            sc_sec = next(s for s in d_class["sections"] if s["kind"] == "starting_class")
-            assert sc_sec["data"]["dataset_id"] == "the-hollow-throne"
-            assert any(eq["entity_id"] == "er:weapon:50010000" and eq["quantity"] == 15 for eq in sc_sec["data"]["starting_equipment"])
-
+            public_class = client.get("/v1/entries/er:class:3007/detail").json()
+            assert public_class["entry"]["entity_id"] == "er:class:3007"
+            assert public_class["entry"]["description"] is None
+            assert not any(s["kind"] == "starting_class" for s in public_class["sections"])
+            assert "er:weapon:50010000" not in json.dumps(public_class)
             public_weapon = client.get("/v1/entries/er:weapon:2000000/detail").json()
             assert public_weapon["entry"]["name_en"] == "Longsword"
             assert public_weapon["weapon_affinities"] is None
             assert client.get("/v1/entries/er:goods:232000/detail").json()["reinforcement"] is None
 
             del client.headers["Via"]
+            d_class = client.get("/v1/entries/er:class:3007/detail").json()
+            sc_sec = next(s for s in d_class["sections"] if s["kind"] == "starting_class")
+            assert sc_sec["data"]["dataset_id"] == "the-hollow-throne"
+            assert any(eq["entity_id"] == "er:weapon:50010000" and eq["quantity"] == 15 for eq in sc_sec["data"]["starting_equipment"])
+
             d_wep = client.get("/v1/entries/er:weapon:2000000/detail").json()
             assert d_wep["entry"]["name_en"] == "Longsword"
             assert d_wep["weapon_affinities"] is not None

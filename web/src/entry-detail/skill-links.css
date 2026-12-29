@@ -16,7 +16,6 @@
   gap: .45rem .8rem;
 }
 .skill-links__head { margin-bottom: .65rem; }
-.skill-links__count { color: var(--color-accent-strong); font-variant-numeric: tabular-nums; }
 .skill-links__head a, .skill-links__pages span { font-size: .85rem; }
 .skill-links__head select { margin-inline-start: auto; min-width: 0; width: auto; max-width: 100%; min-height: 2.25rem; padding: .35rem .55rem; }
 .skill-links__list {
@@ -53,16 +52,92 @@
 .skill-links__entry small { display: block; font-weight: 400; color: var(--color-muted); font-size: .79rem; }
 .skill-links__list .button { flex: none; font-size: .8rem; padding: .45rem; }
 .skill-links__pages { margin-top: .55rem; }
-.detail-sections:has(.skill-links__group[data-kind="built_in"] .skill-links__entry) .skill-weapons { display: none; }
-.entry-detail-content:not(.entry-detail-content--guide) .detail-sections:has(> [data-section-kind="skill"] + .skill-links) {
-  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+.skill-links .skill-links__total {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  margin: 0;
+  color: var(--color-muted);
+  font-size: .85rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
+.skill-links__total strong { font-weight: 500; }
+.skill-links .skill-links__pages .button {
+  min-height: 2.25rem;
+  padding: .35rem .55rem;
+  font-size: .85rem;
+}
+.skill-links .skill-links__total .button { position: static; }
+.skill-links__total .button::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+}
+.skill-links__total:has(.button:hover, .button:focus-visible) { color: var(--color-accent); }
+.skill-links__related {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem .85rem;
+  margin-block: -.15rem .65rem;
+  font-size: .87rem;
+  overflow-wrap: anywhere;
+}
+.skill-links__related:empty { display: none; }
+.skill-links__choice {
+  min-width: 0;
+  min-height: 2.25rem;
+  padding: .35rem .55rem;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+}
+.skill-links__choice:is(:hover, :focus-visible) { border-color: var(--color-accent); }
+.skill-links .skill-links__pages:not(.skill-links__total) {
+  gap: .3rem .55rem;
+  font-variant-numeric: tabular-nums;
+}
+.skill-links .skill-links__pages .button:disabled { display: none; }
+.skill-links .skill-links__pages:not(.skill-links__total) .button:last-child { margin-inline-start: auto; }
+.detail-sections:has(.skill-links__group[data-kind="built_in"] .skill-links__entry) .skill-weapons { display: none; }
 @container detail-body (min-width: 58rem) {
-  .detail-sections > section[data-section-kind="skill"]:has(+ .skill-links) { grid-column: 1; }
-  .detail-sections > section[data-section-kind="skill"] + .skill-links { grid-column: 2; }
+  /* Mentions and equipment can arrive in either order. Keep the directory and DOM in sync. */
+  .content-panel:not(:has(> .wiki-reader--side))
+  .detail-sections:has(> [data-section-kind="skill"]:first-child:not(.detail-section--collapsed)):has(
+    > .skill-links:nth-child(2):not([hidden]) .skill-links__entry,
+    > :is(.reading-mentions, [data-section-kind="generic"]):nth-child(2) + .skill-links:not([hidden]) .skill-links__entry
+  ) {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    align-items: start;
+    & > :first-child { grid-column: 1; }
+    & > :first-child:has(+ .reading-mentions, + [data-section-kind="generic"], + .skill-links + .reading-mentions) {
+      grid-row: span 2;
+    }
+    & > :nth-child(2), & > .skill-links, & > .skill-links:nth-child(2) + .reading-mentions { grid-column: 2; }
+    &:has(> .reading-mentions):has(> .skill-links .skill-links__pages > span) {
+      & > :first-child { grid-row: 1; }
+      & > .reading-mentions { grid-area: 2 / 1; }
+      & > .skill-links { grid-area: 1 / 2 / span 2; }
+    }
+    &:not(:has(.skill-links__pages)) {
+      grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+      & > .skill-links .skill-links__list { grid-template-columns: minmax(0, 1fr); }
+    }
+    & > :first-child:has(+ .skill-links):not(:has(~ .reading-mentions)) {
+      grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+      & > * { grid-column: 1 / -1; }
+      & > .entry-topic-link:has(+ .topic-related:not([open])) { grid-column: 1; margin: 0; }
+      & > .entry-topic-link + .topic-related:not([open]) { grid-column: 2; margin-block: 0; }
+    }
+  }
   .skill-links__list { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
+  .skill-links__list > li:only-child { justify-self: start; max-width: 100%; gap: 1rem; }
 }
 @media (max-width: 35rem) {
   .skill-links__head select { margin-inline-start: 0; }
-  .skill-links__list .button { min-height: 2.75rem; }
+  .skill-links__list .button, .skill-links__choice { min-height: 2.75rem; }
+  .skill-links .skill-links__head { column-gap: .65rem; }
+  .skill-links .skill-links__head select { flex: 1 1 9rem; min-height: 2.75rem; font-size: 1rem; }
+  .skill-links .skill-links__pages .button { min-height: 2.75rem; }
 }

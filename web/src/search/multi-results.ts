@@ -1,3 +1,4 @@
+import { element as node, button as makeButton } from "../dom";
 import { ApiClientError } from "../api/client";
 import type { DatasetChoice, PlayerSearchResponse, PlayerSearchResult } from "../api/types";
 import { datasetScopeLabel, datasetShortName, datasetVersion } from "../datasets";
@@ -5,24 +6,15 @@ import { isEn, t } from "../i18n";
 import { resolveRoute } from "../router";
 import { renderCatalogResults, type ResultActions } from "./catalog";
 import { PageUnavailable, type GroupPage } from "./multi-query";
+import type { ReadingArticle, ReadingPage } from "./multi-reading";
 import { renderSearchResult } from "./page";
 import { bindingLabel, prepareSearchPresentation } from "./question";
 import { renderVisualResults } from "./visual";
 
-export function node<K extends keyof HTMLElementTagNameMap>(
-  tag: K, className: string, text?: string,
-): HTMLElementTagNameMap[K] {
-  const result = document.createElement(tag);
-  result.className = className;
-  if (text !== undefined) result.textContent = text;
-  return result;
-}
+export { node };
 
 export function button(className: string, label: string, action: () => void): HTMLButtonElement {
-  const result = node("button", className, label);
-  result.type = "button";
-  result.onclick = action;
-  return result;
+  return makeButton(label, action, className);
 }
 
 export function enableGroupNavigation(tabs: HTMLElement, panels: HTMLElement): void {
@@ -108,12 +100,18 @@ export function createGroup(choice: DatasetChoice, show: () => void, refresh: ()
   notice.setAttribute("role", "status");
   const body = node("div", "multi-group__body");
   section.append(heading, notice, body);
-  return { choice, name, tab, tabCount, section, title, count, caption, info, reload, notice, body };
+  const articles: ReadingArticle[] = [];
+  return { choice, name, tab, tabCount, section, title, count, caption, info, reload, notice, body, articles,
+    readingPage: undefined as ReadingPage | undefined };
 }
 
 export type GroupElements = ReturnType<typeof createGroup>;
 
 export function groupStatus(group: GroupElements, status: string, label: string, hint = label): void {
+  if (status !== "ready" && status !== "prompt") {
+    group.articles.length = 0;
+    group.readingPage = undefined;
+  }
   group.tab.dataset.status = group.section.dataset.status = status;
   group.tabCount.textContent = label;
   group.count.textContent = hint;
@@ -164,10 +162,15 @@ function renderMatches(
   const { conditions, prompt, notice } = prepareSearchPresentation(data);
   const issues = isEn() && conditions?.issues_en?.length ? conditions.issues_en : conditions?.issues;
   const hints = isEn() && conditions?.notices_en?.length ? conditions.notices_en : conditions?.notices;
+  const meaning = isEn() && conditions?.interpretation_en ? conditions.interpretation_en : conditions?.interpretation;
   const applied = conditions?.applied?.map(item => isEn() && item.label_en ? item.label_en : item.label);
   const messages = new Set([prompt?.message, notice, ...(issues ?? []), ...(hints ?? [])].filter(Boolean));
   if (data.degraded_reason) messages.add(t("部分内容暂时无法搜索，结果可能不完整。", "Some entries could not be searched. Results may be incomplete."));
-  if (applied?.length) messages.add(applied.join(conditions?.disjunction ? t(" 或 ", " or ") : " · "));
+  if (applied?.length) {
+    const parts = meaning ? [...applied.filter(label => !meaning.includes(label)), meaning] : applied;
+    const prefix = issues?.length ? t("尚未执行 · ", "Not applied · ") : "";
+    messages.add(prefix + parts.join(" · "));
+  }
   if (messages.size) {
     const summary = node("div", "multi-conditions");
     for (const message of messages) summary.append(node("p", "", message));
@@ -184,7 +187,7 @@ function renderMatches(
       if (seen.has(id)) continue;
       seen.add(id);
       const binding = bindingLabel(conditions?.question, item.entity_id);
-      list.append(renderSearchResult(item, controls.actions, choice.id, binding, !weak && data.status === "ok"));
+      list.append(renderSearchResult(item, controls.actions, choice.id, binding, !weak && data.status === "ok", conditions));
     }
     if (!list.childElementCount) return;
     if (weak) {
@@ -212,21 +215,30 @@ function renderMatches(
 }
 
 export function renderGroupPage(group: GroupElements, page: GroupPage, controls: PageActions): number | undefined {
-  const { body, choice } = group;
+  const { body, choice, articles } = group;
   const fragment = node("div", "");
+  articles.length = 0;
+  group.readingPage = undefined;
+  // All three renderers call actions once for each main entry they actually show.
+  const rows: { id: string; name: string; type: string; control: HTMLElement }[] = [];
+  const actions: ResultActions = (id, name, type) => {
+    const control = controls.actions(id, name, type);
+    rows.push({ id, name, type, control });
+    return control;
+  };
   let total: number | undefined;
   switch (page.kind) {
     case "catalog": {
       const { data } = page;
       total = data.total;
       if (total) {
-        renderCatalogResults(fragment, data, offset => controls.go(1 + Math.floor(offset / data.limit)), controls.actions, choice.id);
+        renderCatalogResults(fragment, data, offset => controls.go(1 + Math.floor(offset / data.limit)), actions, choice.id);
         fragment.querySelector(".results-header")?.remove();
       }
       break;
     }
     case "visual":
-      renderVisualResults(fragment, page.data, controls.actions);
+      renderVisualResults(fragment, page.data, actions);
       fragment.querySelector("h2")?.remove();
       total = fragment.querySelector(".visual-grid")?.childElementCount ?? 0;
       if (!total && page.data.cards.length) {
@@ -234,7 +246,7 @@ export function renderGroupPage(group: GroupElements, page: GroupPage, controls:
       }
       break;
     case "search":
-      total = renderMatches(fragment, page.data, choice, controls);
+      total = renderMatches(fragment, page.data, choice, { ...controls, actions });
       break;
   }
   const pager = fragment.querySelector(".catalog-pagination");
@@ -252,7 +264,7 @@ export function renderGroupPage(group: GroupElements, page: GroupPage, controls:
     list.dataset.items = String(list.childElementCount);
   }
   const used = new Set<string>();
-  for (const link of fragment.querySelectorAll<HTMLAnchorElement>(".result-link, .result-configuration-link")) {
+  for (const link of fragment.querySelectorAll<HTMLAnchorElement>(".result-link, .result-configuration-link, .place-variants a")) {
     const route = resolveRoute(link.hash).route;
     if (route.kind !== "entry") continue;
     const id = route.entityId;
@@ -268,6 +280,19 @@ export function renderGroupPage(group: GroupElements, page: GroupPage, controls:
   }
   for (const [index, control] of fragment.querySelectorAll<HTMLElement>("button, input, summary").entries()) {
     if (!control.id) control.id = `multi-${choice.id}-action-${index}`;
+  }
+  const build = "build_id" in page.data && page.data.build_id;
+  if (typeof build === "string" && build.trim()) {
+    // Even a library with no title match can have an explicit replacement.
+    group.readingPage = { build, search: page.kind === "search" };
+    for (const { id, name, type, control } of rows) {
+      const row = control.parentElement;
+      const link = row?.querySelector<HTMLAnchorElement>(":scope > .catalog-result-text .result-link, :scope > .visual-entry");
+      if (!link || link.dataset.datasetId !== choice.id || (row?.dataset.articleId ?? link.dataset.entityId) !== id) continue;
+      // A matched configuration can link to a member. Its settings do not identify the main article.
+      const query = link.dataset.entityId === id ? link.dataset.configuration : undefined;
+      articles.push({ owner: choice.id, id, name, type, link, query, ...group.readingPage });
+    }
   }
   body.replaceChildren(...fragment.childNodes);
   return total;

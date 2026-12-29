@@ -169,9 +169,9 @@ describe("name search controls", () => {
     expect(delayed.read().visual).toBeUndefined();
   });
 
-  it("restores the precise type for a name query before the first catalog counts arrive", () => {
+  it("keeps the precise type when switching to name mode before the first catalog counts arrive", () => {
     const { choose, read } = mount("q=Moon&type=weapon");
-    expect(read().entityTypes).toEqual(["weapon", "shield", "ammo"]);
+    expect(read().entityTypes).toEqual(["weapon"]);
     choose("name");
     expect(read().entityTypes).toEqual(["weapon"]);
   });

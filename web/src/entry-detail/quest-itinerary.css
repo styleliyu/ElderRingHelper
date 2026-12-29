@@ -1,0 +1,41 @@
+.quest-itinerary { min-inline-size: 0; }
+.quest-itinerary > summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--color-muted);
+  font-weight: 500;
+}
+.quest-itinerary[open] > summary,
+.quest-itinerary > summary:is(:hover, :focus-visible) { color: var(--color-accent-strong); }
+.quest-itinerary__stops {
+  display: grid;
+  row-gap: .25rem;
+  min-width: 0;
+  line-height: 1.65;
+}
+.quest-itinerary__stop {
+  display: grid;
+  grid-template-columns: 9em minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: .75rem;
+}
+.quest-itinerary__direction {
+  display: grid;
+  grid-template-columns: 3.8em 1fr;
+  color: var(--color-muted);
+}
+.quest-itinerary__values {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .1rem 1.1rem;
+}
+.quest-itinerary__choice { color: var(--color-accent-strong); }
+.quest-itinerary__place { min-width: 0; }
+.quest-itinerary__place small { margin-inline-start: .45em; font-size: .8rem; white-space: nowrap; }
+@container quest-article (max-width: 36rem) {
+  .quest-itinerary__stops { row-gap: .55rem; }
+  .quest-itinerary__stop { grid-template-columns: 1fr; }
+  .quest-itinerary__direction { display: flex; gap: .75rem; font-size: .85rem; }
+  .quest-itinerary__values { column-gap: .65rem; }
+}

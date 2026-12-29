@@ -1,7 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { ApiClient } from "../api/client";
 import type { DatasetChoice, DetailStat, EntryDetailResponse } from "../api/types";
+import { rememberReading } from "../entry-reading";
 import { setLocale } from "../i18n";
+import { entryHash } from "../router";
 import { weaponPeers } from "./weapon-peers";
 
 const base: DatasetChoice = { id: "eldenring", label: "游戏原版", available: true, version: "1.17.1" };
@@ -68,6 +70,51 @@ it("looks up a weapon type only on expansion and loads no peer details until sel
   expect(entryDetail).not.toHaveBeenCalled();
 });
 
+it.each(["article", "settings", "interrupted", "changed library"])("finds a returning peer across verified pages (%s)", async mode => {
+  const address = location.href;
+  const state = history.state;
+  history.replaceState({}, "", "/ui/" + entryHash(source.id));
+  const first = mount();
+  const reading = () => rememberReading(document.body, base.id, detail(), history, location);
+  let position = reading();
+  const selector = mode === "article" ? ".weapon-peers__read" : ".weapon-peers__links .text-link";
+  try {
+    await first.open();
+    if (mode !== "article") find(pick).click();
+    await vi.waitFor(() => expect(find(selector)).toBeTruthy());
+    find(selector).focus();
+    position.save();
+    position.dispose();
+    first.controller.abort();
+    first.panel.remove();
+
+    setLocale("en", false);
+    position = reading();
+    const next = mount();
+    next.catalog.mockReset().mockResolvedValueOnce(catalogRow()).mockImplementationOnce(async () => {
+      if (mode === "interrupted") window.dispatchEvent(new Event("wheel"));
+      if (mode === "changed library") history.replaceState({}, "", "/ui/?dataset=convergence" + entryHash(source.id));
+      return rows([source, { ...regular, name_en: other.name_en }], 4);
+    }).mockResolvedValueOnce(rows([other], 4, 2));
+    await vi.waitFor(() => expect(find(item)).toBeTruthy());
+    expect(next.panel.open).toBe(true);
+    if (mode === "interrupted" || mode === "changed library") {
+      expect(document.activeElement).toBe(document.body);
+      expect(next.catalog).toHaveBeenCalledTimes(2);
+    } else {
+      await vi.waitFor(() => expect(document.activeElement).toBe(next.panel.querySelector(".weapon-peers__item:last-child " + selector)));
+      expect(next.catalog).toHaveBeenCalledTimes(3);
+      expect(next.catalog.mock.calls[2]![0]).toMatchObject({ offset: 2, sort: "name_en_asc" });
+      expect(find(".weapon-peers__footer button")).toBeTruthy();
+    }
+    expect(next.entryDetail).toHaveBeenCalledTimes(mode === "settings" ? 1 : 0);
+    next.controller.abort();
+  } finally {
+    position.dispose();
+    history.replaceState(state, "", address);
+  }
+});
+
 it("includes only the verified current class when one name belongs to several weapon types", async () => {
   const { open, catalog } = mount();
   const otherName = { ...other, name: source.name };
@@ -92,6 +139,15 @@ it("ignores a namesake's hint and uses a confirmed hint from the current article
   await open();
   expect(catalog).toHaveBeenCalledOnce();
   expect(catalog.mock.calls[0]![0].weapon_types).toEqual(["13"]);
+});
+
+it("uses the same integer attack in the same-level preview as the main article", async () => {
+  const { open, entryDetail } = mount();
+  entryDetail.mockResolvedValue(detail(other, 0, 10, "standard", { attack_power: { physical: 100 * 1.13 } }));
+  await open();
+  find(pick).click();
+  await vi.waitFor(() => expect(find(compare)).toBeTruthy());
+  expect(find("table").textContent).toContain("物理125113");
 });
 
 it("keeps both selected libraries, current context and proven settings in links while distinguishing zero from missing", async () => {

@@ -1,13 +1,17 @@
-import { createSearchForm, stateFromForm } from "./filters";
+import { element, button as makeButton } from "../dom";
+import { createSearchForm, stateFromForm, withPlayerFilters } from "./filters";
 import { renderVisualResults, type VisualResponse } from "./visual";
 import { iconSearchButton } from "./icon-dialog";
+import { canLookupInLibrary, objectLookupButton } from "./icon-lookup";
 import { ApiClientError, type ApiClient } from "../api/client";
 import { MARKET_OWNER, merchantButton } from "../components/merchant-button";
-import type { DatasetCapabilities, DiagnosticsResponse, ScopeCapability, PlayerSearchResponse, PlayerSearchResult } from "../api/types";
+import type { DatasetCapabilities, DatasetChoice, DiagnosticsResponse, ScopeCapability, PlayerSearchResponse, PlayerSearchResult } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
 import { isEn, t } from "../i18n";
 import { showTopicShortcut } from "./topic-shortcut";
+import { showElementalQuery, type WorkshopSource } from "./elemental-query";
 import { configurationHash, matchingConfigurations } from "./configurations";
+import { placeLinks } from "../entry-detail/place-variants";
 import { intentLink } from "./intent-links";
 import { playerName, playerText } from "./player-display";
 import { SearchCache, type SearchPosition } from "./cache";
@@ -15,6 +19,7 @@ import { bindingLabel, originalQueryButton, prepareSearchPresentation, renderQue
 import { renderCatalogItem, renderCatalogResults, toCatalogRequest, type CatalogResponse, type ResultActions } from "./catalog";
 import { catalogSortSelect, catalogTextKey, catalogViewSwitch } from "./catalog-view";
 import { mountFilterPanel } from "./filter-panel";
+import { takeWorkshopStats } from "../player-stats";
 import { categoryCoverage } from "./categories";
 import { type SavedLibrary, savedSearch, savedToggle } from "../saved";
 import "./catalog.css";
@@ -37,6 +42,8 @@ interface SearchPageOptions {
     | "entryDetail" | "entryLinks" | "datasets" | "suggestions" | "entrySummaries" | "wikiTopics" | "readTopic" | "mapPage"
     | "enchantableWeapons" | "questPlaces" | "questRewards">>;
   topicsAvailable?: Promise<boolean>;
+  lookup?: { api: ApiClient; book: Promise<DatasetChoice | undefined> };
+  workshopSource?: WorkshopSource;
   mapAvailable?: Promise<boolean>;
   linksAvailable?: Promise<Pick<DatasetCapabilities, "weapon_matrix" | "quest_rewards" | "quest_places">>;
   visualAvailable?: Promise<boolean>;
@@ -57,12 +64,6 @@ interface SearchPageOptions {
   catalogSummary?: SearchCatalogSummary | PromiseLike<SearchCatalogSummary | null | undefined>;
 }
 
-function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
 function articleId(result: PlayerSearchResult): string {
   return result.article_entity_id || result.entity_id;
 }
@@ -73,7 +74,7 @@ function usesCatalog(state: SearchState): boolean {
 
 export function renderSearchResult(
   result: PlayerSearchResult, actions?: ResultActions, datasetId?: string, binding?: string,
-  strong = false,
+  strong = false, conditions?: PlayerSearchResponse["query_conditions"],
 ): HTMLLIElement {
   const context = element("div");
   const section = strong && intentLink(result);
@@ -88,7 +89,13 @@ export function renderSearchResult(
     context.append(element("p", "muted result-matched-configuration", t("匹配名称 · ", "Matched name · ") + display));
   }
   if (result.matching_configurations?.length) {
-    context.append(matchingConfigurations(result));
+    context.append(matchingConfigurations(result, strong ? conditions : undefined));
+  }
+  if (datasetId === "eldenring" && result.entity_type === "location" && result.article_entity_id
+    && !result.intent_section && Array.isArray(result.hit_channels)
+    && result.hit_channels.includes("exact") && !result.hit_channels.includes("fuzzy")) {
+    const places = placeLinks(result.place_variants, result.article_entity_id, true);
+    if (places) context.append(places.nav);
   }
   const row = renderCatalogItem({
     id: articleId(result),
@@ -111,6 +118,25 @@ export function renderSearchResult(
   return row;
 }
 
+export function focusResult(workspace: HTMLElement, target: HTMLElement | null, bar?: HTMLElement): void {
+  if (!target || !workspace.contains(target)) return;
+  target.focus({ preventScroll: true });
+  const link = target.matches(".result-link");
+  if (!link && !bar) return;
+  const title = target.getBoundingClientRect();
+  if (!title.height) return;
+  const header = Math.max(0, (bar ?? document.querySelector(".site-header"))?.getBoundingClientRect().bottom ?? 0);
+  if (!link) {
+    if (title.top < header || title.bottom > innerHeight) target.scrollIntoView?.({ block: "center", behavior: "instant" });
+    return;
+  }
+  const hint = target.closest("li")?.querySelector(".catalog-result-hint")?.getBoundingClientRect() ?? title;
+  const roomAbove = Math.min(title.top, hint.top) - header;
+  const overflow = Math.max(title.bottom, hint.bottom) - innerHeight;
+  const top = Math.min(roomAbove, Math.max(0, overflow));
+  if (top) window.scrollBy({ top, behavior: "instant" });
+}
+
 function statusNotice(kind: "ambiguous" | "degraded", title: string, message: string): HTMLElement {
   const notice = element("section", `search-notice search-notice--${kind}`);
   notice.setAttribute("role", "status");
@@ -121,7 +147,7 @@ function statusNotice(kind: "ambiguous" | "degraded", title: string, message: st
 function renderResponse(
   target: HTMLElement,
   response: PlayerSearchResponse,
-  nextPage: (cursor: string) => void,
+  nextPage: (cursor: string, event: MouseEvent) => void,
   actions?: ResultActions,
   searchedQuery = "",
   datasetId?: string,
@@ -143,16 +169,14 @@ function renderResponse(
   };
   const main = ranked.filter(unseen);
   const references = response.weak_results.filter(unseen);
+  const blocked = !presentation.prompt && !!presentation.conditions?.issues?.length && !main.length && !references.length;
+  if (blocked && !response.degraded_reason) return presentation;
   const corrections = references.length > 0 && references.every((result) => result.hit_channels?.includes("fuzzy"));
+  const samePlaces = !main.length && presentation.conditions?.notices?.length && references.length
+    && references.every(row => row.entity_type === "location" && row.hit_channels?.includes("exact"));
 
   const headingBar = element("div", "results-header");
-  const headingTitle = element("div", "results-header__title");
-  headingTitle.append(element("h2", undefined, t("搜索结果", "Search Results")));
-  if (main.length) {
-    const displayedTotal = typeof response.total === "number" && response.total > 0 ? response.total : main.length;
-    headingTitle.append(element("span", "count-badge", String(displayedTotal)));
-  }
-  headingBar.append(headingTitle);
+  headingBar.append(element("h2", undefined, t("搜索结果", "Search Results")));
   target.append(headingBar);
 
   if (response.status === "ambiguous" && !presentation.prompt && !presentation.conditions?.issues?.length) {
@@ -172,7 +196,7 @@ function renderResponse(
 
   if (presentation.prompt) {
     target.append(createStatePanel(presentation.prompt));
-  } else if (!main.length) {
+  } else if (!main.length && !samePlaces && !blocked) {
     const emptyMsg = corrections
       ? t("可以试试下方的相近名称。", "Try one of the similar names below.")
       : searchedQuery
@@ -185,12 +209,12 @@ function renderResponse(
       title: corrections ? t("没有找到这个名称", "Entry name not found") : t("未找到匹配词条", "No matching entries"),
       message: emptyMsg,
     }));
-  } else {
+  } else if (main.length) {
     const groups = element("div", "result-groups");
     const list = element("ul", "catalog-results");
     for (const result of main) {
       const binding = bindingLabel(presentation.conditions?.question, result.entity_id);
-      list.append(renderSearchResult(result, actions, datasetId, binding, response.status === "ok"));
+      list.append(renderSearchResult(result, actions, datasetId, binding, response.status === "ok", presentation.conditions));
     }
     groups.append(list);
     target.append(groups);
@@ -199,7 +223,8 @@ function renderResponse(
   if (references.length) {
     const weak = element("section", "weak-results");
     const heading = element("div", "result-group__heading");
-    heading.append(element("h2", undefined, corrections ? t("你是否想找", "Did you mean") : t("可能相关", "Related")));
+    heading.append(element("h2", undefined, samePlaces ? t("同名地点", "Places with this name")
+      : corrections ? t("你是否想找", "Did you mean") : t("可能相关", "Related")));
     weak.append(heading);
     const grid = element("ul", "catalog-results");
     for (const result of references) grid.append(renderSearchResult(result, actions, datasetId));
@@ -210,9 +235,8 @@ function renderResponse(
   if (response.next_cursor) {
     const pagination = element("nav", "pagination");
     pagination.setAttribute("aria-label", t("搜索结果分页", "Search results pagination"));
-    const next = element("button", "button button--secondary", t("查看更多", "Load more"));
-    next.type = "button";
-    next.addEventListener("click", () => nextPage(response.next_cursor as string));
+    const next = makeButton(t("查看更多", "Load more"), undefined, "button button--secondary");
+    next.addEventListener("click", event => nextPage(response.next_cursor as string, event));
     pagination.append(next);
     target.append(pagination);
   } else if (presentation.conditions?.retention_unavailable) {
@@ -243,7 +267,7 @@ function mergeResponses(before: PlayerSearchResponse, after: PlayerSearchRespons
     groups,
     ordered_result_ids: [...new Set([...(before.ordered_result_ids ?? []), ...(after.ordered_result_ids ?? [])])],
     weak_results: weak,
-    facets: after.facets ?? before.facets,
+    facets: after.facet_scope === "unavailable" ? null : after.facets ?? before.facets,
     facet_scope: after.facet_scope ?? before.facet_scope,
   };
 }
@@ -290,12 +314,19 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   let firstCursor: string | null = null;
 
   const workspace = element("div", "search-workspace");
-  const form = createSearchForm(state, dataset, options.guide);
   const lifetime = new AbortController();
+  const form = createSearchForm(state, dataset, options.guide, false, undefined, {
+    access: options.workshopSource?.().then(local => ({ weapon_matrix: local?.book.capabilities?.weapon_matrix === true })),
+    signal: lifetime.signal,
+    workshop: dataset === "eldenring" && !options.guide && state.category === "weapons"
+      && state.entityTypes.length === 1 && state.entityTypes[0] === "weapon" ? takeWorkshopStats(options.api) : undefined,
+    active: () => !disposed && options.api.datasetId === "eldenring" && !!options.api.catalog,
+  });
   void options.iconAvailable?.then(available => {
     if (!available || disposed || !options.api.iconSearch) return;
     const button = iconSearchButton(options.api.iconSearch.bind(options.api), dataset,
-      () => toCatalogRequest({ ...stateFromForm(form), nameOnly: false, offset: 0 }), false, lifetime.signal, { api: options.api });
+      () => toCatalogRequest({ ...stateFromForm(form), nameOnly: false, offset: 0 }), false, lifetime.signal, { api: options.api, library: options.library });
+    button.disabled = form.dataset.numericComplete === "false";
     form.querySelector(".search-bar")?.append(button);
   });
   const visualReady = options.visualAvailable?.then(available => {
@@ -380,26 +411,35 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   let metaLoaded = false;
   let facetSignature = "";
   let lastDynamicFacets: CatalogResponse["facets"] | null = null;
+  let dynamicCounts = false;
+  const unavailableCounts = t("各筛选项的数量暂不可用，已选条件仍然生效。", "Filter counts are temporarily unavailable. Your filters still apply.");
   const updateFacets = (data: CatalogResponse, metadataOnly = false): void => {
     if (data.numeric_fields) catalogMeta.numeric_fields = data.numeric_fields;
     if (data.category_labels) catalogMeta.category_labels = data.category_labels;
     if (data.category_counts) catalogMeta.category_counts = data.category_counts;
     if (data.type_counts) catalogMeta.type_counts = data.type_counts;
     if (data.numeric_fields || data.category_labels) metaLoaded = true;
-    if (!metadataOnly) lastDynamicFacets = data.facets;
+    if (!metadataOnly || data.dynamicCounts) {
+      lastDynamicFacets = data.facets;
+      dynamicCounts = data.dynamicCounts === true;
+    }
     const merged: CatalogResponse = {
       ...data,
+      dynamicCounts,
       numeric_fields: data.numeric_fields ?? catalogMeta.numeric_fields,
       category_labels: data.category_labels ?? catalogMeta.category_labels,
       category_counts: catalogMeta.category_counts,
       type_counts: catalogMeta.type_counts,
     };
+    const signature = JSON.stringify([merged.dynamicCounts, merged.facets, merged.numeric_fields, merged.category_labels,
+      merged.category_counts, merged.type_counts, dataset !== "eldenring" && merged.mod_diff_applicable]);
     if (metadataOnly) {
+      // On an unfiltered base-game visit the first response often repeats the summary.
+      // Linked filters and mod differences still need validation against the response.
+      if (dataset === "eldenring" && !state.catalogFilters && !lastDynamicFacets) facetSignature = signature;
       form.dispatchEvent(new CustomEvent("facetmeta", { detail: merged }));
       return;
     }
-    const signature = JSON.stringify([merged.facets, merged.numeric_fields, merged.category_labels,
-      merged.category_counts, merged.type_counts, merged.mod_diff_applicable]);
     if (signature === facetSignature && !form.dataset.modDiffAutoAdjusted) return;
     facetSignature = signature;
     const before = JSON.stringify(toCatalogRequest(stateFromForm(form)));
@@ -412,6 +452,14 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     }
   };
   const results = element("section", "search-results");
+  // A touch that started over inert rows can otherwise click a new row on release.
+  let staleTouch = false;
+  results.addEventListener("touchstart", event => {
+    staleTouch = event.target === results && !!results.firstElementChild?.hasAttribute("inert");
+  }, { passive: true });
+  results.ontouchend = event => {
+    if (staleTouch && event.cancelable) event.preventDefault();
+  };
   const layout = catalogViewSwitch(results);
   const showLayout = (): void => {
     const header = results.querySelector(".results-header");
@@ -429,8 +477,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       header.append(sortSelect);
     }
     if (state.query && !header.querySelector("[data-action=clear-query]")) {
-      const browse = element("button", "button button--quiet results-browse", t("清除关键词", "Clear query"));
-      browse.type = "button";
+      const browse = makeButton(t("清除关键词", "Clear query"), undefined, "button button--quiet results-browse");
       browse.dataset.action = "clear-query";
       browse.title = t("保留筛选条件，返回浏览", "Browse with the current filters");
       browse.onclick = () => {
@@ -481,6 +528,13 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     });
   };
   assignFocusIds();
+  const lookup = options.lookup;
+  if (lookup) void lookup.book.then(book => {
+    if (disposed || !book || book.id !== dataset || lookup.api.datasetId !== dataset || !canLookupInLibrary(book)) return;
+    const trigger = objectLookupButton(lookup.api, [book], lifetime.signal);
+    trigger.id = "search-lookup";
+    form.querySelector(".search-actions")?.prepend(trigger);
+  }, () => undefined);
   const isStaleResponse = (sequence: number, controller: AbortController): boolean =>
     disposed
     || controller.signal.aborted
@@ -507,12 +561,12 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     if (!controller || !options.api.catalog) return;
     if (metaOnly && summaryReady) await summaryReady;
     if (isStaleResponse(sequence, controller) || (metaOnly && metaLoaded)) return;
-    const request = toCatalogRequest({ ...state, offset: 0 });
+    const request = toCatalogRequest(withPlayerFilters(form, { ...state, offset: 0 }));
     if (metaOnly) request.limit = 1;
     void options.api.catalog<CatalogResponse>(request, controller.signal)
       .then((data) => {
         if (isStaleResponse(sequence, controller)) return;
-        updateFacets(metaOnly && lastDynamicFacets ? { ...data, facets: lastDynamicFacets } : data);
+        updateFacets(metaOnly && lastDynamicFacets ? { ...data, facets: lastDynamicFacets } : data, metaOnly);
         assignFocusIds();
       })
       .catch(() => {
@@ -583,14 +637,12 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     });
     const choices = element("div", "search-empty-actions");
     if (!unavailable && (submitted.entityTypes.length || hasExtraActiveFilters(submitted))) {
-      const clear = element("button", "button button--secondary", t("清除筛选重试", "Clear filters & retry"));
-      clear.type = "button";
+      const clear = makeButton(t("清除筛选重试", "Clear filters & retry"), undefined, "button button--secondary");
       clear.dataset.action = "clear-empty-filters";
       clear.onclick = () => clearFiltersAndRetry(submitted);
       choices.append(clear);
     }
-    const text = element("button", "button button--quiet", t("切换到综合搜索", "Switch to text search"));
-    text.type = "button";
+    const text = makeButton(t("切换到综合搜索", "Switch to text search"));
     text.dataset.action = "switch-to-text";
     text.onclick = () => {
       const mode = form.querySelector<HTMLSelectElement>("[name=mode]")!;
@@ -601,8 +653,9 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     results.replaceChildren(panel, choices);
   };
 
-  const run = async (nextState: SearchState, refresh = false, restore = false, append = false): Promise<void> => {
-    const focusMore = append && Boolean(document.activeElement?.closest('.pagination'));
+  const run = async (
+    nextState: SearchState, refresh = false, position?: "restore" | "page" | "category", append?: MouseEvent,
+  ): Promise<void> => {
     const invalid = validateSearchState(nextState);
     if (invalid) {
       if (validation) {
@@ -613,15 +666,35 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       return;
     }
     if (validation) validation.hidden = true;
+    const filterNotice = form.querySelector<HTMLElement>(".filter-notice");
+    if (!append && filterNotice?.textContent === unavailableCounts) filterNotice.hidden = true;
     requestController?.abort();
     const controller = new AbortController();
     requestController = controller;
     const sequence = ++requestSequence;
+    const restore = position === "restore";
+    const reveal = !!position && !restore;
+    let follow = append ? document.activeElement === append.currentTarget : reveal || (restore && !!restored);
+    if (follow) {
+      const stop = () => { follow = false; };
+      for (const type of ["pointerdown", "touchstart", "wheel", "keydown", "focusin", "input"]) {
+        window.addEventListener(type, stop, { capture: true, once: true, passive: true, signal: controller.signal });
+      }
+      if (reveal) window.addEventListener("scroll", stop, { once: true, signal: controller.signal });
+    }
+    const restorePosition = () => {
+      if (follow && restore && restored?.hash === searchHash(nextState)) {
+        window.scrollTo({ top: restored.scrollY, behavior: "instant" });
+        if (!nextState.visual && restored.focus) focusResult(workspace, document.getElementById(restored.focus));
+      }
+    };
     if (!append) showTopicShortcut(
       form, nextState, options.api, options.topicsAvailable, controller.signal, options.mapAvailable, options.linksAvailable,
     );
     results.setAttribute("aria-busy", "true");
     results.querySelector<HTMLButtonElement>(".pagination button")?.setAttribute("disabled", "");
+    // The filter sheet owns inert on the result container. Only retire the outgoing rows and controls.
+    if (!append) for (const child of results.children) child.setAttribute("inert", "");
     if (!results.childElementCount) results.replaceChildren(createStatePanel({ kind: "loading", title: t("正在检索", "Loading"), message: t("正在查询词条资料。", "Fetching entries…") }));
     try {
       if (nextState.visual) {
@@ -646,9 +719,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
           results.setAttribute("aria-busy", "false");
           assignFocusIds();
           loadFacets(false);
-          if (restore && restored?.hash === searchHash(nextState)) {
-            window.scrollTo({ top: restored.scrollY, behavior: "instant" });
-          }
+          restorePosition();
           return;
         }
       }
@@ -665,7 +736,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
           results.setAttribute("aria-busy", "false");
           return;
         }
-        const response = await options.api.catalog<CatalogResponse>(toCatalogRequest(nextState), controller.signal);
+        const response = await options.api.catalog<CatalogResponse>(toCatalogRequest(withPlayerFilters(form, nextState)), controller.signal);
         if (isStaleResponse(sequence, controller)) return;
         nextState = applyScopeCapability(nextState, response.scope_capability, response.scope_adjusted);
         if (options.guide && !nextState.query && !response.category_counts && !nextState.entityTypes.length && !hasExtraActiveFilters(nextState)) {
@@ -674,17 +745,10 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         updateFacets(response);
         if (isStaleResponse(sequence, controller)) return;
         const changePage = (offset: number) => {
+          if (isStaleResponse(sequence, controller)) return;
           const pageState = { ...nextState, offset };
           navigate(pageState);
-          void run(pageState).then(() => {
-            if (disposed || state !== pageState) return;
-            const title = results.querySelector<HTMLElement>("h2");
-            if (title) {
-              title.tabIndex = -1;
-              title.focus({ preventScroll: true });
-              results.scrollIntoView?.({ block: "start", behavior: "instant" });
-            }
-          });
+          void run(pageState, false, "page");
         };
         if (nextState.nameOnly && nextState.query && response.total === 0) {
           showNameIssue(nextState);
@@ -701,16 +765,38 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         showLayout();
         results.setAttribute("aria-busy", "false");
         assignFocusIds();
-        if (restore && restored?.hash === searchHash(nextState)) {
-          if (restored.focus) document.getElementById(restored.focus)?.focus({ preventScroll: true });
-          window.scrollTo({ top: restored.scrollY, behavior: "instant" });
+        restorePosition();
+        if (follow && reveal) {
+          const title = position === "page" && results.querySelector("h2");
+          if (title) {
+            title.tabIndex = -1;
+            title.focus({ preventScroll: true });
+          }
+          results.scrollIntoView?.({ block: "start", behavior: "instant" });
         }
         return;
       }
       const includeFacets = !append && !nextState.cursor;
-      const searchRequest = toSearchRequest(nextState, includeFacets);
-      let response = options.cache && options.api.diagnostics
-        ? await options.cache.search(
+      const effective = withPlayerFilters(form, nextState);
+      const viewCache = effective === nextState ? options.cache : undefined;
+      if (!append && options.workshopSource) {
+        const focus = restore && restored?.hash === searchHash(nextState) ? restored.focus : undefined;
+        const shown = await showElementalQuery(results, effective, options.workshopSource, controller.signal, focus ?? undefined);
+        if (isStaleResponse(sequence, controller)) return;
+        if (shown) {
+          displayed = null;
+          firstCursor = null;
+          results.setAttribute("aria-busy", "false");
+          showLayout();
+          assignFocusIds();
+          restorePosition();
+          void loadFacets(false);
+          return;
+        }
+      }
+      const searchRequest = toSearchRequest(effective, includeFacets);
+      let response = viewCache && options.api.diagnostics
+        ? await viewCache.search(
           options.api as Pick<ApiClient, "search" | "diagnostics">, searchRequest, controller.signal,
           refresh, restore ? options.initialDiagnostics : undefined,
         )
@@ -719,15 +805,14 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       nextState = applyScopeCapability(nextState, response.scope_capability, response.scope_adjusted);
       const baseState = { ...nextState, cursor: undefined };
       const viewKey = `${options.api.datasetId ?? "eldenring"}|${searchHash(baseState)}`;
-      const nextPage = (cursor: string): void => { void run({ ...baseState, cursor }, false, false, true); };
+      const nextPage = (cursor: string, event: MouseEvent): void => { void run({ ...baseState, cursor }, false, undefined, event); };
       if (append && displayed) {
         const merged = mergeResponses(displayed, response);
         const fragment = element("div"); renderResponse(fragment, merged, nextPage, actions, nextState.query, dataset);
+        const firstNew = follow && append.detail === 0 && [...fragment.querySelectorAll<HTMLElement>(".result-link")]
+          .find(link => !document.getElementById(link.id));
         results.querySelector(".pagination")?.remove(); results.querySelector(".result-end")?.remove();
         results.querySelector(".search-append-error")?.remove();
-        const nextCount = fragment.querySelector(".results-header .count-badge");
-        const curCount = results.querySelector(".results-header .count-badge");
-        if (nextCount && curCount) curCount.textContent = nextCount.textContent;
         const grid = results.querySelector(".result-groups .catalog-results");
         const nextMain = fragment.querySelector(".result-groups");
         if (grid && nextMain) {
@@ -742,18 +827,19 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         else if (newWeak) results.append(newWeak);
         else oldWeak?.remove();
         const tail = fragment.querySelector(".pagination, .result-end"); if (tail) results.append(tail);
-        if (focusMore && tail instanceof HTMLElement) {
+        if (firstNew) focusResult(workspace, firstNew);
+        else if (follow && tail instanceof HTMLElement) {
           const focus = tail.querySelector<HTMLButtonElement>('button') ?? tail;
           if (focus === tail) focus.tabIndex = -1;
           focus.focus({ preventScroll: true });
         }
         displayed = merged;
-        options.cache?.saveView(viewKey, merged, firstCursor);
+        viewCache?.saveView(viewKey, merged, firstCursor);
         results.setAttribute("aria-busy", "false");
       } else {
         firstCursor = response.next_cursor ?? null;
-        if (restore && !refresh) response = options.cache?.readView(viewKey, response) ?? response;
-        else options.cache?.clearView(viewKey);
+        if (restore && !refresh) response = viewCache?.readView(viewKey, response) ?? response;
+        else viewCache?.clearView(viewKey);
         displayed = response;
         const { conditions, notice, prompt } = renderResponse(results, response, nextPage, actions, nextState.query, dataset);
         const retryOriginal = () => originalQueryButton(baseState, next => {
@@ -763,31 +849,32 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         if (prompt || !response.groups.length) {
           const next = element("div", "search-empty-actions");
           if (prompt) next.append(retryOriginal());
-          const adjust = element("button", "button button--quiet", t("调整筛选", "Adjust filters")); adjust.type = "button";
+          const adjust = makeButton(t("调整筛选", "Adjust filters"));
           adjust.onclick = () => {
             if (filterToggle.getClientRects().length) filterToggle.click();
             else filterPanel.querySelector<HTMLElement>('select, input:checked')?.focus();
           };
           next.append(adjust);
           if (selectedFilters.childElementCount > 0) {
-            const clearAll = element("button", "button button--secondary", t("清除筛选重试", "Clear filters & retry"));
-            clearAll.type = "button";
+            const clearAll = makeButton(t("清除筛选重试", "Clear filters & retry"), undefined, "button button--secondary");
             clearAll.onclick = () => clearFiltersAndRetry(baseState);
             next.append(clearAll);
           }
           const report = element("a", "text-link", t("反馈这次搜索", "Report an issue with this search"));
           report.href = `#/feedback?${new URLSearchParams({ search: searchHash(baseState) })}`;
           next.append(report);
-          results.querySelector(".state-panel--empty")?.after(next);
+          results.querySelector(".state-panel--empty, .weak-results")?.after(next);
         }
         const automatic = element("section", "search-notice automatic-conditions");
         if (notice) automatic.append(renderQuestionNotice(notice, retryOriginal()));
-        if (conditions?.interpretation) {
+        if (conditions?.issues?.length) {
+          automatic.append(element("strong", undefined, t("这些条件尚未执行", "These conditions were not applied")));
+        } else if (conditions?.interpretation && (conditions.disjunction || conditions.choices?.length || !conditions.applied?.length)) {
           const reading = isEn() && conditions.interpretation_en ? conditions.interpretation_en : conditions.interpretation;
           automatic.append(element(
             "p",
             undefined,
-            `${conditions.issues?.length ? t("已识别部分（尚未执行）", "Parsed (not applied)") : t("本次理解", "Interpreted as")}${isEn() ? ": " : "："}${reading}`,
+            `${t("本次理解", "Interpreted as")}${isEn() ? ": " : "："}${reading}`,
           ));
         }
         if (conditions?.choices?.length) {
@@ -795,8 +882,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
           for (const choice of conditions.choices) {
             const selected = choice.id === ((baseState.ignoredConditions ?? []).includes("group:or_first") ? "group:or_first" : "group:and_first");
             const label = isEn() && choice.label_en ? choice.label_en : choice.label;
-            const button = element("button", "filter-chip", label);
-            button.type = "button";
+            const button = makeButton(label, undefined, "filter-chip");
             button.setAttribute("aria-pressed", String(selected));
             button.onclick = () => {
               const next = { ...baseState, ignoredConditions: [...(baseState.ignoredConditions ?? []).filter(id => !id.startsWith("group:")), choice.id] };
@@ -807,19 +893,13 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
           automatic.append(choices);
         }
         if (conditions?.applied?.length) {
-          automatic.append(element(
-            "p",
-            undefined,
-            conditions.issues?.length
-              ? t("已识别的条件（尚未执行）", "Detected conditions (not applied)")
-              : conditions.disjunction
-                ? t("本次自动条件（或者，各分支仍受手动范围限制）", "Auto conditions (OR; each branch respects manual filters)")
-                : t("本次自动条件", "Auto conditions"),
-          ));
+          if (!conditions.issues?.length && !(conditions.interpretation && (conditions.disjunction || conditions.choices?.length))) {
+            automatic.append(element("p", undefined, t("本次自动条件", "Auto conditions")));
+          }
           const chips = element("div", "automatic-condition-chips");
           for (const condition of conditions.applied) {
             const label = isEn() && condition.label_en ? condition.label_en : condition.label;
-            const remove = element("button", "filter-chip", `${label} ×`); remove.type = "button";
+            const remove = makeButton(`${label} ×`, undefined, "filter-chip");
             remove.setAttribute("aria-label", t(`撤销自动条件：${label}`, `Remove auto condition: ${label}`));
             remove.onclick = () => { const next = { ...baseState, ignoredConditions: [...(baseState.ignoredConditions ?? []), condition.id] };
               navigate(next); void run(next, true); };
@@ -828,11 +908,10 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
           automatic.append(chips);
         }
         if (conditions?.issues?.length) {
-          automatic.append(element("strong", undefined, t("这些条件尚未执行", "These conditions were not applied")));
           const issues = isEn() && conditions.issues_en?.length === conditions.issues.length
             ? conditions.issues_en : conditions.issues;
           for (const issue of issues) automatic.append(element("p", undefined, issue));
-          const prose = element("button", "button button--secondary", t("撤销自动条件，仅按描述搜索", "Disable auto conditions and search as text")); prose.type = "button";
+          const prose = makeButton(t("撤销自动条件，仅按描述搜索", "Disable auto conditions and search as text"), undefined, "button button--secondary");
           prose.onclick = () => { const next = { ...baseState, automaticConditions: false }; navigate(next); void run(next, true); };
           automatic.append(prose);
         }
@@ -848,13 +927,10 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       refreshButton.addEventListener("click", () => void run(baseState, true));
       const headerHost = results.querySelector(".results-header");
       if (headerHost) headerHost.append(refreshButton);
-      else results.append(refreshButton);
+      else if (!displayed.query_conditions?.issues?.length) results.append(refreshButton);
       showLayout();
       assignFocusIds();
-      if (restore && restored?.hash === searchHash(nextState)) {
-        if (restored.focus) document.getElementById(restored.focus)?.focus({ preventScroll: true });
-        window.scrollTo({ top: restored.scrollY, behavior: "instant" });
-      }
+      restorePosition();
       // Apply dynamic search facets when provided, or degrade explicitly when unavailable.
       if (displayed.facet_scope === "strong_matches" && displayed.facets) {
         updateFacets({
@@ -863,16 +939,20 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
           limit: 30,
           items: [],
           facets: displayed.facets,
+          dynamicCounts: true,
           numeric_fields: catalogMeta.numeric_fields,
           category_labels: catalogMeta.category_labels,
         });
         assignFocusIds();
         if (!metaLoaded) loadFacets(true);
       } else if (displayed.facet_scope === "unavailable") {
-        const noticeEl = form.querySelector<HTMLElement>(".filter-notice");
-        if (noticeEl) {
-          noticeEl.hidden = false;
-          noticeEl.textContent = t("各筛选项的数量暂不可用，已选条件仍然生效。", "Filter counts are temporarily unavailable. Your filters still apply.");
+        facetSignature = "";
+        updateFacets({ total: displayed.total, offset: 0, limit: 30, items: [], facets: {}, dynamicCounts: true }, true);
+        assignFocusIds();
+        if (!metaLoaded) void loadFacets(true);
+        if (filterNotice && !displayed.query_conditions?.issues?.length) {
+          filterNotice.hidden = false;
+          filterNotice.textContent = unavailableCounts;
         }
       } else if (!append && !lastDynamicFacets) {
         loadFacets(false);
@@ -882,8 +962,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       results.setAttribute("aria-busy", "false");
       const details = errorState(error);
       const panel = createStatePanel({ kind: "error", title: details.title, message: details.message });
-      const retry = element("button", "button button--secondary", t("重试", "Retry"));
-      retry.type = "button";
+      const retry = makeButton(t("重试", "Retry"), undefined, "button button--secondary");
       retry.addEventListener("click", () => void run(append ? { ...nextState, cursor: undefined } : nextState, true));
       panel.querySelector("div")?.append(retry);
       if (append) { panel.classList.add("search-append-error"); results.append(panel);
@@ -933,8 +1012,10 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       const submitted = { ...draft, query: state.query };
       const next = { ...submitted, ...(usesCatalog(submitted) ? { sort: state.sort } : {}),
         ...(!draft.nameOnly ? { automaticConditions: state.automaticConditions, ignoredConditions: state.ignoredConditions } : {}) };
+      const reveal = next.category !== state.category && !results.inert
+        && document.activeElement?.matches("[name=category]:checked") && results.getBoundingClientRect().top < 0;
       navigate(next, Boolean(detail?.replace));
-      void run(next);
+      void run(next, false, reveal ? "category" : undefined);
     };
     if (detail?.debounce) {
       requestController?.abort(); ++requestSequence;
@@ -965,7 +1046,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     }
   });
 
-  void run(state, false, true);
+  void run(state, false, "restore");
 
   return () => {
     disposed = true;

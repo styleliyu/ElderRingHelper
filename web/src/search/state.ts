@@ -1,30 +1,8 @@
 import type { SearchRequest, NumericCondition } from "../api/types";
-import { t } from "../i18n";
+import { ENTITY_TYPES, t } from "../i18n";
 import { CATEGORIES } from "./categories";
 
-export const ENTITY_TYPES = [
-  ["weapon", "武器"],
-  ["ammo", "箭与弩箭"],
-  ["shield", "盾牌"],
-  ["armor", "防具"],
-  ["talisman", "护符"],
-  ["sorcery", "魔法"],
-  ["incantation", "祷告"],
-  ["character", "人物"],
-  ["other_npc", "其他 NPC"],
-  ["npc", "其他 NPC"],
-  ["creature", "生物"],
-  ["boss", "首领"],
-  ["location", "地点"],
-  ["material", "材料"],
-  ["consumable", "消耗品"],
-  ["item", "一般物品"],
-  ["ash_of_war", "战灰"],
-  ["spirit_ash", "骨灰"],
-  ["skill", "战技"],
-  ["class", "职业"],
-  ["mechanic", "机制"],
-] as const;
+export { ENTITY_TYPES };
 
 export type ContentScope = "all" | "base" | "dlc";
 export type StatContext = "any" | "default_pve" | "shared" | "pve" | "pvp";

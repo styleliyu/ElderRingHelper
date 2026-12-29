@@ -77,7 +77,7 @@ def test_world_points_deduplicate_only_same_article_layer_and_pixel_and_keep_sin
     params = client.app.openapi()["paths"][PATH]["get"]["parameters"]
     assert {p["name"] for p in params} == {
         "q", "entity_id", "place_id", "region", "regions", "location", "method", "entity_type",
-        "scope", "route_id", "acquisition_id",
+        "scope", "route_id", "acquisition_id", "loot",
     }
     points = _get(client)
     assert Counter(p["entity_id"] for p in points) == {ITEM: 2, OTHER: 1, PLACE: 1, TWIN: 1, AREA: 1}
@@ -91,6 +91,10 @@ def test_world_points_deduplicate_only_same_article_layer_and_pixel_and_keep_sin
     assert all(p["kind"] == ("place" if p["entity_type"] == "location" else "item_reference") for p in points)
     assert all(p["scope"] == "base" for p in points if p["entity_id"] == ITEM)
     assert _get(client) == points
+    assert _get(client, loot="compact") == points
+    assert _ids(_get(client, loot="gear")) == {ITEM, OTHER, PLACE, TWIN}
+    assert not _get(client, loot="common")
+    _get(client, 422, loot="typo")
     assert _get(client, entity_id=AREA) == _get(client, place_id=AREA)
     point, = _get(client, place_id=AREA)
     assert point["entity_id"] == AREA and point["route_total"] == 0 and point["layer"] == "M10"
@@ -109,6 +113,51 @@ def test_world_name_search_never_conflates_identically_named_places_or_uses_hidd
     assert _ids(_get(client, q="北方", entity_type="location")) == {PLACE, AREA}
     assert _ids(_get(client, q="North", place_id=AREA)) == {AREA}
     assert not _get(client, q="cave", place_id=AREA)
+
+
+def test_same_name_place_hints_are_local_labels_not_search_or_coordinate_evidence(world, monkeypatch):
+    client, state, refs = world
+    original = _get(client)
+    hints = {
+        PLACE: {"zh": "湖区 · 地图地标 · 近「高塔」", "en": "Lakes · Landmark · Near Tower"},
+        TWIN: {"zh": "高原", "en": "Plateau"},
+        ITEM: {"zh": "武器", "en": "Weapon"},
+        AREA: {"zh": "单独地名", "en": "Singleton"},
+    }
+    monkeypatch.setattr(state.catalog_service, "article_disambiguation", hints, raising=False)
+    regions = {PLACE: ("湖区", "Lakes"), TWIN: ("高原", "Plateau")}
+    monkeypatch.setattr(landmarks, "_resolve_region_from_geo_and_id", lambda eid, *_: regions[eid])
+
+    def labels(**filters):
+        response = client.get(PATH, params=filters)
+        assert response.status_code == 200 and response.headers["cache-control"] == "private, no-store"
+        points = response.json()["items"]
+        return {
+            p["entity_id"]: (p["disambiguation_hint"], p["disambiguation_hint_en"])
+            for p in points if "disambiguation_hint" in p
+        }
+
+    assert labels() == regions
+    assert labels(place_id=PLACE) == {PLACE: ("湖区", "Lakes")}
+    regions[PLACE] = ("湖区", "Other")
+    assert labels() == {TWIN: ("高原", "Plateau")}
+    regions[PLACE] = ("湖区", "Lakes")
+    assert _ids(_get(client, q="Near Tower")) == {ITEM}
+    assert _ids(_get(client, q="高塔")) == {ITEM}
+    assert not _get(client, q="Plateau")
+    assert not _get(client, q="高原")
+    _get(client, 404, headers={"Via": "localhost"})
+    with monkeypatch.context() as patch:
+        patch.setenv("ELDEN_RAG_PUBLIC_BASE_URL", "https://example.invalid")
+        _get(client, 404)
+    for invalid in ("token=private", "", None, ["word"]):
+        hints[PLACE]["en"] = invalid
+        assert labels() == {TWIN: ("高原", "Plateau")}
+    refs.append(WorldReference(TWIN, "M00", 42, 82))
+    assert not labels()
+    refs.pop()
+    hints.clear()
+    assert _get(client) == original
 
 
 def test_world_filters_use_same_route_evidence_and_preserve_multiregion_uncertainty(world):
@@ -218,14 +267,19 @@ def test_world_rechecks_current_visibility_sources_and_permissions_including_war
     _get(client, 503)
 
 
-def test_world_projection_rejects_a_mid_read_edition_swap(world, monkeypatch):
+@pytest.mark.parametrize("change", ["edition", "membership"])
+def test_world_projection_rejects_a_mid_read_edition_swap(world, monkeypatch, change):
     client, state, _ = world
     base = _get(client)
     previous = state.map_reader._matching
 
     def changed(*args, **kwargs):
         rows = previous(*args, **kwargs)
-        state.detail_projection_service.repository.verified_database_identity = (2, 3, 4, 5)
+        if change == "edition":
+            state.detail_projection_service.repository.verified_database_identity = (2, 3, 4, 5)
+        else:
+            catalog = state.catalog_service
+            patch.setattr(catalog, "_all_entity_ids", catalog._all_entity_ids - {PLACE})
         return rows
 
     with monkeypatch.context() as patch:

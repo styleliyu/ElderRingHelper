@@ -44,7 +44,7 @@ def _row(slug, *sources):
 
 
 @pytest.fixture()
-def sample(gaps, tmp_path, monkeypatch):
+def sample(gaps, tmp_path, monkeypatch, request):
     source = tmp_path / "source"
     source.mkdir()
     one, two = _source("/tide", "edition-1"), _source("/tide", "edition-2")
@@ -56,13 +56,20 @@ def sample(gaps, tmp_path, monkeypatch):
         _row("multi", one, two),
         _row("linked", valid),
     ]
+    items = {_PREFIX + row["slug"]: dict(summary_zh=row["summary_zh"], summary_en=row["summary_en"],
+                                         facts=[], sources=row["sources"]) for row in rows}
+    items[_PREFIX + "shared"]["facts"].append(dict(
+        label_zh="路线", value_zh="向东。", label_en="Route", value_en="Go east.",
+    ))
+    rows[1]["summary_zh"] += " 路线 向东。."
+    rows[1]["summary_en"] += " Route Go east.."
     edge = dict(from_slug="both", to_slug="linked", kind="related", reviewed=True, evidence_slug="both",
                 evidence_zh="敲击试验岛的钟。", evidence_en="Ring the private bell.")
     links = json.dumps(edge).encode() + b"\n"
     entries = b"".join(json.dumps(row).encode() + b"\n" for row in rows)
     manifest = dict(format="mod-guide-v1", purpose="evaluation", dataset=_NAME, edition=_RELEASE,
                     captured_at="2026-01-01", label=_LABEL, label_en="Tidal Guide",
-                    source_hosts=["manual.example.org"], license="Synthetic guide",
+                    source_hosts=["manual.example.org"], license=getattr(request, "param", "Synthetic guide"),
                     uses=["local", "display"], reviewed=True, entries_sha256=sha256(entries).hexdigest(),
                     links_sha256=sha256(links).hexdigest())
     (source / "entries.jsonl").write_bytes(entries)
@@ -71,12 +78,44 @@ def sample(gaps, tmp_path, monkeypatch):
     root = tmp_path / "package"
     report = build_guide(source, root)
     publication = Publication.model_validate_json((root / "publication.json").read_bytes())
-    selected = Selection(_NAME, root, publication, report["rag_build_id"], report["detail_build_id"], None)
+    cards = json.dumps(dict(format="mod-items-v1", dataset=_NAME, edition=_RELEASE,
+                            rag_build_id=report["rag_build_id"], detail_build_id=report["detail_build_id"],
+                            images_sha256=None, items=items)).encode()
+    (tmp_path / "mod-items.json").write_bytes(cards)
+    selected = Selection(_NAME, root, publication, report["rag_build_id"], report["detail_build_id"], None,
+                         items_sha=sha256(cards).hexdigest())
     registry = tmp_path / "private-registration.json"
     registry.write_bytes(json.dumps({"datasets": [{"id": _NAME, "label": _LABEL}]}).encode())
     monkeypatch.setattr(gaps, "selections", lambda path: [selected])
     monkeypatch.setattr(gaps, "CURRENT_ATLAS", {_NAME: (_RELEASE, len(rows), 0)})
     return registry, selected
+
+
+def test_audit_reads_mounted_guide_fields_in_both_languages(gaps, sample, monkeypatch):
+    checked = []
+    render = gaps._render_entry_html
+
+    def read(**kw):
+        page = render(**kw)
+        if kw["detail_dict"]["entry"]["entity_id"] == _PREFIX + "shared":
+            value = "向东。" if kw["lang"] == "zh" else "Go east."
+            assert f"<td>{value}</td>" in page
+            assert value + "." not in page
+            checked.append(kw["lang"])
+        return page
+
+    monkeypatch.setattr(gaps, "_render_entry_html", read)
+    report, _, _ = gaps.audit(sample[0])
+    assert checked == ["zh", "en"]
+    assert report["datasets"][_NAME]["mod_items_sha256"] == sample[1].items_sha
+
+
+def test_audit_rejects_unregistered_changes_to_display_cards(gaps, sample):
+    registry, selection = sample
+    path = selection.root.parent / "mod-items.json"
+    path.write_bytes(path.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="digest mismatch"):
+        gaps.audit(registry)
 
 
 def test_real_projections_reject_both_languages_once_per_entry_without_leaking_sources(gaps, sample):
@@ -89,6 +128,8 @@ def test_real_projections_reject_both_languages_once_per_entry_without_leaking_s
     assert (totals["articles"], totals["pages"], totals["passed_pages"]) == (5, 10, 4)
     assert totals["rejected_by_language"] == {"zh-CN": 3, "en": 3}
     assert totals["failure_codes"] == {"guide_reference": 6}
+    assert totals["restricted_articles"] == totals["restricted_pages"] == 0
+    assert totals["revision_issue_articles"] == 3 and totals["restricted_revision_articles"] == 0
     assert totals["issue_articles"] == {"multiple_revisions": 2, "revision_not_displayable": 2}
     assert totals["issue_combinations"] == {
         "multiple_revisions": 1, "revision_not_displayable": 1, "multiple_revisions+revision_not_displayable": 1,
@@ -101,6 +142,94 @@ def test_real_projections_reject_both_languages_once_per_entry_without_leaking_s
     for private in (_URL, "Private chapter", "restricted/revision", "edition-1", "private bell", "试验岛",
                     "Synthetic guide", str(registry.parent), "reviewed", "approval"):
         assert private not in raw
+
+
+@pytest.mark.parametrize("sample", ["仅限本地检索与展示", "仅供本机资料核对",
+                                    "Original summaries for local evaluation and display"], indirect=True)
+def test_source_restrictions_do_not_erase_revision_defects_or_count_as_public(gaps, sample, monkeypatch):
+    checked = []
+    strict = gaps.check_article
+
+    def check(*args):
+        checked.append(args[-1])
+        return strict(*args)
+
+    monkeypatch.setattr(gaps, "check_article", check)
+    summary, queue, impact = gaps.audit(sample[0])
+    totals = summary["totals"]
+    assert checked == [False, True] * 5
+    assert totals["rejected_articles"] == totals["restricted_articles"] == 5
+    assert totals["passed_pages"] == 0 and totals["restricted_pages"] == 10
+    assert totals["restricted_by_language"] == totals["rejected_by_language"] == {"zh-CN": 5, "en": 5}
+    assert totals["revision_issue_articles"] == totals["restricted_revision_articles"] == 3
+    assert totals["issue_articles"] == {"multiple_revisions": 2, "revision_not_displayable": 2,
+                                        "source_restricted": 5}
+    assert totals["issue_combinations"]["source_restricted"] == 2
+    assert totals["flagged_source_revisions"] == 3 and totals["withdrawal_articles"] == 4
+    assert totals["withdrawal_passed_articles"] == totals["additional_link_review_articles"] == 0
+    assert totals["local_link_review_articles"] == 1
+    rows = {r["entity_id"]: r for r in queue}
+    assert rows[_PREFIX + "both"]["local_link_review_article_ids"] == [_PREFIX + "linked"]
+    assert rows[_PREFIX + "linked"]["issues"] == ["source_restricted"]
+    assert all(r["restricted_languages"] == ["zh-CN", "en"] for r in queue)
+    assert all(set(r["failures"]) == {"zh-CN", "en"} for r in queue)
+    assert all(not r["link_review_article_ids"] for r in impact)
+    assert summary["authorization"] == "not_assessed"
+    raw = json.dumps([summary, queue, impact], ensure_ascii=False)
+    for private in (_URL, "Private chapter", "restricted/revision", "private bell", "试验岛",
+                    "仅供本机资料核对", "local evaluation and display"):
+        assert private not in raw
+
+
+@pytest.mark.parametrize("sample", ["仅限本地检索与展示"], indirect=True)
+def test_restricted_guide_cannot_pass_when_a_projection_exposes_text(gaps, sample, monkeypatch):
+    monkeypatch.setattr(gaps, "public_detail", lambda state, eid, detail: detail)
+    with pytest.raises(ValueError, match="restricted_guide_exposed"):
+        gaps.audit(sample[0])
+
+
+@pytest.mark.parametrize("sample", ["仅限本地检索与展示"], indirect=True)
+def test_withheld_guide_does_not_mask_an_independent_page_error(gaps, sample, monkeypatch):
+    render = gaps._render_entry_html
+
+    def altered(**kw):
+        page = render(**kw)
+        return page.replace("#article", "#another-article") if kw["lang"] == "en" else page
+
+    monkeypatch.setattr(gaps, "_render_entry_html", altered)
+    summary, queue, _ = gaps.audit(sample[0])
+    assert summary["totals"]["failure_codes"]["article"] == 5
+    assert all({"source_restricted", "check_projection"}.issubset(row["issues"]) for row in queue)
+
+
+def test_english_only_source_restriction_and_mismatched_overview_notice(gaps, sample, monkeypatch):
+    get_detail = gaps.KnowledgeFacade.get_entry_detail
+
+    def alter(kind, slug="linked"):
+        def altered(self, eid):
+            detail = get_detail(self, eid)
+            if eid != _PREFIX + slug:
+                return detail
+            section = next(row for row in detail.sections if row.kind == kind)
+            refs = tuple(ref.model_copy(update={"license": "仅限本地检索与展示"}) for ref in section.source_refs)
+            replacement = section.model_copy(update={"source_refs": refs})
+            return detail.model_copy(update={"sections": tuple(
+                replacement if row.kind == kind else row for row in detail.sections
+            )})
+        return altered
+
+    monkeypatch.setattr(gaps.KnowledgeFacade, "get_entry_detail", alter("evidence"))
+    summary, queue, _ = gaps.audit(sample[0])
+    row, = [r for r in queue if r["entity_id"] == _PREFIX + "linked"]
+    assert row["restricted_languages"] == ["en"] and set(row["failures"]) == {"en"}
+    assert summary["totals"]["restricted_by_language"] == {"zh-CN": 0, "en": 1}
+    assert not any(r["local_link_review_article_ids"] for r in queue)
+    monkeypatch.setattr(gaps.KnowledgeFacade, "get_entry_detail", alter("evidence", "both"))
+    with pytest.raises(ValueError, match="restricted_guide_exposed"):
+        gaps.audit(sample[0])
+    monkeypatch.setattr(gaps.KnowledgeFacade, "get_entry_detail", alter("overview"))
+    with pytest.raises(ValueError, match="guide_entry_mismatch"):
+        gaps.audit(sample[0])
 
 
 def test_b01_keys_include_passing_dependencies_and_isolate_link_review(gaps, sample):

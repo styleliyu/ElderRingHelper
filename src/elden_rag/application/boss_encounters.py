@@ -11,6 +11,7 @@ from elden_rag.storage.map_routes import vanilla_routes_available
 
 if TYPE_CHECKING:
     from elden_rag.application.catalog import CatalogService
+    from elden_rag.storage.enemy_status_flags import EnemyStatusFlagReader
 
 
 _SOURCES = {
@@ -63,11 +64,21 @@ def encounter_candidate(record: Mapping[str, Any], row: Mapping[str, Any],
                               basis="phase_record")
     if len(anchors["NpcParam"]) != 1 or variant != "npc:" + next(iter(anchors["NpcParam"])):
         return None
-    return EnemyEncounter(member_id=member, member_type=kind, game_version=DETAIL_GAME_VERSION,
-                          basis="healthbar", instance_count=len(anchors["MSB"]))
+    encounter = EnemyEncounter(member_id=member, member_type=kind, game_version=DETAIL_GAME_VERSION,
+                               basis="healthbar", instance_count=len(anchors["MSB"]))
+    # Player-model actors can have equipment or copied form effects absent from NpcParam.
+    encounter._equipped_defences_unverified = kind == "creature" and any(
+        re.search(r"[:-]c0000_[0-9]+$", key) for key in anchors["MSB"]
+    )
+    return encounter
 
 
-def attach_encounters(detail: EntryDetail, catalog: CatalogService) -> EntryDetail:
+def attach_encounters(
+    detail: EntryDetail,
+    catalog: CatalogService,
+    *,
+    status_flags: EnemyStatusFlagReader | None = None,
+) -> EntryDetail:
     """Called after request authorization. Resolve names in one bounded batch."""
     repo, article = catalog.repository, detail.entry.entity_id
     if (detail.profile != "local-full" or not vanilla_routes_available(repo)
@@ -76,28 +87,53 @@ def attach_encounters(detail: EntryDetail, catalog: CatalogService) -> EntryDeta
         return detail
     sections = list(detail.sections)
     for index, section in enumerate(sections):
-        if (not isinstance(section, EnemySection) or section.availability not in ("available", "partial")
-                or not section.data or section.context.game_version != DETAIL_GAME_VERSION
-                or section.context.context != "pve"):
-            continue
-        stats = list(section.data.stats)
-        members = {stat._local_encounter.member_id for stat in stats if stat._local_encounter}
-        members.intersection_update(catalog.member_ids.get(article, ()))
-        if not members:
-            continue
-        entities = repo.get_entities_many(sorted(members))
-        for position, stat in enumerate(stats):
-            proof = stat._local_encounter
-            if not proof or proof.member_id not in members or catalog.article_for_member(proof.member_id) != article:
-                continue
-            entity = entities.get(proof.member_id)
-            if (not entity or entity.get("entity_id") != proof.member_id or entity.get("build_id") != detail.build_id
-                    or entity.get("entity_type") != proof.member_type or entity.get("form_id") not in (None, stat.phase)):
-                continue
-            encounter = proof.model_copy(update={
-                "name_zh": entity.get("name_zh"), "name_en": entity.get("name_en"),
-                "is_dlc": bool(entity["is_dlc"]) if entity.get("is_dlc") is not None else None,
-            })
-            stats[position] = stat.model_copy(update={"encounter": encounter})
-        sections[index] = section.model_copy(update={"data": section.data.model_copy(update={"stats": tuple(stats)})})
+        if isinstance(section, EnemySection):
+            sections[index] = attach_enemy_section(section, article, catalog, status_flags=status_flags)
     return detail.model_copy(update={"sections": tuple(sections)})
+
+
+def attach_enemy_section(
+    section: EnemySection,
+    article: str,
+    catalog: CatalogService,
+    *,
+    status_flags: EnemyStatusFlagReader | None,
+    entities: Mapping[str, Mapping[str, Any]] | None = None,
+) -> EnemySection:
+    """Same evidence checks for one detail and a request-scoped resistance list."""
+    repo = catalog.repository
+    if (section.availability not in ("available", "partial") or not section.data
+            or section.context.game_version != DETAIL_GAME_VERSION or section.context.context != "pve"
+            or not vanilla_routes_available(repo) or catalog.build_id != repo.build_id
+            or catalog.article_for_member(article) != article):
+        return section
+    stats = list(section.data.stats)
+    members = {stat._local_encounter.member_id for stat in stats if stat._local_encounter}
+    members.intersection_update(catalog.member_ids.get(article, ()))
+    if not members:
+        return section
+    if entities is None:
+        entities = repo.get_entities_many(sorted(members))
+    for position, stat in enumerate(stats):
+        proof = stat._local_encounter
+        if not proof or proof.member_id not in members or catalog.article_for_member(proof.member_id) != article:
+            continue
+        entity = entities.get(proof.member_id)
+        if (not entity or entity.get("entity_id") != proof.member_id or entity.get("build_id") != catalog.build_id
+                or entity.get("entity_type") != proof.member_type or entity.get("form_id") not in (None, stat.phase)):
+            continue
+        encounter = proof.model_copy(update={
+            "name_zh": entity.get("name_zh"), "name_en": entity.get("name_en"),
+            "is_dlc": bool(entity["is_dlc"]) if entity.get("is_dlc") is not None else None,
+        })
+        matched = stat.model_copy(update={"encounter": encounter})
+        if status_flags is not None:
+            disabled = status_flags.read(repo, matched)
+            if disabled:
+                matched = matched.model_copy(update={"disabled_statuses": disabled})
+        if proof._equipped_defences_unverified and "equipped_defences_unverified" not in stat.limitations:
+            matched = matched.model_copy(update={
+                "limitations": (*stat.limitations, "equipped_defences_unverified"),
+            })
+        stats[position] = matched
+    return section.model_copy(update={"data": section.data.model_copy(update={"stats": tuple(stats)})})

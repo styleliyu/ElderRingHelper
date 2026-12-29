@@ -21,15 +21,16 @@ from types import SimpleNamespace
 
 from elden_rag.application import KnowledgeFacade, SearchService
 from elden_rag.application.catalog import CatalogService
-from elden_rag.application.entry_chapters import _public_revision
+from elden_rag.application.entry_chapters import _public_revision, public_use_restricted
 from elden_rag.evaluation.atlas_release import CURRENT_ATLAS, read_object, regular
 from elden_rag.evaluation.player_coverage import require_ignored, write_new
 from elden_rag.evaluation.public_discovery import Edition, LANGUAGES, PublicPageError
 from elden_rag.evaluation.public_html import check_article
 from elden_rag.evaluation.public_pages import _LABELS
 from elden_rag.evaluation.wiki_evidence import revision, token
-from elden_rag.evaluation.wiki_inventory import ROOT, Selection, selections
+from elden_rag.evaluation.wiki_inventory import ROOT, Selection, _image_store, selections, verified_guide_cards
 from elden_rag.ingest.mod_guide import Guide, GuideEntry, load_guide
+from elden_rag.interfaces.entry_access import bind_guide_reading
 from elden_rag.interfaces.public_detail import public_detail
 from elden_rag.interfaces.seo_pages import _render_entry_html
 from elden_rag.interfaces.seo_urls import PublicCatalog, _public_guide_label, _public_release, listed_article
@@ -38,6 +39,8 @@ from elden_rag.storage import DetailReadOnlyRepository, ReadOnlyRepository
 
 _BASE = "https://wiki.invalid"
 _REPAIRS = {
+    "source_restricted": "来源限定用途，正文及关联引文保持不公开。先独立核实相应语言和版次的展示权限，"
+                         "修复引文不能解除使用限制。仅本机关联的证据不足以判定公开影响。",
     "multiple_revisions": "逐项对照原定位及两语事实。仅在同一获准修订确实覆盖全部事实后重编，"
                           "否则按证据拆分或撤回相关事实。不得任选首版、最新版或拼接版号。",
     "revision_not_displayable": "保留私有原版次，向供稿人核对可展示的等价修订标识和授权。"
@@ -95,7 +98,7 @@ def _check_pages(edition: Edition, editions: list[Edition], state: SimpleNamespa
     for en in (False, True):
         page = _render_entry_html(
             detail_dict=raw, catalogs=state.public_catalogs, dataset_id=edition.key,
-            base_url=_BASE, lang="en" if en else "zh",
+            base_url=_BASE, lang="en" if en else "zh", app=SimpleNamespace(state=state),
         ).encode()
 
         def read(path: str, body: dict | None = None) -> bytes:
@@ -133,6 +136,29 @@ def _sources(row: GuideEntry) -> list[dict]:
     return sorted(groups, key=lambda group: group["origin_key"])
 
 
+def _restricted_languages(overview: dict, raw: dict) -> list[str]:
+    # English body selection also requires the shared overview and its citations.
+    if any(public_use_restricted(ref) for ref in overview["source_refs"]):
+        return list(LANGUAGES)
+    for section in raw["sections"]:
+        if section["kind"] != "evidence":
+            continue
+        if any(public_use_restricted(ref) for ref in section["source_refs"]):
+            return ["en"]
+    return []
+
+
+def _check_withheld(projected: dict | None, failures: dict, restricted: list[str]) -> None:
+    if not restricted:
+        return
+    visible = projected or {}
+    hidden = {"evidence" if lang == "en" else "overview" for lang in restricted}
+    if (not set(restricted).issubset(failures) or visible.get("guide_links")
+            or ("zh-CN" in restricted and visible.get("entry", {}).get("description"))
+            or any(part.get("data") and part["kind"] in hidden for part in visible.get("sections", ()))):
+        raise ValueError("restricted_guide_exposed")
+
+
 def _review(edition: Edition, editions: list[Edition], state: SimpleNamespace,
             guide: Guide, binding: dict) -> tuple[list[dict], list[dict]]:
     rows = {_eid(edition.key, row): row for row in guide.rows}
@@ -145,6 +171,7 @@ def _review(edition: Edition, editions: list[Edition], state: SimpleNamespace,
     direct: dict[str, set[str]] = defaultdict(set)
     flagged: dict[str, set[str]] = defaultdict(set)
     witnesses: dict[str, set[str]] = defaultdict(set)
+    local_witnesses: dict[str, set[str]] = defaultdict(set)
     owner = dict(dataset=edition.key, release=edition.release)
     for eid, row in sorted(rows.items()):
         detail = state.knowledge_facade.get_entry_detail(eid)
@@ -156,17 +183,22 @@ def _review(edition: Edition, editions: list[Edition], state: SimpleNamespace,
                 or entry["subcategory"] != "mod_guide" or listed_article(catalog, eid) != eid
                 or (entry["name_zh"], entry["name_en"]) != (row.zh, row.en)
                 or (catalog.article_names[eid], catalog.article_names_en[eid]) != (row.zh, row.en)
+                or any(ref.get("license") != guide.manifest.license for ref in overview["source_refs"])
                 or refs != Counter((s.url, s.revision) for s in row.sources)):
             raise ValueError("guide_entry_mismatch")
+        restricted = _restricted_languages(overview, raw)
         public = public_detail(state, eid, detail)
         projected = public.model_dump(mode="json") if public else None
         failures = _check_pages(edition, editions, state, raw, projected)
-        for link in (projected or {}).get("guide_links", ()):
-            witness = link["evidence_id"]
-            if witness not in rows:
-                raise ValueError("unbound_guide_witness")
-            if witness != eid:
-                witnesses[witness].add(eid)
+        _check_withheld(projected, failures, restricted)
+        # Keep private witness IDs out of the simulated public withdrawal graph.
+        for detail_view, graph in ((raw, local_witnesses), (projected or {}, witnesses)):
+            for link in detail_view.get("guide_links", ()):
+                witness = link["evidence_id"]
+                if witness not in rows:
+                    raise ValueError("unbound_guide_witness")
+                if witness != eid:
+                    graph[witness].add(eid)
         problems = []
         for group in _sources(row):
             if "issue" in group:
@@ -178,12 +210,24 @@ def _review(edition: Edition, editions: list[Edition], state: SimpleNamespace,
                     flagged[key].add(eid)
         if failures:
             issues = {group["issue"] for group in problems}
-            if not issues or set(failures.values()) != {"guide_reference"}:
+            if restricted:
+                issues.add("source_restricted")
+            for lang, code in failures.items():
+                if code == "guide_reference" and problems:
+                    continue
+                if lang in restricted and code in {"guide_body", "guide_translation", "withheld", "malformed_public_response"}:
+                    continue
                 issues.add("check_projection")
-            proof = json.dumps([binding, row.model_dump(), failures], sort_keys=True,
+            proof = json.dumps([binding, row.model_dump(), failures, restricted], sort_keys=True,
                                separators=(",", ":"), ensure_ascii=False).encode()
             queue.append(dict(**owner, entity_id=eid, failures=failures, issues=sorted(issues),
-                              source_groups=problems, evidence_sha256=sha256(proof).hexdigest()))
+                              restricted_languages=restricted, source_groups=problems,
+                              evidence_sha256=sha256(proof).hexdigest()))
+    for record in queue:
+        eid = record["entity_id"]
+        if record["restricted_languages"] and witnesses.get(eid):
+            raise ValueError("restricted_guide_exposed")
+        record["local_link_review_article_ids"] = sorted(local_witnesses[eid]) if record["restricted_languages"] else []
     withdrawal = [
         dict(**owner, origin_key=origins[key], source_key=key, article_ids=sorted(ids),
              issue_article_ids=sorted(flagged.get(key, ())),
@@ -200,10 +244,17 @@ def _counts(total: int, queue: list[dict], withdrawal: list[dict]) -> dict:
     impacted = {(row["dataset"], eid) for row in flagged for eid in row["article_ids"]}
     linked = {(row["dataset"], eid) for row in flagged for eid in row["link_review_article_ids"]}
     rejected = {(row["dataset"], row["entity_id"]) for row in queue}
+    restricted = [row for row in queue if row["restricted_languages"]]
+    local = {(row["dataset"], eid) for row in restricted for eid in row["local_link_review_article_ids"]}
     return dict(
         articles=total, pages=pages, passed_pages=pages - codes.total(), rejected_pages=codes.total(),
         rejected_articles=len(queue), failure_codes=dict(codes),
         rejected_by_language={lang: sum(lang in row["failures"] for row in queue) for lang in LANGUAGES},
+        restricted_articles=len(restricted), restricted_pages=sum(len(row["restricted_languages"]) for row in restricted),
+        restricted_by_language={lang: sum(lang in row["restricted_languages"] for row in restricted) for lang in LANGUAGES},
+        revision_issue_articles=sum(bool(row["source_groups"]) for row in queue),
+        restricted_revision_articles=sum(bool(row["source_groups"]) for row in restricted),
+        local_link_review_articles=len(local),
         issue_articles=dict(Counter(issue for row in queue for issue in row["issues"])),
         issue_combinations=dict(Counter("+".join(row["issues"]) for row in queue)),
         source_revisions=len(withdrawal), flagged_source_revisions=len(flagged),
@@ -230,11 +281,16 @@ def _guide(sel: Selection, guide: Guide, edition: Edition, editions: list[Editio
             label_en=_public_guide_label(item.labels[1]) if item.guide_entry else None,
             entry_visible=(lambda eid: listed_article(catalog, eid) is not None) if item == edition else None,
         ) for item in editions)
-        state = SimpleNamespace(dataset_id=sel.name, catalog_service=catalog,
+        items, declaration = verified_guide_cards(sel, detail, _image_store(sel, None), catalog.article_names)
+        if declaration["manifest_sha256"] != guide.digest:
+            raise ValueError("guide_source_changed")
+        state = SimpleNamespace(dataset_id=sel.name, catalog_service=catalog, mod_items=items,
+                                search_service=SimpleNamespace(repository=rag), detail_projection_service=service,
                                 knowledge_facade=KnowledgeFacade(service), public_catalogs=catalogs)
+        bind_guide_reading(SimpleNamespace(state=state), sel.items_sha)
         binding = dict(release=edition.release, purpose=guide.manifest.purpose, transfer_sha256=guide.digest,
                        rag_build_id=sel.rag, detail_build_id=sel.detail, rag_sha256=sel.publication.rag_sha256,
-                       detail_sha256=sel.publication.detail_sha256)
+                       detail_sha256=sel.publication.detail_sha256, mod_items_sha256=sel.items_sha)
         queue, withdrawal = _review(edition, editions, state, guide, binding)
     return binding | _counts(edition.total, queue, withdrawal), queue, withdrawal
 
@@ -257,7 +313,8 @@ def audit(registry: Path) -> tuple[dict, list, list]:
     for sel in selected:
         if sel.name in guides:
             current = load_guide(regular(sel.root.parent / "source", directory=True))
-            if current.digest != guides[sel.name].digest:
+            cards = regular(sel.root.parent / "mod-items.json")
+            if current.digest != guides[sel.name].digest or sha256(cards.read_bytes()).hexdigest() != sel.items_sha:
                 raise ValueError("guide_source_changed")
     if sha256(regular(registry).read_bytes()).hexdigest() != digest:
         raise ValueError("registry_changed")
@@ -267,10 +324,12 @@ def audit(registry: Path) -> tuple[dict, list, list]:
         totals=_counts(sum(item["articles"] for item in datasets.values()), queue, withdrawal),
         definitions={
             "pages": "每主条按 zh-CN、en 各检查一次。每页只记首个严格检查错误，未投影的页也计为拒绝。",
-            "issues": "按主条内完整网址分组。多修订与单一不可展示修订可能出现在同篇不同来源，组合计数互斥。",
+            "issues": "修订问题按主条内完整网址分组。来源用途受限与修订问题独立计数，组合计数互斥。",
+            "restricted": "按公开读取的同一来源规则识别用途限制，保留严格检查原首错。受限语言页均计为拒绝。",
             "source_key": "与 B01 guide_text 一致，按库、版次、source_key 连接。origin_key 可查同网址其他修订。",
             "withdrawal": "逐修订列出全部直接引用主条。汇总仅模拟撤回问题来源组的所有修订，库内主条去重。",
-            "link_review": "另列详情关联以该主条为证据的其他页面，仅供复查，不推断具体引用句依赖某个来源。",
+            "link_review": "另列公开投影以该主条为证据的其他页面，仅供复查，不推断具体引用句依赖某个来源。",
+            "local_link_review": "受限主条仅按本机证据另列关联主条，按库去重。证据不足以判定公开影响，不计入公开关联复查。",
             "limits": "只检查双语图鉴详情与 HTML 投影。未验上线服务、缓存、搜索、图片、再分发或授权。",
         },
     )

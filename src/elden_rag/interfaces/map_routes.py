@@ -6,9 +6,10 @@ import sqlite3
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 
+from elden_rag.application.map_loot import LootView
 from elden_rag.application.map_routes import (
     ACQUISITION_PATTERN, MAX_REGION_LENGTH, MAX_REGIONS, GroupBy, InvalidMapRegions, ItemType, MapGraces,
-    MapPlaces, MapQuery, MapReader, MapRoutes, Method, RouteMethod, ScopeFilter, UnknownMapEntry,
+    MapPlaces, MapQuery, MapReader, MapRoutes, Method, OfferView, RouteMethod, ScopeFilter, UnknownMapEntry,
 )
 from elden_rag.interfaces.entry_access import check_entry_read
 from elden_rag.retrieval.pagination import CursorError
@@ -24,11 +25,16 @@ def install_map_routes(app: FastAPI) -> None:
     def lookup(request: Request, response: Response, query: MapQuery, places: bool,
                limit: int, cursor: str | None, *, graces: bool = False,
                grace_id: str | None = None, group_by: GroupBy | None = None,
-               within_m: int | None = None, regions: str | None = None) -> MapPlaces | MapRoutes | MapGraces:
+               within_m: int | None = None, regions: str | None = None,
+               offers: OfferView | None = None) -> MapPlaces | MapRoutes | MapGraces:
         params = request.query_params
         allowed = {"q", "method", "entity_type", "scope", "region", "regions", "limit", "cursor"}
+        if request.app.state.dataset_id == "eldenring":
+            allowed.add("loot")
         if not places and not graces:
             allowed.update(("entity_id", "place_id", "location", "route_id", "acquisition_id", "grace_id", "group_by"))
+            if request.app.state.dataset_id == "eldenring":
+                allowed.add("offers")
             if grace_id:
                 allowed.add("within_m")
         if any(k not in allowed or len(params.getlist(k)) != 1 or not v.strip() or not v.isprintable()
@@ -52,7 +58,7 @@ def install_map_routes(app: FastAPI) -> None:
                 state.catalog_service, state.detail_projection_service.repository, dataset_id=state.dataset_id,
                 query=query, permitted=access["map_routes"], places=places, limit=limit, cursor=cursor,
                 graces=graces, grace_id=grace_id, group_by=group_by, within_m=within_m,
-                search_repo=search_repo,
+                search_repo=search_repo, offers=offers,
             )
             if (state.dataset_id == "eldenring" and regions is None and access["map_markers"]
                     and result.availability != "no_data"):
@@ -75,11 +81,13 @@ def install_map_routes(app: FastAPI) -> None:
         grace_id: str | None = Query(default=None, pattern="^[a-f0-9]{64}$"),
         within_m: int | None = Query(default=None, ge=1, le=10000),
         group_by: GroupBy | None = None,
+        offers: OfferView | None = None,
         region: str | None = Query(default=None, min_length=1, max_length=MAX_REGION_LENGTH),
         regions: str | None = Query(default=None, min_length=1, max_length=_REGIONS_LENGTH),
         location: str | None = Query(default=None, min_length=1, max_length=160),
         method: RouteMethod | None = None,
         entity_type: ItemType | None = None,
+        loot: LootView = "all",
         scope: ScopeFilter = "all",
         q: str | None = Query(default=None, min_length=1, max_length=120),
         route_id: str | None = Query(default=None, pattern="^[a-f0-9]{64}$"),
@@ -87,12 +95,12 @@ def install_map_routes(app: FastAPI) -> None:
         limit: int = Query(default=20, ge=1, le=50),
         cursor: str | None = Query(default=None, min_length=1, max_length=2048),
     ) -> MapRoutes:
-        """Optionally group by article after filtering. A grace radius limits straight-line references."""
+        """Filter first, optionally combine verified shop offers, then group by article and paginate."""
         query = MapQuery(method=method, entity_type=entity_type, scope=scope, region=region,
                          location=location, entity_id=entity_id,
-                         place_id=place_id, route_id=route_id, acquisition_id=acquisition_id, q=q)
+                         place_id=place_id, route_id=route_id, acquisition_id=acquisition_id, q=q, loot=loot)
         return lookup(request, response, query, False, limit, cursor, grace_id=grace_id,
-                      group_by=group_by, within_m=within_m, regions=regions)
+                      group_by=group_by, within_m=within_m, regions=regions, offers=offers)
 
     @app.get("/v1/map/graces", response_model=MapGraces)
     def graces(
@@ -101,12 +109,13 @@ def install_map_routes(app: FastAPI) -> None:
         regions: str | None = Query(default=None, min_length=1, max_length=_REGIONS_LENGTH),
         method: Method | None = None,
         entity_type: ItemType | None = None,
+        loot: LootView = "all",
         scope: ScopeFilter = "all",
         limit: int = Query(default=20, ge=1, le=50),
         cursor: str | None = Query(default=None, min_length=1, max_length=2048),
     ) -> MapGraces:
         """Search reference names. Pass a group id as grace_id in /v1/map/routes for its item clues."""
-        query = MapQuery(method=method, entity_type=entity_type, scope=scope, region=region, q=q)
+        query = MapQuery(method=method, entity_type=entity_type, scope=scope, region=region, q=q, loot=loot)
         return lookup(request, response, query, False, limit, cursor, graces=True, regions=regions)
 
     @app.get("/v1/map/places", response_model=MapPlaces)
@@ -116,10 +125,11 @@ def install_map_routes(app: FastAPI) -> None:
         regions: str | None = Query(default=None, min_length=1, max_length=_REGIONS_LENGTH),
         method: Method | None = None,
         entity_type: ItemType | None = None,
+        loot: LootView = "all",
         scope: ScopeFilter = "all",
         limit: int = Query(default=20, ge=1, le=50),
         cursor: str | None = Query(default=None, min_length=1, max_length=2048),
     ) -> MapPlaces:
         """List only recorded item-to-place edges. Use each id as place_id in /v1/map/routes."""
-        query = MapQuery(method=method, entity_type=entity_type, scope=scope, region=region, q=q)
+        query = MapQuery(method=method, entity_type=entity_type, scope=scope, region=region, q=q, loot=loot)
         return lookup(request, response, query, True, limit, cursor, regions=regions)

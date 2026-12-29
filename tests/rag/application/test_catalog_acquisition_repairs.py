@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +13,8 @@ import pytest
 from elden_rag.application.catalog import CatalogQuery, CatalogService
 from elden_rag.storage.acquisition_repairs import AcquisitionRepairs
 from elden_rag.storage.local_repairs import LocalRepairPair, active_repairs, use_repairs
+from tests.rag.storage.test_acquisition_quarantine import HIDDEN as WITHDRAWN_PICKUPS
+from tests.rag.storage.merchant_cases import MISPLACED_SHOPS
 
 
 _OLD = "er:weapon:10"
@@ -186,8 +189,27 @@ _CURRENT = {
 }
 
 
+@contextmanager
+def _current_catalog(detail, prepared, monkeypatch):
+    if not prepared:
+        with closing(CatalogService(detail, use_prepared=False)) as catalog:
+            yield catalog
+        return
+    # The shipped projection uses older place rules. Never overwrite it while testing the new writer.
+    root = Path("artifacts/rag")
+    root.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=root, prefix="catalog-test-") as temp:
+        path = Path(temp).resolve() / "catalog.sqlite3"
+        monkeypatch.setattr(CatalogService, "_projection_path", lambda self: path)
+        with closing(CatalogService(detail, use_prepared=False)) as writer:
+            assert writer.write_projection() == path
+        with closing(CatalogService(detail)) as catalog:
+            yield catalog
+
+
 @pytest.mark.private_current
-def test_current_prepared_catalog_matches_independent_region_sets_and_restores_baseline():
+@pytest.mark.parametrize("prepared", (False, True))
+def test_current_prepared_catalog_matches_independent_region_sets_and_restores_baseline(prepared, monkeypatch):
     from elden_rag.evaluation.catalog_release import expectations
     from elden_rag.storage import DetailReadOnlyRepository, ReadOnlyRepository
 
@@ -197,9 +219,9 @@ def test_current_prepared_catalog_matches_independent_region_sets_and_restores_b
     with (
         ReadOnlyRepository.open_current(Path(root) / "rag") as search,
         DetailReadOnlyRepository.open_current(Path(root) / "detail") as detail,
-        closing(CatalogService(detail)) as catalog,
+        _current_catalog(detail, prepared, monkeypatch) as catalog,
     ):
-        assert catalog.prepared
+        assert catalog.prepared is prepared
         for repo, layer in ((search, "rag"), (detail, "detail")):
             assert [repo.build_id, repo.manifest["database_sha256"]] == expectations("player-v5")["eldenring"][layer]
         pair = LocalRepairPair(search, detail)
@@ -225,12 +247,18 @@ def test_current_prepared_catalog_matches_independent_region_sets_and_restores_b
         assert "er:weapon:3060000" not in catalog.eligible_entity_ids(exchange)
         with use_repairs((detail, pair)):
             plan = active_repairs(detail)
-            assert plan is not None and len(plan.by_id) == len(plan.excluded) == 10
+            assert plan is not None and len(plan.by_id) == len(plan.replacements) == 10
+            assert plan.excluded == plan.replacements.keys() | MISPLACED_SHOPS | WITHDRAWN_PICKUPS
             owners = dict(catalog.db.execute("SELECT id,canonical_id FROM member"))
             additions = defaultdict(set)
             for row in plan.by_id.values():
                 additions[row["region"]].add(owners[row["entity_id"]])
             assert additions == {region: required for region, (_, _, _, required) in _CURRENT.items()}
+            # The separate shop review adds three prayers to each church. None is a boss reward.
+            prayers = {"er:goods:7000", "er:goods:7060", "er:goods:7080"}
+            for region in ("Caelid", "Limgrave"):
+                assert not prayers & region_ids[region]
+                assert {owners[r["entity_id"]] for r in plan.merchant_updates.values() if r["region"] == region} == prayers
             corrected = catalog.browse(boss)
             assert corrected["total"] == 235 and corrected["items"] == original["items"]
             assert "er:weapon:3060000" not in catalog.eligible_entity_ids(exchange)
@@ -243,8 +271,13 @@ def test_current_prepared_catalog_matches_independent_region_sets_and_restores_b
                 assert result["total"] == len(expected) and _ids(result) == expected
                 assert _counts(result["facets"], "acquisition_types")[_BOSS] == len(expected)
                 assert _counts(corrected["facets"], "regions")[region] == len(expected)
-                assert _counts(current["facets"], "regions")[region] == len(region_ids[region] | added)
-                assert catalog.browse(CatalogQuery(regions=[region]))["total"] == len(region_ids[region] | added)
+                combined = region_ids[region] | added
+                if region == "Caelid":
+                    combined |= prayers
+                region_query = CatalogQuery(regions=[region])
+                assert _counts(current["facets"], "regions")[region] == len(combined)
+                assert catalog.browse(region_query)["total"] == len(combined)
+                assert {catalog.article_for_member(k) for k in catalog.eligible_entity_ids(region_query)} == combined
                 assert {catalog.article_for_member(k) for k in catalog.eligible_entity_ids(request)} == expected
                 for eid in added:
                     named = request.model_copy(update={"query": catalog.article_names[eid]})

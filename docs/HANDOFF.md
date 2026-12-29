@@ -1,18 +1,27 @@
 # ElderRingHelper 项目交接
 
-**[v0.9.0 发布记录](releases/v0.9.0/EXECUTION.md)** 区分公开站点、本机完整资料和待审核内容。本版沿用 v0.8.0 十库。线上状态以[服务清单](https://rag.still-fantasy.com/v1/datasets?include_unavailable=true)及实际部署记录为准。优先用本次切换前的十库快照回退，旧七库只用于历史复验。
+**2026-12-29 · [v0.15.0 应用交付范围](releases/v0.15.0/EXECUTION.md)**　沿用上次部署的十库、模型和配置。[功能清单](project/wiki/PROGRESS.md)包含本机功能，公开范围和实际部署状态以运行记录为准。
 
-## 接手步骤
+| 需要确认的事 | 查阅入口 |
+|---|---|
+| 正式交付了什么，哪些内容只能在本机看 | [当前状态](project/CURRENT-STATE.md) · [来源与公开边界](project/wiki/SOURCES.md) |
+| 从哪里体验本机功能 | [版本入口与抽看记录](project/wiki/PROGRESS.md) · [专题导航](project/wiki/TOPICS.md) |
+| 需求是否满足、还缺什么依据 | [74 项需求](project/wiki/CHECKLIST.md) · [项目待办](project/BACKLOG.md) · [验收场景](project/wiki/DELIVERY.md) |
+| 怎样接续和维护 | [工作区保留规则](guides/WORKSPACE.md) · [协作](project/wiki/COLLABORATION.md) · [脚本](../scripts/README.md) · [文档目录](README.md) |
 
-接手 Wiki 工作，先读[本地进度与复验入口](project/wiki/PROGRESS.md)、[设计总纲](project/wiki/README.md)与[任务依赖](project/wiki/DELIVERY.md)。按[资料使用范围](project/wiki/SOURCES.md)核对每个新增字段，按[协作约定](project/wiki/COLLABORATION.md)分派 Orca 原生聊天。下列步骤和整包检查针对已有版本。工作树中的点位、同物对照和图鉴审核均有独立状态，开发完成不自动改变公开权限。
+## 本地提交后的接续顺序
 
-1. 按[项目总指导](PROJECT.md)确认用户流程，按[系统架构](architecture/OVERVIEW.md)和[跨层依赖配置](../config/rag/architecture-boundaries.json)核对改动范围。[版本路线](ROADMAP.md)区分功能里程碑与整包发布。
-2. 对照[当前状态](project/CURRENT-STATE.md)核对三个游戏库、重回巅峰的原版基线和七份图鉴。确认索引、图片和登记的版本逐库一致。
-3. 验证[条件检索](guides/SEARCH-CONDITIONS.md)、[公开页面](guides/PUBLIC-PAGES.md)和[视觉检索与容量](guides/VISUAL-REHEARSAL.md)。保留上个可运行整包和反馈。工具入口见[脚本清单](../scripts/README.md)。
+1. 在当前工作树执行 `git status -sb`、`git log -3 --oneline` 和 `git worktree list`。主工作树使用 `main`，`graysby` 使用 `styleliyu/takeover-project-lead`。两者共享 Git 历史，各自保留本机资料和生成物。发布以 `997a2bc` 为上游基线，本机开发历史单独保留。
+2. 本机预览和输入说明保存在开发树的忽略文件 `artifacts/rag/atlas-graysby/RESUME.md`。核实服务监听和资料版次后打开[原版首页](http://127.0.0.1:8985/ui/?dataset=eldenring#/home)或[多库首页](http://127.0.0.1:8985/ui/?datasets=convergence,eldenring#/home)。本机完整资料不得向外转发。
+3. 部署前后都要核对公开许可、候选构建和可用恢复点。人物星云图、地图与英文优化继续暂停，保留现有 95 篇专题。整体 UI 升级、性能与架构调整另行安排。
 
 ## 整包验收
 
-本地十库服务可用后，执行 `uv run python scripts/verify_catalog_release.py --port 8768 --current-atlas --deep`。核对十库 17,608 条与 11,100 条配图。逐条检查图鉴详情与图标，抽查双语检索。公开图鉴只显示文字，线上复核按[部署手册](deployment-linux.md)进行。历史七库另用 `--player-v5 --deep`，端口按实际调整。
+应用发布检查和 v1.0 整体验收分开记录。旧批次的通过数、包体大小与失败项见[开发快照](archive/wiki/GRAYSBY-PROGRESS-2026-12-29.md)和[历史性能记录](project/wiki/PERFORMANCE.md)。此前 Python 全仓运行出现过失败并中途停止，缺少冻结输入的项目需单列，不能用当前库替代。
+
+- 按[本机复核步骤](project/wiki/PROGRESS.md#如何复核)验证当前候选。十库使用 `--current-atlas --deep`。历史七库的 `--player-v5` 单独复验。本机公开模拟与完整十库分开记录。
+- 对照[条件检索](guides/SEARCH-CONDITIONS.md)、[公开页面](guides/PUBLIC-PAGES.md)和[视觉检索](guides/VISUAL-REHEARSAL.md)核实公开范围。尤其要确认受限正文和检索片段不会随旧投影重新开放。
+- 更换应用、数据、模型或配置时，分别记录候选提交和实际装配。保留上一个可运行整包、停用决定和反馈。回退前按[当前许可](project/wiki/SOURCES.md#交付后的本机投影复查)重新核对。
 
 ## 发布与回退
 

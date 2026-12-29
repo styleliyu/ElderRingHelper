@@ -19,6 +19,9 @@ from .player_search import PlayerSearchGroup, PlayerSearchResponse, PlayerSearch
 from .seo_urls import listed_article
 
 
+GAME_DATASETS = frozenset({"eldenring", "convergence", "the-hollow-throne"})
+
+
 def public_read(request: Request) -> bool:
     if not _local_reader(request):
         return True
@@ -34,7 +37,11 @@ def public_read(request: Request) -> bool:
 
 def is_public_release(request: Request, *, entity_id: str | None = None) -> bool:
     """Only the release's own filtered reader may supply public evidence."""
-    state = request.app.state
+    return is_release_state(request.app.state, entity_id=entity_id)
+
+
+def is_release_state(state: Any, *, entity_id: str | None = None) -> bool:
+    """Check the selected dataset's own services, including in a multi-library picker."""
     try:
         service = state.search_service
         repository = service.repository
@@ -100,6 +107,15 @@ class ReleasedSearchResponse(PlayerSearchResponse):
     weak_results: list[ReleasedSearchResult]
 
 
+def names_only(catalog: Any, dataset_id: str | None = None) -> bool:
+    """Call only for public reads. Do not expose a local guide through derived filters."""
+    restricted = getattr(catalog, "public_names_only", None)
+    if isinstance(restricted, bool):
+        return restricted
+    # A child catalogue can be unavailable while its cached selector is still visible.
+    return dataset_id in {"age-of-night-guide", "golden-age-guide", "erte-guide"}
+
+
 def show_media(dataset_id: str, *, public: bool) -> bool:
     # Existing game WebP releases have their own reviewed, build-bound store.
     # The separate atlas registration checks file integrity, not publication.
@@ -148,10 +164,12 @@ def _player_configuration(row: dict[str, Any]) -> dict[str, Any]:
     return config
 
 
-def listed_results(response: SearchResponse, catalog: Any) -> SearchResponse:
+def listed_results(
+    response: SearchResponse, catalog: Any, *, allowed: frozenset[str] | None = None,
+) -> SearchResponse:
     """Discard stale hits before decoration, including retained and weak hits."""
     def visible(entity_id: str) -> bool:
-        return listed_article(catalog, entity_id) is not None
+        return (allowed is None or entity_id in allowed) and listed_article(catalog, entity_id) is not None
 
     def selected(rows: Iterable[ResultView]) -> Iterator[ResultView]:
         for row in rows:

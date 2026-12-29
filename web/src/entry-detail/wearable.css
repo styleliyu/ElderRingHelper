@@ -1,0 +1,109 @@
+.wearable-strip, .wearable-effects, .wearable-conflicts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .2rem 1rem;
+  align-items: baseline;
+}
+.wearable-strip { align-items: center; }
+.wearable-strip .entry-scalar-strip { margin: 0; }
+.entry-detail-content .wearable-try, .wearable-facts button.text-link {
+  padding: .35rem 0;
+  min-height: 2.25rem;
+  border: 0;
+  background: transparent;
+  font-size: .88rem;
+}
+.wearable-facts {
+  display: grid;
+  grid-column: 1 / -1;
+  min-width: 0;
+  gap: .25rem;
+  font-size: .9rem;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.wearable-facts .is-cost { color: var(--color-error); }
+.wearable-conflicts, .wearable-conflict-group {
+  font-size: .85rem;
+  column-gap: .85rem;
+}
+.wearable-conflict-group > summary, .wearable-alternatives > summary {
+  width: fit-content;
+  color: var(--color-accent);
+  padding: .3rem 0;
+  cursor: pointer;
+}
+.wearable-conflicts > a { padding-block: .2rem; }
+.wearable-alternatives {
+  min-width: 0;
+  font-size: .87rem;
+}
+.wearable-alternatives [hidden] { display: none; }
+.wearable-criteria, .wearable-criteria label, .wearable-paging {
+  display: flex;
+  align-items: center;
+  gap: .25rem .8rem;
+  flex-wrap: wrap;
+}
+.wearable-criteria label {
+  gap: .4rem;
+  cursor: pointer;
+  min-height: 2.25rem;
+}
+.wearable-criteria input {
+  width: 1rem;
+  height: 1rem;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--color-accent);
+}
+.wearable-criteria select {
+  min-width: 0;
+  min-height: 2.25rem;
+  width: auto;
+  max-width: 100%;
+  font: inherit;
+  padding-block: .35rem;
+}
+.wearable-alternatives ul {
+  padding: 0;
+  margin: .3rem 0 0;
+  list-style: none;
+}
+.wearable-alternatives li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: .8rem;
+  padding-block: .45rem;
+  border-top: 1px solid var(--color-line);
+}
+.wearable-alternatives li > a {
+  display: flex;
+  gap: .45rem;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+}
+.wearable-alternatives .entry-thumbnail {
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+}
+.wearable-alternatives ul:has(.entry-thumbnail) :is(a:not(:has(.entry-thumbnail)), small) {
+  padding-inline-start: 2.2rem;
+}
+.wearable-alternatives li > small {
+  grid-column: 1;
+  font-size: .82rem;
+}
+.wearable-alternatives .is-cost { display: block; }
+.wearable-alternatives li > button {
+  grid-area: 1 / 2 / 3;
+  min-width: 2.75rem;
+  justify-content: end;
+}
+.wearable-paging { justify-content: space-between; }
+.wearable-paging > span { font-size: .82rem; }

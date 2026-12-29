@@ -7,7 +7,8 @@ from elden_rag.application import SearchService
 from elden_rag.domain.equipment import NumericPredicate
 from elden_rag.retrieval import QueryPlanner, SearchRequest
 from elden_rag.retrieval.conditions import conditions_conflict, only_condition_target, parse_conditions
-from elden_rag.storage import ReadOnlyRepository
+from elden_rag.storage import ReadOnlyRepository, configuration_exclusions
+from elden_rag.storage.detail_repository import DetailReadOnlyRepository
 
 
 _MANIFEST = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"
@@ -22,6 +23,8 @@ def _status(name: str, op: str = "eq") -> NumericPredicate:
 @pytest.mark.parametrize(("query", "op"), [
     ("不带任何异常积累的武器", "eq"),
     ("没有异常状态累积的直剑", "eq"),
+    ("不要带任何异常积累的武器", "eq"),
+    ("排除异常积累的武器", "eq"),
     ("异常积累为零的盾牌", "eq"),
     ("Which daggers have no status buildup?", "eq"),
     ("Weapons without any status effect build-up", "eq"),
@@ -53,7 +56,8 @@ def test_absence_covers_every_status_and_exclusion_explicitly_allows_unknown(que
     ("Weapons with neither scarlet rot nor sleep", ("scarlet_rot", "sleep"), "eq"),
     ("without poison or scarlet rot", ("poison", "scarlet_rot"), "eq"),
     ("Shields that don't have any frostbite buildup", ("frost",), "eq"),
-    ("不要带中毒、猩红腐败和死诞的弩", ("poison", "scarlet_rot", "death_blight"), "not_gt"),
+    ("不要带中毒、猩红腐败和死诞的弩", ("poison", "scarlet_rot", "death_blight"), "eq"),
+    ("排除已知带中毒、猩红腐败和死诞的弩", ("poison", "scarlet_rot", "death_blight"), "not_gt"),
     ("武器，排除已知带出血的", ("bleed",), "not_gt"),
     ("排除已知有中毒和冻伤", ("poison", "frost"), "not_gt"),
     ("Daggers excluding known sleep, madness, or death blight", ("sleep", "madness", "death_blight"), "not_gt"),
@@ -63,6 +67,50 @@ def test_one_negative_scopes_a_list_but_keeps_its_unknown_policy(query, names, o
     assert not parsed.issues and only_condition_target(parsed.description)
     assert parsed.branches == (tuple(_status(name, op) for name in names),)
     assert not parsed.disjunction and bool(parsed.notices) is (op == "not_gt")
+
+
+def test_known_only_exclusion_does_not_relax_another_status_and_can_be_revoked():
+    query = "不要带出血且排除已知带冻伤的直剑"
+    parsed = parse_conditions(query)
+    assert not parsed.issues and parsed.notices
+    assert parsed.branches == ((_status("bleed"), _status("frost", "not_gt")),)
+    assert parsed.applied[0]["label"] == "确认不带出血积累"
+    assert parsed.applied[1]["label"] == "排除已知带有冻伤积累"
+    strict = parse_conditions(query, ignored=(parsed.applied[1]["id"],))
+    assert not strict.issues and not strict.notices
+    assert strict.branches == ((_status("bleed"),),)
+    loose = parse_conditions(query, ignored=(parsed.applied[0]["id"],))
+    assert not loose.issues and loose.notices
+    assert loose.branches == ((_status("frost", "not_gt"),),)
+
+
+@pytest.mark.parametrize(("phrase", "levels"), [
+    ("不要出血", [3]), ("排除出血", [3]), ("排除已知出血", [0, 3]),
+])
+def test_known_only_status_can_keep_an_unmeasured_tier_after_excluding_levels(monkeypatch, phrase, levels):
+    owner = "er:weapon:1000000"
+    parsed = parse_conditions(f"直剑，排除强化+1，{phrase}")
+    assert not parsed.issues and parsed.equipment == {"excluded_upgrade_level": 1}
+
+    def source_rows(*args, **kwargs):
+        for level, status in enumerate((None, {"bleed": 0}, {"bleed": 8}, {"bleed": 0}, None)):
+            row = {"affinity": "standard", "upgrade_level": level, "weight": 3, "status_buildup": status}
+            if level == 4:
+                row["not_applicable_fields"] = ["status_buildup.bleed"]
+            parameters = (("EquipParamWeapon", 1000000), ("ReinforceParamWeapon", level), ("SpEffectParam", 2))
+            refs = tuple(
+                {"source_id": "local_regulation", "visibility": "local_only", "revision": "test",
+                 "table": table, "record_id": str(record)}
+                for table, record in parameters
+            )
+            yield (owner, "shared", "standard", level), row, refs
+
+    monkeypatch.setattr(configuration_exclusions, "iter_equipment_source_rows", source_rows)
+    rows = configuration_exclusions.matching_weapon_rows(
+        object.__new__(DetailReadOnlyRepository), {owner: None}, selected=parsed.equipment,
+        contexts=frozenset({"shared"}), manual=(), branches=parsed.branches,
+    )
+    assert [row["upgrade_level"] for row in rows[owner]] == levels
 
 
 @pytest.mark.parametrize("query", [

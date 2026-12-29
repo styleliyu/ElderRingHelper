@@ -1,4 +1,6 @@
 import { AFFINITY_LABELS_ZH } from "../i18n";
+import { enchantmentGroup } from "./enchantment-medium";
+import { count } from "./wiki-validation";
 
 export interface EnchantableWeaponsQuery {
   limit: number;
@@ -34,12 +36,8 @@ export interface EnchantableWeapons {
   next_cursor: string | null;
 }
 
-const hands: Record<string, EnchantableWeapons["hand"]> = {
-  "er:goods:1400": "unspecified", "er:goods:4460": "right", "er:goods:6960": "right",
-};
 const record = (x: unknown): x is Record<string, unknown> =>
   !!x && typeof x === "object" && !Array.isArray(x);
-const count = (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
 const category = (x: unknown): x is number => count(x) && x <= 255;
 const affinity = (x: unknown): x is string => typeof x === "string" && Object.hasOwn(AFFINITY_LABELS_ZH, x);
 const cursor = (x: unknown): x is string => typeof x === "string" && /^[A-Za-z0-9_-]{1,2048}$/.test(x);
@@ -52,7 +50,8 @@ export function matchesEnchantableWeapons(
   data: unknown, datasetId: string, entityId: string, buildId: string, query: EnchantableWeaponsQuery,
 ): data is EnchantableWeapons {
   const { limit, affinity: selected, weaponType, cursor: previous } = query;
-  if (datasetId !== "eldenring" || !label(buildId) || !Object.hasOwn(hands, entityId)
+  const group = enchantmentGroup(entityId);
+  if (datasetId !== "eldenring" || !label(buildId) || !group
     || !count(limit) || limit < 1 || limit > 50 || (selected !== undefined && !affinity(selected))
     || (weaponType !== undefined && !category(weaponType)) || (previous !== undefined && !cursor(previous))
     || !record(data) || data.dataset_id !== datasetId || data.entity_id !== entityId || data.build_id !== buildId
@@ -63,7 +62,8 @@ export function matchesEnchantableWeapons(
     return !total && !items.length && next === null && !affinities.length && !types.length
       && data.game_version === null && data.hand === null && data.source_revision === null;
   }
-  if (data.game_version !== "1.17.1" || data.hand !== hands[entityId] || typeof data.source_revision !== "string"
+  const hand = group === "grease" || group === "drawstring" ? "unspecified" : "right";
+  if (data.game_version !== "1.17.1" || data.hand !== hand || typeof data.source_revision !== "string"
     || !/^sha256:[a-f0-9]{64}$/.test(data.source_revision)) return false;
   if (availability === "empty") {
     return !total && !items.length && next === null

@@ -11,8 +11,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
+from elden_rag.application.diff_presentation import project_public_dataset_diff_dict
 from elden_rag.application.entry_chapters import compose_entry
 from elden_rag.domain.entry_detail import EntryDetail
+from elden_rag.interfaces.public_detail import public_detail
 from elden_rag.interfaces.seo_pages import _render_entry_html, install_seo_routes
 from elden_rag.interfaces.seo_urls import PublicCatalog, mounted_catalogs
 
@@ -85,6 +87,20 @@ def test_only_the_current_sourced_description_reaches_body_and_all_metadata(lang
     {"source_refs": [{"source_id": "proof", "revoked": True}]},
     {"source_refs": [{"source_id": "proof", "usage_restrictions": "仅限用户个人学习和本地 RAG。"}]},
     {"source_refs": [{"source_id": "proof", "usage_restrictions": "local-only"}]},
+    {"source_refs": [{"source_id": "eldenring:CharaInitParam:3000", "usage_restrictions": "local-full"}]},
+    {"source_refs": [{"source_id": "vanilla:TutorialBody:123", "license": "专有游戏与 Mod 内容（本地只读声明）"}]},
+    {"source_refs": [{"source_id": "other", "license": "专有游戏参数", "usage_restrictions": "local-full"}]},
+    {"source_refs": [{"source_id": "convergence:WeaponCaption:1:en", "license": "专有游戏与 Mod 原文"}]},
+    {"source_refs": [{"source_id": "other", "license": "游戏专有内容", "usage_restrictions": None}]},
+    {"source_refs": [{"source_id": "the-hollow-throne:EquipParamWeapon:4000"}]},
+    {"source_refs": [{"source_id": "tht:ReinforceParamWeapon:200", "license": None}]},
+    {"source_refs": [{"source_id": "the-hollow-throne:SpEffectParam:4992", "usage_restrictions": None}]},
+    {"source_refs": [{"source_id": "guide", "license": "独立编写，仅供本机资料核对。"}]},
+    {"source_refs": [{"source_id": "guide", "license": "双语资料，仅限本地检索与展示。"}]},
+    {"source_refs": [{"source_id": "guide", "license": "For LOCAL evaluation\nand display."}]},
+    {"source_refs": [{"source_id": "convergence:WeaponCaption:1:0", "usage_restrictions": "local-full"}]},
+    {"source_refs": [{"source_id": "the-hollow-throne:GR_MenuText:1:L0", "usage_restrictions": "local-full"}]},
+    {"source_refs": [{"source_id": "proof"}, {"source_id": "tht:manual:test", "usage_restrictions": "local-full"}]},
     {"source_refs": [{"source_id": "proof", "visibility": "local_only"}]},
     {"source_refs": [{"source_id": "proof", "reviewed": False, "uses": ["display"]}]},
     {"source_refs": [{"source_id": "proof", "reviewed": True, "uses": ["local"]}]},
@@ -123,6 +139,54 @@ def _diff():
             {"field": "description", "vanilla_value": "old text", "mod_value": _STALE},
         ],
     )
+
+
+def _public_comparison(catalogs, **changes):
+    raw = _detail()
+    section = _diff()
+    data = section["data"]
+    section["data"] = project_public_dataset_diff_dict({**data, "diff_items": data["diff_items"][:1], **changes})
+    raw["sections"].append(section)
+    detail = EntryDetail.model_validate(raw)
+    before = detail.model_dump(mode="json")
+    state = SimpleNamespace(
+        dataset_id=_MOD, catalog_service=SimpleNamespace(member_ids={_ID: (_ID,)}), public_catalogs=catalogs,
+    )
+    result = public_detail(state, _ID, detail)
+    assert detail.model_dump(mode="json") == before
+    assert result and result.entry.description == _ZH
+    return EntryDetail.model_validate_json(result.model_dump_json())
+
+
+@pytest.mark.parametrize("status", ["modified", "unchanged", "partial"])
+def test_public_detail_keeps_valid_base_entry_and_parameter_changes(status):
+    catalogs = (PublicCatalog(_MOD, baseline="v1"), PublicCatalog("eldenring", release="v1"))
+    result = _public_comparison(catalogs, status=status)
+    diff, = (s.data for s in result.sections if s.kind == "dataset_diff")
+    assert diff.paired_dataset_id == "eldenring" and diff.paired_entity_id == "er:weapon:77777"
+    assert diff.paired_name_zh and diff.paired_name_en
+    assert [(item.field, item.vanilla_value, item.mod_value) for item in diff.diff_items] == [("weight", 3, 4)]
+
+
+@pytest.mark.parametrize("changes", [
+    {"paired_dataset_id": "the-hollow-throne"}, {"paired_dataset_id": _MOD, "paired_entity_id": _ID},
+    {"status": "added"}, {"paired_entity_id": "er:weapon:１７"}, {"paired_entity_id": "er:weapon:17?lang=en"},
+    {"paired_entity_id": None}, {"dataset_id": "the-hollow-throne"},
+])
+def test_interactive_detail_cannot_reuse_an_ineligible_comparison_target(changes):
+    result = _public_comparison((*_CATALOGS, PublicCatalog("the-hollow-throne")), **changes)
+    assert all(s.kind != "dataset_diff" for s in result.sections)
+    assert "paired_" not in result.model_dump_json()
+
+
+@pytest.mark.parametrize("catalogs", [
+    (PublicCatalog(_MOD),), (PublicCatalog("eldenring"),),
+    (PublicCatalog(_MOD, entry_visible=lambda _: False), PublicCatalog("eldenring")),
+    (PublicCatalog(_MOD), PublicCatalog("eldenring", entry_visible=lambda _: False)),
+    (PublicCatalog(_MOD, baseline="v1"), PublicCatalog("eldenring", release="v2")),
+])
+def test_unavailable_comparison_endpoints_never_supply_interactive_citations(catalogs):
+    assert "paired_" not in _public_comparison(catalogs).model_dump_json()
 
 
 def test_diff_body_counts_and_links_share_the_same_filtered_rows_and_mounted_targets():

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiClient } from "../api/client";
+import type { EnchantableWeapons } from "../api/enchantable-weapons";
 import { fixtureEntryDetail } from "../api/fixtures";
 import { itemTypes, type MapRoutes, type RouteClue } from "../api/map-routes";
 import type { ProvidedItem, ProvidedItems } from "../api/provided-items";
@@ -98,6 +99,13 @@ function hashes(root: HTMLElement) {
   return [...root.querySelectorAll<HTMLAnchorElement>("a")].map(a => a.hash);
 }
 
+function relatedRows(root: HTMLElement, title: string, count: number | string = 1) {
+  const group = [...root.querySelectorAll<HTMLElement>(".icon-lookup__related")]
+    .find(section => section.dataset.relation === title);
+  expect(group?.querySelector("strong")?.textContent).toBe(title + " · " + count);
+  return group?.querySelectorAll("ul > li");
+}
+
 afterEach(() => {
   for (const controller of controllers.splice(0)) controller.abort();
   document.body.replaceChildren();
@@ -129,6 +137,67 @@ describe("reverse references across entry types", () => {
     expect(entryLookupButton(api, book, hidden, controller.signal)).toBeNull();
   });
 
+  it.each([
+    ["er:weapon:3150000", "weapon", "acquisition", "no_data"],
+    ["er:weapon:9060000", "weapon", "overview", "restricted_by_profile"],
+    ["er:npc:121600", "character", "questline", "restricted"],
+  ] as const)("does not offer an empty lookup on a catalog page for %s", (id, type, kind, availability) => {
+    const { api, book, controller } = setup({ detail: true, reading_collections: true });
+    const data = detail(id, type);
+    data.catalog_navigation = { filters: [{ facet: "types", value: type }], peers: [] };
+    data.sections = [{ ...fixtureEntryDetail("er:weapon:dark-moon-greatsword").sections[0]!, kind, availability,
+      data: { records: [{ acquisition_type: "merchant", source_entity_id: actor }] } }];
+    const reload = vi.spyOn(api, "entryDetail"), summaries = vi.spyOn(api, "entrySummaries");
+    expect(canLookupTarget(book, type)).toBe(true);
+    expect(entryLookupButton(api, book, data, controller.signal)).toBeNull();
+    expect(reload).not.toHaveBeenCalled();
+    expect(summaries).not.toHaveBeenCalled();
+  });
+
+  it("enables the entry action for an acquisition, drop or recipe alone and defers reads until clicked", async () => {
+    const { api, book, controller } = setup({ detail: true });
+    const input = detail();
+    const names = vi.spyOn(api, "entrySummaries"), recipes = vi.spyOn(api, "crafting").mockResolvedValue(crafting());
+    const button = () => entryLookupButton(api, book, input, controller.signal);
+    const common = fixtureEntryDetail("er:weapon:dark-moon-greatsword").sections[0]!;
+    input.sections = [{ ...common, kind: "acquisition", data: { records: [{ acquisition_type: "unknown" }] } }];
+    expect(button()).toBeNull();
+    input.sections = [{ ...common, kind: "acquisition", availability: "partial",
+      data: { records: [{ acquisition_type: "merchant", source_entity_id: actor }] } }];
+    expect(button()).not.toBeNull();
+    input.sections = [{ ...common, kind: "drops", data: { direction: "item_to_creatures",
+      entities: [{ entity_id: actor, entity_type: "creature", name_zh: "怪物" }] } }];
+    expect(button()).not.toBeNull();
+    input.sections = [];
+    input.links.crafting = "/v1/entries/example/crafting";
+    const trigger = button()!;
+    document.body.append(trigger);
+    expect(names).not.toHaveBeenCalled();
+    expect(recipes).not.toHaveBeenCalled();
+    trigger.click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("干果"));
+    expect(recipes).toHaveBeenCalledOnce();
+  });
+
+  it.each(["age-of-night-guide", "golden-age-guide", "erte-guide"])(
+    "allows reverse lookup for %s only when its full guide is readable", dataset => {
+      const { book, api, controller } = setup({ detail: true, entry_links: true, icon_search: true }, dataset);
+      const data = detail(`er:weapon:${dataset}-example`, "weapon");
+      expect(entryLookupButton(api, book, data, controller.signal)).toBeNull();
+      data.mod_item = { facts: [], sources: [], summary_zh: "林中拾取", summary_en: "Found in the woods",
+        acquisition_types: ["pickup"], acquisition_evidence: [
+          { method: "pickup", evidence_zh: "林中拾取", evidence_en: "Found in the woods" },
+        ] };
+      const catalog = { ...book, capabilities: { ...book.capabilities, catalog_names_only: true } };
+      expect(canLookupInLibrary(catalog)).toBe(false);
+      expect(canLookupTarget(catalog, "weapon")).toBe(false);
+      expect(entryLookupButton(api, catalog, data, controller.signal)).toBeNull();
+      expect(canLookupInLibrary(book)).toBe(true);
+      expect(canLookupTarget(book, "weapon")).toBe(true);
+      expect(entryLookupButton(api, book, data, controller.signal)).not.toBeNull();
+    },
+  );
+
   it("uses the selected home candidate and links directly to the place, route, step and risky branch in English", async () => {
     setLocale("en", false);
     const { api, book, controller } = setup({ map_routes: true, quest_rewards: true, provided_items: true, wiki_topics: true });
@@ -151,6 +220,7 @@ describe("reverse references across entry types", () => {
     document.querySelector<HTMLButtonElement>(".icon-lookup__option button")!.click();
     const result = document.querySelector<HTMLElement>(".icon-lookup__result")!;
     await vi.waitFor(() => expect(result.textContent).toContain("Gathering · Step 2 · Collect"));
+    expect(relatedRows(result, "Quest clues")).toHaveLength(1);
     expect(result.textContent).toContain("Exclusive choice");
     expect(result.textContent).toContain("Sources disagree");
     expect(result.textContent).toContain("Cave");
@@ -174,8 +244,9 @@ describe("reverse references across entry types", () => {
     const steps = vi.spyOn(api, "questRewards");
     const result = open(detail(place, "location"));
     await vi.waitFor(() => expect(result.textContent).toContain("测试果实"));
-    expect(result.textContent).toContain("此地物品 · 9");
+    expect(relatedRows(result, "此地物品", "列出 1 / 9")).toHaveLength(1);
     expect(hashes(result)).toContain(entryHash(material));
+    expect(hashes(result)).toContain("#/map?route_id=" + "a".repeat(64));
     expect(hashes(result)).toContain("#/map?" + new URLSearchParams({ place_id: place }));
     expect(routes.mock.calls.map(([type]) => type)).toEqual(["routes", "graces"]);
     expect(routes.mock.calls[0]?.[1].get("place_id")).toBe(place);
@@ -199,7 +270,7 @@ describe("reverse references across entry types", () => {
       })
       .mockResolvedValueOnce({ ...nearby, total: 3, article_route_totals: { [material]: 3 } });
     const result = open(detail(place, "location"));
-    await vi.waitFor(() => expect(result.textContent).toContain("赐福附近的物品 · 1"));
+    await vi.waitFor(() => expect(relatedRows(result, "赐福附近的物品")).toHaveLength(1));
     expect(result.textContent).toContain("最近直线约 12 米");
     expect(mapPage.mock.calls[2]?.[1].get("group_by")).toBe("article");
     expect(hashes(result)).toContain("#/map?grace_id=" + ref.id);
@@ -222,8 +293,8 @@ describe("reverse references across entry types", () => {
       ],
     });
     const result = open(detail(place, "location"));
-    await vi.waitFor(() => expect(result.textContent).toContain("支线步骤地点 · 1"));
-    expect(result.textContent).toContain("支线中提到此地 · 1");
+    await vi.waitFor(() => expect(relatedRows(result, "地点关联步骤")).toHaveLength(1));
+    expect(relatedRows(result, "支线中提到此地")).toHaveLength(1);
     expect(result.textContent).toContain("中文正文");
     expect(result.textContent).toContain("第 3 步 · 交付");
     expect(result.textContent).toContain("有注意事项");
@@ -244,9 +315,9 @@ describe("reverse references across entry types", () => {
       }],
     });
     const result = open(detail());
-    await vi.waitFor(() => expect(result.textContent).toContain("提到此物品的支线 · 1"));
+    await vi.waitFor(() => expect(relatedRows(result, "提到此物品的支线")).toHaveLength(1));
     expect(result.textContent).toContain("英文正文");
-    expect(result.textContent).not.toContain("支线奖励来源");
+    expect(result.textContent).not.toMatch(/支线获取线索|支线奖励来源/);
     expect(hashes(result)).toContain(entryHash("er:npc:207") + "?anchor=" + encodeURIComponent(questStageAnchor(stage)));
   });
 
@@ -256,21 +327,28 @@ describe("reverse references across entry types", () => {
     const input = detail(id, "sorcery");
     Object.assign(input, { profile: "local-full", status: "found", schema_version: "entry-detail-v1" });
     Object.assign(input.entry, { detail_kind: "sorcery", availability: "available", is_dlc: false });
-    const query = vi.spyOn(api, "enchantableWeapons").mockResolvedValue({
+    const page: EnchantableWeapons = {
       ...base, entity_id: id, game_version: "1.17.1", context: "shared", upgrade_level: 0, hand: "right",
-      source_revision: "sample", total: 1, affinities: ["heavy"], weapon_types: [5], next_cursor: null,
-      items: [{ entity_id: "er:weapon:3000000", member_id: "er:weapon:3000100", entity_type: "weapon",
+      source_revision: "sha256:" + "a".repeat(64), total: 1, affinities: ["heavy"], weapon_types: [5], next_cursor: null,
+      items: [{ entity_id: "er:weapon:3000100", member_id: "er:weapon:3000100", entity_type: "weapon",
         name: "混种大剑", name_en: "Bastard Sword", weapon_type: 5, affinities: ["heavy"] }],
-    });
+    };
+    const query = vi.spyOn(api, "enchantableWeapons").mockResolvedValue(page);
     const result = open(input);
-    await vi.waitFor(() => expect(result.textContent).toContain("可附魔武器 · 1"));
+    await vi.waitFor(() => expect(relatedRows(result, "可附魔武器")).toHaveLength(1));
     expect(result.textContent).toContain("厚重 +0 · 右手武器");
     expect(hashes(result)).toContain(entryHash(id) + "?anchor=section-enchantable-weapons");
     const match = hashes(result).find(hash => hash.startsWith(entryHash("er:weapon:3000100")));
     expect(Object.fromEntries(new URLSearchParams(match?.split("?")[1]))).toEqual({
       context: "shared", affinity: "heavy", upgrade: "0", anchor: "section-weapon",
     });
-    expect(query).toHaveBeenCalledWith(id, build, { limit: 4 }, expect.any(AbortSignal));
+    expect(query).toHaveBeenCalledWith(id, build, { limit: 50 }, expect.any(AbortSignal));
+    result.closest("dialog")!.dispatchEvent(new Event("cancel"));
+    query.mockResolvedValueOnce({ ...page, items: [{ ...page.items[0]!, entity_id: "er:weapon:3000000" }] });
+    const mismatch = open(input);
+    await vi.waitFor(() => expect(mismatch.textContent).toContain("未能核对全部关联"));
+    expect(mismatch.querySelector(".icon-lookup__related")).toBeNull();
+    expect(hashes(mismatch)).toEqual([entryHash(id)]);
   });
 
   it("pages through a provider's items, preserves the first page on edition drift and opens the exact variant", async () => {
@@ -278,7 +356,7 @@ describe("reverse references across entry types", () => {
     const read = vi.spyOn(api, "providedItems").mockResolvedValueOnce(provided(0, 4))
       .mockResolvedValueOnce({ ...provided(4, 1), build_id: "stale" }).mockResolvedValueOnce(provided(4, 1));
     const result = open(detail(actor, "creature"));
-    await vi.waitFor(() => expect(result.textContent).toContain("可获得的物品 · 5"));
+    await vi.waitFor(() => expect(relatedRows(result, "可获得的物品", 5)).toHaveLength(4));
     expect(read).toHaveBeenCalledOnce();
     expect(result.querySelectorAll("li")).toHaveLength(4);
     const more = result.querySelector<HTMLButtonElement>(".icon-lookup__more button")!;
@@ -287,6 +365,7 @@ describe("reverse references across entry types", () => {
     expect(result.querySelectorAll("li")).toHaveLength(4);
     more.click();
     await vi.waitFor(() => expect(result.querySelectorAll("li")).toHaveLength(5));
+    expect(document.activeElement).toBe(relatedRows(result, "可获得的物品", 5)?.[4]?.querySelector("a"));
     expect(hashes(result)).toContain(entryHash("er:goods:14") + "?anchor=section-acquisition&record=lot%3A4&edition=detail-test");
     expect(read.mock.calls[2]?.[2]).toEqual({ limit: 4, cursor: "next" });
     expect(more.hidden).toBe(true);
@@ -321,9 +400,10 @@ describe("reverse references across entry types", () => {
     expect(result.textContent).toContain("药师");
     expect(result.textContent).toContain("干果");
     expect(result.textContent).not.toMatch(/洞窟|不可见|跨库/);
-    expect(hashes(result)).toEqual(expect.arrayContaining([entryHash(actor), entryHash(product),
+    expect(hashes(result)).toEqual(expect.arrayContaining([entryHash(actor),
+      entryHash(product) + "?anchor=section-crafting&crafting_direction=inputs",
       entryHash("er:goods:900"), entryHash(material) + "?anchor=section-crafting"]));
-    expect(recipe.mock.calls[0]?.[1]?.toString()).toBe("direction=both&limit=4");
+    expect(recipe.mock.calls[0]?.[1]?.toString()).toBe("direction=both&limit=200");
   });
 
   it("shows a provider only once and falls back to its drop chapter if the optional list is unavailable", async () => {
@@ -344,21 +424,60 @@ describe("reverse references across entry types", () => {
     expect(hashes(fallback)).toContain(entryHash("er:goods:0"));
   });
 
-  it("links a character's mapped quest rewards to the correct item and stage, without treating ambiguous names as rewards", async () => {
+  it.each([
+    ["zh", true, true], ["en", false, true], ["zh", false, false], ["en", true, false],
+  ] as const)("keeps quest direction caveats in %s with region=%s and actor lookup=%s", async (locale, region, known) => {
+    setLocale(locale, false);
+    const { api, open } = setup({ detail: true, map_routes: true });
+    const data = detail();
+    const stage = "er:quest:sample:stage:s99";
+    const row = {
+      acquisition_type: "quest_reward", acquisition_id: "er:quest-acquisition:sample.s99.a1",
+      source_entity_id: actor, earliest_stage: stage, region: region ? "湖之利耶尼亚" : null,
+      source_refs: [{ source_id: "er_quest_tracker", kind: "fact" }, { source_id: "p9_full_mapping", kind: "fact" }],
+    };
+    data.sections = [{ ...fixtureEntryDetail("er:weapon:dark-moon-greatsword").sections[0]!,
+      kind: "acquisition", availability: "available", data: { records: [row] } }];
+    vi.spyOn(api, "entrySummaries").mockResolvedValue(known ? new Map([[actor,
+      { entity_id: actor, entity_type: "npc", name_zh: "药师", name_en: "Herbalist" }]]) : new Map());
+    vi.spyOn(api, "mapPage").mockResolvedValue(map());
+    const result = open(data);
+    const zh = locale === "zh";
+    await vi.waitFor(() => expect(result.textContent).toContain(zh ? "支线获取线索" : "Quest clues"));
+    expect(result.textContent).toContain(region
+      ? zh ? "攻略关联地区 · 湖之利耶尼亚" : "Guide region · Liurnia of the Lakes"
+      : zh ? "地点待核实，请查看步骤说明。" : "Location unconfirmed. Check the quest step.");
+    expect(result.textContent).not.toMatch(/奖励|reward|99/i);
+    expect(hashes(result)).toContain(known ? entryHash(actor) + "?anchor=" + encodeURIComponent(questStageAnchor(stage))
+      : entryHash(material) + "?anchor=section-acquisition");
+  });
+
+  it.each([true, false])("links mapped quest items and ignores ambiguous names (guide=%s)", async tracked => {
     const { open } = setup({ detail: true });
     const data = detail(actor, "character");
+    const field_evidence = [{
+      field_path: "entity_id", level: "reviewed_derivation",
+      source_refs: [
+        ...(tracked ? [{ source_id: "er_quest_tracker", kind: "fact" }] : []),
+        { source_id: "p9_full_mapping", kind: "fact" },
+      ],
+    }];
     data.sections = [{ ...fixtureEntryDetail("er:weapon:dark-moon-greatsword").sections[0]!,
       kind: "questline", availability: "partial", data: {
         characters: [{ role: "character", entity_id: actor }], quest_id: "er:quest:sample", name_zh: "采集",
         stages: [{ stage_id: "er:quest:sample:stage:s1", display_order: 1, script_verification_status: "partial", rewards: [
-          { mapping_status: "mapped", entity: { role: "reward", entity_id: product, name_zh: "物品一" } },
-          { mapping_status: "ambiguous", entity: { role: "reward", entity_id: material, name_zh: "物品二" } },
+          { mapping_status: "mapped", entity: { role: "reward", entity_id: product, name_zh: "物品一" }, field_evidence },
+          { mapping_status: "ambiguous", entity: { role: "reward", entity_id: material, name_zh: "物品二" }, field_evidence },
+          { mapping_status: "mapped", entity: { role: "reward", entity_id: material, name_zh: "缺少证据" }, field_evidence: [] },
         ] }],
       } }];
     const result = open(data);
-    await vi.waitFor(() => expect(result.textContent).toContain("相关支线奖励"));
+    await vi.waitFor(() => expect(result.textContent).toContain(tracked ? "支线关联物品" : "相关支线奖励"));
+    expect(result.textContent).not.toContain(tracked ? "相关支线奖励" : "支线关联物品");
     expect(result.textContent).toContain("条件待核实");
     expect(result.textContent).not.toContain("物品二");
+    expect(result.textContent).not.toContain("缺少证据");
+    expect(hashes(result)).not.toContain(entryHash(material));
     expect(hashes(result)).toContain(entryHash(product));
     expect(hashes(result)).toContain(entryHash(actor) + "?anchor=" + encodeURIComponent(questStageAnchor("er:quest:sample:stage:s1")));
   });
@@ -381,6 +500,7 @@ describe("reverse references across entry types", () => {
     row.acquisition_id = "other";
     const other = open(data);
     await vi.waitFor(() => expect(other.textContent).toContain("暂无可核对的关联"));
+    expect(other.textContent).not.toContain("可打开词条查看详情");
     expect(other.textContent).not.toContain("奖品二");
   });
 
@@ -423,11 +543,12 @@ describe("reverse references across entry types", () => {
     await vi.waitFor(() => expect(lookup.panel.textContent).toContain("洞窟"));
     expect(hashes(lookup.panel)).toContain(entryHash(place));
     lookup.choose({ ...target, id: place, type: "location" }, lookup.panel);
-    await vi.waitFor(() => expect(lookup.panel.textContent).toContain("此地物品 · 1"));
+    await vi.waitFor(() => expect(relatedRows(lookup.panel, "此地物品")).toHaveLength(1));
+    expect(hashes(lookup.panel)).toContain(entryHash(material));
     expect(pending.mock.calls[0]?.[2]?.aborted).toBe(true);
     finish(rewards());
     await Promise.resolve();
     expect(routes.mock.calls.map(([type]) => type)).toEqual(["routes", "routes", "graces"]);
-    expect(lookup.panel.textContent).not.toContain("支线奖励");
+    expect(lookup.panel.textContent).not.toMatch(/支线获取线索|支线奖励/);
   });
 });

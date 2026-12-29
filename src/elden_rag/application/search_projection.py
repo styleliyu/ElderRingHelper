@@ -10,6 +10,7 @@ import re
 from typing import Any
 import unicodedata
 
+from elden_rag.domain.acquisition import disputed_acquisition_field
 from elden_rag.retrieval.guide_owner import guide_owner
 from elden_rag.retrieval.guide_text import GuideQuery, english_hits, has_guide_terms, supports_chinese, supports_english
 from elden_rag.retrieval.query import description_text
@@ -32,7 +33,6 @@ _PLACE_SIDE = re.compile(
     r"(?:的)?(?:水边|水岸)?(?:对应)?(?:的)?(?:地点(?:记录)?|赐福)?"
     r"(?:是哪里|是哪处|在哪(?:里)?|叫什么)?[?？。]?"
 )
-_PLACE_QUALIFIERS = {"", "腐败", "猩红腐败", "猩红", "有毒", "毒", "泥泞", "被腐败侵蚀的"}
 _PLACE_QUALIFIER_TERMS = {
     "腐败": ("腐败", "scarlet rot"),
     "猩红腐败": ("猩红腐败", "scarlet rot"),
@@ -49,23 +49,29 @@ def _location_title_words(value: str) -> tuple[str, ...]:
     return tuple(sorted(word for word in words if word not in {"of", "the"}))
 
 
-def _has_place_qualifier(repository: Any, names: set[str], qualifier: str) -> bool:
-    """Identify descriptive landmarks through matching location titles."""
+def _has_place_qualifier(repository: Any, parents: Sequence[Mapping[str, Any]], qualifier: str) -> bool:
+    """Require an attributed location description for this exact parent feature."""
     find = getattr(repository, "search_chunks_fts", None)
     descriptors = _PLACE_QUALIFIER_TERMS.get(qualifier)
-    if not callable(find) or not descriptors:
+    if not callable(find) or not descriptors or len(parents) != 1:
         return False
-    titles = {_location_title_words(name) for name in names}
-    for words in sorted(titles):
-        # A reordered bilingual title (for example “X River” / “River of X”)
-        # describes the same feature only when every title word agrees.
-        if len(words) < 2 or not all(word.isascii() for word in words):
+    parent = parents[0]
+    eid = parent.get("entity_id")
+    build = getattr(repository, "build_id", None)
+    words = _location_title_words(str(parent.get("name_en") or ""))
+    if not build or not eid or len(words) < 2 or not all(word.isascii() for word in words):
+        return False
+    query = " AND ".join(f'"{word}"' for word in words)
+    for chunk in find(query, limit=48):
+        if (chunk.get("content_type") != "location" or chunk.get("build_id") != build
+                or chunk.get("entity_ids") not in ([eid], (eid,)) or chunk.get("evidence_kind") != "original_text"
+                or chunk.get("evidence_strength") != "direct" or not chunk.get("evidence_id")
+                or chunk.get("withdrawn") or chunk.get("revoked") or chunk.get("reviewed") is False
+                or _location_title_words(str(chunk.get("title") or "")) != words):
             continue
-        query = " AND ".join(f'"{word}"' for word in words)
-        for chunk in find(query, limit=48):
-            if (chunk.get("content_type") == "location" and
-                    _location_title_words(str(chunk.get("title") or "")) in titles and
-                    any(term in str(chunk.get("text") or "").casefold() for term in descriptors)):
+        text = str(chunk.get("text") or "").casefold()
+        if not re.search(r"没有|无|不|并非|免疫|消除|解除|抵抗|\b(?:no|not|never|without|immune|cures?)\b", text):
+            if any(term in text for term in descriptors):
                 return True
     return False
 
@@ -132,14 +138,13 @@ def directional_place_lookup(plan: Any, repository: Any) -> tuple[str, str] | No
         if not any(stem.endswith(value) for value in terrains):
             continue
         qualifier = direction["qualifier"]
-        recognized = qualifier in stem
-        if region_ids:
-            recognized |= qualifier in _PLACE_QUALIFIERS
-        elif not recognized and qualifier in _PLACE_QUALIFIER_TERMS:
+        recognized = not qualifier or any(stem == qualifier + terrain for terrain in terrains)
+        if not recognized and qualifier in _PLACE_QUALIFIER_TERMS:
             # A parent feature may share the official name stem even when
             # the directional site belongs directly to the larger region.
-            names = {stem, *(str(peer.get("name_en") or "") for peer in children if peer.get("name_zh") == stem)}
-            recognized = _has_place_qualifier(repository, names, qualifier)
+            parents = [peer for peer in children if peer.get("name_zh") == stem
+                       and peer.get("entity_type") == "location" and peer.get("is_dlc") == child.get("is_dlc")]
+            recognized = _has_place_qualifier(repository, parents, qualifier)
         if recognized:
             matched.append((eid, name))
     return matched[0] if len(matched) == 1 else None
@@ -496,9 +501,14 @@ def is_credible_name_correction(candidate: Any, config: Any) -> bool:
 def structured_fact_for_evidence(row: Mapping[str, Any]) -> dict[str, Any] | None:
     """Project structured rows so answer Bundles cannot lose their facts."""
 
+    raw_type = str(row.get("evidence_type") or "")
     payload = row.get("payload")
     if isinstance(payload, Mapping):
-        return dict(payload)
+        fact = dict(payload)
+        if raw_type == "acquisition" and (field := disputed_acquisition_field({**row, **fact})):
+            fact.pop(field, None)
+            fact.pop(field + "_zh", None)
+        return fact
     keys_by_type = {
         "fact": (
             "fact_id",
@@ -550,12 +560,13 @@ def structured_fact_for_evidence(row: Mapping[str, Any]) -> dict[str, Any] | Non
             "evidence",
         ),
     }
-    raw_type = str(row.get("evidence_type") or "")
     value = {
         key: row[key]
         for key in keys_by_type.get(raw_type, ())
         if row.get(key) is not None
     }
+    if raw_type == "acquisition" and (field := disputed_acquisition_field(row)):
+        value.pop(field, None)
     return value or None
 
 

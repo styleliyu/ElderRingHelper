@@ -1,6 +1,64 @@
 .integrations-page {
+  display: grid;
+  gap: 1.5rem;
+  min-width: 0;
   container: answering / inline-size;
 }
+
+.chat-page { display: grid; gap: 1rem; margin-inline: auto; }
+.chat-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-bottom: 0.9rem;
+  border-bottom: 1px solid var(--color-line);
+}
+.chat-heading h2 { font-family: var(--font-display); font-size: clamp(1.4rem, 3vw, 1.85rem); }
+.chat-heading p { margin: 0; }
+.chat-heading__actions { display: flex; align-items: center; flex-wrap: wrap; }
+.chat-thread {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  background: var(--color-canvas-deep);
+}
+.chat-message { display: grid; gap: 0.25rem; }
+.chat-message--user { align-self: end; }
+.chat-message--assistant { align-self: start; }
+.chat-message__role { font-size: 0.7rem; font-weight: 750; letter-spacing: 0.08em; text-transform: uppercase; }
+.chat-message--user .chat-message__role { text-align: right; }
+.chat-message__body {
+  border: 1px solid var(--color-line);
+  border-radius: 0.35rem var(--radius-md) var(--radius-md) var(--radius-md);
+  background: var(--color-surface);
+}
+.chat-message--user .chat-message__body {
+  border-radius: var(--radius-md) 0.35rem var(--radius-md) var(--radius-md);
+}
+.chat-message__body > p { margin: 0; line-height: 1.7; overflow-wrap: anywhere; white-space: pre-wrap; }
+.chat-message__meta { margin-top: 0.5rem !important; color: var(--color-subtle); font-size: 0.72rem; }
+
+.chat-composer {
+  display: grid;
+  border-radius: var(--radius-lg);
+}
+.chat-composer__input { min-height: 4.75rem; resize: vertical; }
+.chat-composer__actions { display: flex; align-items: center; justify-content: flex-end; gap: 0.5rem; flex-wrap: wrap; }
+.chat-shortcut-hint { margin-right: auto; }
+.chat-evidence { margin-top: 0.65rem; padding-top: 0.65rem; border-top: 1px solid var(--color-line); }
+.chat-evidence summary { color: var(--color-accent-strong); cursor: pointer; font-weight: 650; }
+.chat-evidence__list { display: grid; padding-left: 1.2rem; }
+.chat-evidence__list p { margin: 0.2rem 0 0; white-space: pre-wrap; }
+.chat-setup {
+  display: grid;
+  border-radius: var(--radius-md);
+}
+.chat-setup h3 { margin: 0; }
+.chat-setup .button--primary { width: fit-content; justify-self: start; }
+.chat-page--unconfigured .chat-composer { opacity: 0.72; }
+.chat-page--unconfigured .chat-composer__input { min-height: 2.75rem; }
+.chat-privacy { margin: 0; text-align: center; }
 
 .integrations-page .chat-page {
   width: min(100%, 84rem);

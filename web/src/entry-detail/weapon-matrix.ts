@@ -1,7 +1,8 @@
 import type { ApiClient } from "../api/client";
-import { attributes, guardFields, matrixFields, type Measure, type WeaponMatrix } from "../api/weapon-matrix";
+import { attributes, guardFields, matrixFields, type MatrixRow, type Measure, type WeaponMatrix } from "../api/weapon-matrix";
 import type { PanelHistory } from "../entry-reading";
 import type { DetailStat } from "../api/types";
+import { button } from "../dom";
 import { localizeAffinity, t } from "../i18n";
 import {
   element, fieldName, growthChart, initialAttribute, matrixCells, matrixTable,
@@ -24,19 +25,20 @@ interface MatrixOptions {
   views?: PanelHistory;
 }
 
-function matchesStat(data: WeaponMatrix, current: Coordinate, stat: DetailStat) {
+function matchesStat(data: WeaponMatrix, current: Coordinate, stat: DetailStat, match?: MatrixRow) {
   if (stat.game_version !== data.game_version || stat.context !== data.context) return false;
-  const match = data.rows.find(row => row.affinity === current.affinity && row.upgrade_level === current.level);
+  if ((stat.affinity != null && stat.affinity !== current.affinity)
+    || (stat.upgrade_level != null && stat.upgrade_level !== current.level)) return false;
   if (data.equipment_type === "shield") {
     if (stat.affinity !== current.affinity || stat.upgrade_level !== current.level) return false;
-    if (match?.applicability !== "recorded") return true;
+    if (!match) return true;
     const agrees = (value?: number | null, article?: number | null) =>
       value == null || (typeof article === "number" && Math.abs(article - value) <= 1e-7);
     return agrees(match.guard_boost, stat.guard_boost)
       && guardFields.every(key => agrees(match.guard_absorption?.[key], stat.guard_absorption?.[key]));
   }
-  if (!match || match.applicability !== "recorded") return true;
-  for (const metric of ["attack_power", "scaling_coefficients", "status_buildup", "requirements"] as const) {
+  if (!match) return true;
+  for (const metric of Object.keys(matrixFields) as Measure[]) {
     const source = stat[metric];
     if (!source || Array.isArray(source)) continue;
     for (const [field, value] of Object.entries(match[metric])) {
@@ -47,52 +49,41 @@ function matchesStat(data: WeaponMatrix, current: Coordinate, stat: DetailStat) 
 }
 
 export function mountWeaponMatrix(section: HTMLElement, options: MatrixOptions) {
-  const { signal, id, build, version, api, shield } = options;
+  const { signal, api, shield, views } = options;
   const dataset = api.datasetId;
+  const active = () => !signal.aborted && api.datasetId === dataset;
   const panel = element("details", undefined, "weapon-matrix");
   const summary = element("summary", shield
     ? t("盾牌防御参数 · 质变与强化", "Shield guard stats · Affinities and upgrades")
-    : t("质变与强化数据", "Affinity and upgrade data"));
+    : t("质变与强化数据", "Affinities and upgrades"));
   const body = element("div", undefined, "weapon-matrix__body");
   const status = element("p", undefined, "weapon-matrix__status");
   status.setAttribute("role", "status");
   panel.append(summary, status, body);
-  const stats = section.querySelector(":scope > .mechanic-list, :scope > .mechanic-card");
-  section.insertBefore(panel, stats);
+  section.append(panel);
   let current = options.initial;
+  let previousKey: string | undefined;
   let stat = options.initialStat;
   let data: WeaponMatrix | undefined;
   let loading = false;
   const view: MatrixView = { axis: "affinity", metric: "attack_power", attribute: "strength" };
-  const prior = options.views?.read("matrix");
-  const save = () => options.views?.write("matrix", { ...view, open: panel.open });
+  let prior = views?.read("matrix");
+  let frame: HTMLElement | undefined;
+  let fact: MatrixRow["fact_id"] | undefined;
+  const extent = (node: HTMLElement) => node.scrollHeight - node.clientHeight || 1;
+  const save = () => {
+    if (!views || !active() || !panel.isConnected) return;
+    if (panel.open && frame) view.position = fact ? [fact, frame.scrollTop / extent(frame), frame.scrollLeft] : undefined;
+    views.write("matrix", { ...view, open: panel.open });
+  };
 
-  function paint() {
-    if (!data || signal.aborted || api.datasetId !== dataset) return;
-    const scroll = body.querySelector<HTMLElement>(".matrix-scroll");
-    const offset = scroll ? { left: scroll.scrollLeft, top: scroll.scrollTop } : undefined;
-    const focus = document.activeElement;
-    const controlKey = focus instanceof HTMLElement && body.contains(focus) ? focus.dataset.key : undefined;
-    const controlClass = focus?.classList.contains("matrix-pin") ? ".matrix-pin" : ".matrix-select";
-    const sameAxis = view.axis === body.dataset.axis;
-    body.dataset.axis = view.axis;
-    body.replaceChildren();
-    if (!matchesStat(data, current, stat)) {
-      status.textContent = t("配置与正文不一致，已停止对照。", "These values do not match the article. Comparison paused.");
-      return;
-    }
-    status.textContent = "";
-    const cells = matrixCells(data, current, view);
-    if (view.pinned && !cells.some(cell => cell.key === view.pinned && cell.row?.applicability === "recorded")) {
-      view.pinned = undefined;
-    }
-    save();
-    const header = element("div", undefined, "matrix-heading");
-    const label = element("strong", `${options.title} · ${localizeAffinity(current.affinity)} +${current.level}`);
-    label.setAttribute("aria-live", "polite");
-    header.append(label);
-    if (options.compare && cells.some(cell => cell.affinity === current.affinity && cell.level === current.level
-      && cell.row?.applicability === "recorded")) header.append(options.compare());
+  const header = element("div", undefined, "matrix-heading");
+  const label = element("strong");
+  label.setAttribute("aria-live", "polite");
+  header.append(label);
+  const focus = (node?: HTMLElement | null) => node?.focus({ preventScroll: true });
+
+  function addControls(data: WeaponMatrix) {
     const controls = element("div", undefined, "matrix-controls");
     const switcher = element("div", undefined, "matrix-views");
     switcher.setAttribute("role", "group");
@@ -103,121 +94,191 @@ export function mountWeaponMatrix(section: HTMLElement, options: MatrixOptions) 
     for (const [axis, title] of views) {
       if (axis === "affinity" && data.affinities.length <= 1) continue;
       if (axis === "growth" && (shield || data.upgrade_levels.length <= 1)) continue;
-      const button = element("button", title, "button button--quiet");
-      button.type = "button";
-      button.dataset.axis = axis;
-      button.setAttribute("aria-pressed", String(view.axis === axis));
-      button.onclick = () => {
+      const tab = button(title, () => {
         if (axis === view.axis) return;
         view.axis = axis;
-        view.pinned = undefined;
         paint();
-        body.querySelector<HTMLButtonElement>(".matrix-views [aria-pressed=true]")?.focus({ preventScroll: true });
-      };
-      switcher.append(button);
+        focus(body.querySelector(".matrix-views [aria-pressed=true]"));
+      });
+      tab.dataset.axis = axis;
+      tab.setAttribute("aria-pressed", String(view.axis === axis));
+      switcher.append(tab);
     }
     if (switcher.childElementCount > 1) controls.append(switcher);
     if (!shield) {
       const metric = element("select");
-      if (view.axis === "growth") {
-        metric.setAttribute("aria-label", t("补正属性", "Scaling attribute"));
-        for (const field of attributes) metric.append(new Option(fieldName(field), field));
-        metric.value = view.attribute;
-      } else {
-        metric.setAttribute("aria-label", t("数值类别", "Measures"));
-        const groups: [Measure, string][] = [
-          ["attack_power", t("基础攻击力", "Base attack")], ["scaling_coefficients", t("属性补正", "Scaling")],
-          ["requirements", t("能力需求", "Requirements")], ["status_buildup", t("异常积累", "Status buildup")],
-        ];
-        for (const [key, title] of groups) metric.append(new Option(title, key));
-        metric.value = view.metric;
+      const growth = view.axis === "growth";
+      metric.setAttribute("aria-label", growth ? t("补正属性", "Scaling attribute") : t("数值类别", "Measures"));
+      const groups: [MatrixView["attribute"] | Measure, string][] = growth ? attributes.map(key => [key, fieldName(key)]) : [
+        ["attack_power", t("基础攻击力", "Base attack")], ["scaling_coefficients", t("属性补正", "Scaling")],
+        ["requirements", t("能力需求", "Requirements")], ["status_buildup", t("异常积累", "Status buildup")],
+      ];
+      for (const [key, title] of groups) metric.append(new Option(title, key));
+      if (view.axis === "affinity") {
+        const targets = element("optgroup");
+        targets.label = t("单项对照 · 查看已知最高值", "Compare affinities by stat");
+        for (const [key, title] of groups) {
+          if (key === "requirements") continue;
+          for (const field of matrixFields[key as Measure]) {
+            targets.append(new Option(fieldName(field) + " · " + title, key + "." + field));
+          }
+        }
+        metric.append(targets);
       }
+      metric.value = growth ? view.attribute : view.axis === "affinity" && view.target
+        ? view.metric + "." + view.target : view.metric;
       metric.onchange = () => {
-        if (view.axis === "growth") view.attribute = metric.value as MatrixView["attribute"];
-        else view.metric = metric.value as Measure;
+        if (growth) view.attribute = metric.value as MatrixView["attribute"];
+        else {
+          const [group, field] = metric.value.split(".");
+          view.metric = group as Measure;
+          view.target = field;
+          if (field && frame) frame.scrollTop = frame.scrollLeft = 0;
+        }
         paint();
-        body.querySelector("select")?.focus({ preventScroll: true });
       };
       controls.append(metric);
     }
-    body.append(header);
     if (controls.childElementCount) body.append(controls);
+  }
+
+  function paint(pinKey?: string) {
+    if (!data || !active()) return;
+    const cells = matrixCells(data, current, view);
+    const recorded = (key: string) => cells.find(cell => cell.key === key && cell.row?.applicability === "recorded")?.row;
+    const key = view.axis === "affinity" ? current.affinity : String(current.level);
+    const match = recorded(key);
+    if (!matchesStat(data, current, stat, match)) {
+      previousKey = undefined;
+      frame = undefined;
+      body.replaceChildren();
+      label.nextSibling?.remove();
+      status.textContent = t("配置与正文不一致，已停止对照。", "Stats differ from the article. Comparison paused.");
+      return;
+    }
+    status.textContent = "";
+    // Both level views use upgrade keys. Affinity keys form a separate set.
+    if (view.pinned && !recorded(view.pinned)) view.pinned = undefined;
+    fact = match?.fact_id;
+    const position = prior?.axis === view.axis && fact && prior.position?.[0] === fact
+      && Number.isFinite(prior.position[1]) && Number.isFinite(prior.position[2]) ? prior.position : undefined;
+    prior = undefined;
+    const sameAxis = view.axis === body.dataset.axis;
+    const keepPosition = key === previousKey || !!position;
+    previousKey = key;
+    const scroll = sameAxis || keepPosition ? frame : undefined;
+    const focused = document.activeElement;
+    const control = pinKey ? scroll?.querySelector(`.matrix-pin[data-key="${pinKey}"]`)
+      : scroll?.contains(focused) ? focused : null;
+    const before = control?.getBoundingClientRect().top;
+    const left = scroll?.scrollLeft ?? position?.[2] ?? 0;
+    // Switching measures changes row heights when a pinned comparison adds or removes deltas.
+    const range = (node: HTMLElement) => keepPosition && !pinKey ? extent(node) : 1;
+    const offset = scroll ? scroll.scrollTop / range(scroll) : position?.[1] ?? 0;
+
+    label.textContent = `${options.title} · ${localizeAffinity(current.affinity)} +${current.level}`;
+    if (options.compare && match) {
+      if (!label.nextSibling) header.append(options.compare());
+    } else label.nextSibling?.remove();
+    if (scroll && sameAxis) {
+      body.querySelectorAll("figure, .matrix-scroll, .matrix-note").forEach(node => node.remove());
+    } else {
+      body.dataset.axis = view.axis;
+      body.replaceChildren(header);
+      addControls(data);
+    }
     if (view.axis === "growth") body.append(growthChart(cells, view.attribute, current.level));
     const next = matrixTable({
-      current, view, cells, shield, choose: options.select, pin(key) {
+      current, view, cells, shield, choose(cell) {
+        if (active()) options.select(cell);
+      }, pin(key) {
         view.pinned = view.pinned === key ? undefined : key;
-        paint();
+        paint(key);
       },
     });
+    frame = next;
     body.append(next);
-    if (sameAxis && offset) {
-      next.scrollLeft = offset.left;
-      next.scrollTop = offset.top;
-    }
+    next.scrollLeft = left;
+    next.scrollTop = offset * range(next);
+    const action = control?.matches(".matrix-pin") ? ".matrix-pin" : ".matrix-select";
+    const target = control instanceof HTMLButtonElement
+      ? next.querySelector<HTMLButtonElement>(`${action}[data-key="${control.dataset.key}"]`)
+      : null;
     const selected = next.querySelector<HTMLElement>(".matrix-selected");
-    if (selected && !controlKey) {
+    if (target && before !== undefined) {
+      // Pinning adds a second line to earlier rows, so the old pixel offset alone can hide the control.
+      next.scrollTop += target.getBoundingClientRect().top - before;
+      focus(target);
+    } else if (selected && !keepPosition) {
       const top = selected.getBoundingClientRect().top - next.getBoundingClientRect().top;
       const headerHeight = next.querySelector("thead")?.clientHeight ?? 0;
       if (top < headerHeight || top + selected.offsetHeight > next.clientHeight) {
         next.scrollTop += top - (next.clientHeight - selected.offsetHeight) / 2;
       }
     }
-    if (controlKey && sameAxis) {
-      [...next.querySelectorAll<HTMLButtonElement>(controlClass)]
-        .find(item => item.dataset.key === controlKey)?.focus({ preventScroll: true });
-    }
+    if (control && !target) focus(next);
     const note = element("p", [
       data.game_version, t("通用参数", "Shared stats"),
       data.availability === "partial" && t("仅部分数据", "Partial data"),
-      t("已收录组合的实机可用性待核实。", "In-game availability of recorded combinations is unverified."),
+      t("已收录组合的实机可用性待核实。", "In-game availability unverified."),
     ].filter(Boolean).join(" · "), "matrix-note");
-    const help = element("p", undefined, "matrix-note");
+    let help: string | undefined;
     if (shield) {
-      help.textContent = t("减伤参数可超过 100%，实战减伤尚未核实。",
-        "Guard parameters can exceed 100%. Actual damage reduction is unverified.");
+      help = t("减伤参数可超过 100%，实战减伤尚未核实。",
+        "Guard values can exceed 100%. Actual damage reduction unverified.");
     } else if (view.axis === "growth" || view.metric === "scaling_coefficients") {
-      help.textContent = t("字母表示游戏档位，数字为原始系数。档位为「-」时系数仍可能大于零。",
-        "Letters indicate scaling grades. A dash can still have a positive coefficient.");
+      help = t("字母为档位，数字为原始系数。「-」档也可有正系数。",
+        "Letter grades and raw coefficients. A dash can have a positive coefficient.");
     } else if (view.metric === "attack_power") {
-      help.textContent = t("各伤害类型的基础攻击力，未计入角色属性加成。", "Base attack by damage type, before character bonuses.");
+      help = t("基础攻击力不含属性加成。表中保留小数，正文的基础攻击力与武器防御强度向下取整。",
+        "Base attack excludes scaling. This table keeps decimals. Articles round down base attack and weapon Guard Boost.");
     }
-    if (help.textContent) body.append(help);
+    if (help) body.append(element("p", help, "matrix-note"));
     body.append(note);
+    save();
   }
 
   async function load() {
-    if (loading || signal.aborted || data) return;
+    if (loading || !active() || data) return;
     loading = true;
     status.textContent = t("正在读取强化数据…", "Loading upgrades…");
     try {
-      const result = await api.weaponMatrix(id, build, version, signal);
-      if (signal.aborted || api.datasetId !== dataset) return;
+      const result = await api.weaponMatrix(options.id, options.build, options.version, signal);
+      if (!active()) return;
       if (!result.rows.length || (result.equipment_type ?? "weapon") !== (shield ? "shield" : "weapon")) {
         status.textContent = t("当前版本暂无可核对的配置。", "No verified data for this edition.");
         return;
       }
       data = result;
-      view.axis = data.affinities.length > 1 ? "affinity" : "level";
+      const count = data.affinities.length;
+      const levels = data.upgrade_levels.length;
+      view.axis = count > 1 ? "affinity" : "level";
       if (!shield) view.attribute = initialAttribute(data, current);
       if (prior) {
-        if (prior.axis === "level" || (!shield && prior.axis === "growth" && data.upgrade_levels.length > 1)
-          || (prior.axis === "affinity" && data.affinities.length > 1)) view.axis = prior.axis;
+        if (prior.axis === "level" || (!shield && prior.axis === "growth" && levels > 1)) view.axis = prior.axis;
         if (attributes.includes(prior.attribute)) view.attribute = prior.attribute;
         if (Object.hasOwn(matrixFields, prior.metric)) view.metric = prior.metric;
+        const target = prior.target;
+        if (!shield && count > 1 && view.metric !== "requirements"
+          && matrixFields[view.metric].some(field => field === target)) view.target = target;
         if (view.axis === prior.axis && typeof prior.pinned === "string") view.pinned = prior.pinned;
       }
-      summary.textContent = data.affinities.length > 1
-        ? t(`质变矩阵与强化表 · ${data.affinities.length} 种质变`, `Affinities and upgrades · ${data.affinities.length} affinities`)
-        : t(`强化表 · ${data.upgrade_levels.length} 档`, `Upgrades · ${data.upgrade_levels.length} levels`);
+      summary.textContent = count > 1
+        ? t("质变矩阵与强化表", "Affinities and upgrades")
+        : t("强化表", "Upgrades");
       paint();
     } catch {
-      if (signal.aborted) return;
+      if (!active()) return;
       data = undefined;
-      const retry = element("button", t("重试", "Retry"), "button button--quiet");
-      retry.type = "button";
-      retry.onclick = () => void load();
-      status.replaceChildren(t("强化表读取失败。", "Could not load upgrade data. "), retry);
+      status.replaceChildren(t("强化表读取失败。", "Could not load upgrades. "), button(t("重试", "Retry"), load));
     } finally { loading = false; }
+  }
+  if (views) {
+    body.addEventListener("scrollend", save, true);
+    // Navigation can precede the last scroll event, including a click outside this panel.
+    document.addEventListener("click", event => {
+      if (data && panel.open && event.target instanceof Element && event.target.closest("a[href]")) save();
+    }, { capture: true, signal });
   }
   panel.addEventListener("toggle", () => {
     if (panel.open) void load();
@@ -226,6 +287,10 @@ export function mountWeaponMatrix(section: HTMLElement, options: MatrixOptions) 
   if (prior?.open === true) panel.open = true;
   return {
     update(next: Coordinate, nextStat: DetailStat) {
+      // Keep the original value visible after the article confirms a new affinity.
+      if (view.axis === "affinity" && view.target && next.level === current.level && next.affinity !== current.affinity) {
+        view.pinned ??= current.affinity;
+      }
       current = next;
       stat = nextStat;
       if (data) paint();

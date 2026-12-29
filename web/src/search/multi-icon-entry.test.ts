@@ -159,6 +159,34 @@ describe("finding similar icons from an open entry", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it("keeps the current entry lookup in sync when its library is unchecked and reselected", async () => {
+    const f = fixture(base);
+    f.options.choices.find(choice => choice.id === base)!.capabilities!.detail = true;
+    const read = vi.spyOn(f.api, "entryDetail").mockResolvedValue(f.detail);
+    f.mount().trigger.click();
+    await vi.waitFor(() => expect(f.group(base)?.dataset.status).toBe("ready"));
+    const dialog = f.dialog();
+    const owner = dialog.querySelector<HTMLInputElement>('input[value="eldenring"]')!;
+    const action = dialog.querySelector<HTMLButtonElement>(".multi-icon-current .icon-lookup-confirm")!;
+    const result = dialog.querySelector<HTMLElement>(".icon-lookup__result")!;
+    action.click();
+    expect(read.mock.calls[0]?.[0]).toBe(identity(base));
+    expect(result.hidden).toBe(false);
+    owner.click();
+    expect(dialog.querySelector<HTMLInputElement>('input[value="convergence"]')!.checked).toBe(true);
+    expect(read.mock.calls[0]?.[2]?.aborted).toBe(true);
+    expect(result.hidden).toBe(true);
+    expect(action.disabled).toBe(true);
+    action.click();
+    owner.click();
+    expect(action.disabled).toBe(false);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(result.hidden).toBe(true);
+    action.click();
+    expect(read.mock.calls[1]?.[0]).toBe(identity(base));
+    expect(result.hidden).toBe(false);
+  });
+
   it("uses the displayed alternate variant and preserves its proportions on the shared media route", async () => {
     setLocale("en", false);
     const f = fixture(overlay);

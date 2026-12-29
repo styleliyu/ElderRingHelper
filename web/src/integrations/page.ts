@@ -1,7 +1,7 @@
 import { ApiClientError, type ApiClient } from "../api/client";
 import type { AnswerResponse, AnsweringSettingsResponse, DatasetChoice, DiagnosticsResponse } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
-import { isEn, t } from "../i18n";
+import { t } from "../i18n";
 import { DEFAULT_PREFERENCES, type BrowserPreferences } from "../settings/preferences";
 import { bindCitationLinks, type CitationContext } from "./citations";
 import { sourceLabel, sourceText } from "./evidence";
@@ -66,7 +66,7 @@ function appendMessage(
     }
     if (evidence.length) {
       const disclosure = element("details", "chat-evidence");
-      disclosure.append(element("summary", undefined, isEn() ? `View Sources (${evidence.length})` : `查看依据（${evidence.length}）`));
+      disclosure.append(element("summary", undefined, t("查看依据", "View Sources")));
       const list = element("ol", "chat-evidence__list");
       const rows = evidence.map(item => {
         const entry = element("li");

@@ -1,0 +1,72 @@
+.topic-picks {
+  container: home-picks / inline-size;
+  min-width: 0;
+}
+.wiki-home__topics.topic-picks .topic-picks__title {
+  gap: .3rem .7rem;
+  flex-wrap: wrap;
+  margin-bottom: .4rem;
+}
+.topic-picks .topic-picks__title h2 { margin-inline-end: auto; }
+.topic-picks__title a { min-height: 2.75rem; }
+.topic-picks__select {
+  width: auto;
+  max-width: 100%;
+  min-height: 2.75rem;
+  padding: .3rem .4rem;
+  font-size: .94rem;
+  color: var(--color-accent-strong);
+  border-color: var(--color-line);
+}
+.topic-picks__list .home-topic:first-child {
+  padding-block: 1rem;
+  border-top-color: var(--color-line-strong);
+}
+.topic-picks__list .home-topic:first-child .topic-emblem { flex-basis: 4rem; height: 4rem; }
+.topic-picks__list .home-topic + .home-topic {
+  padding-block: .58rem;
+  min-height: 3.6rem;
+}
+.topic-picks__list .home-topic + .home-topic .topic-emblem { flex-basis: 2.45rem; height: 2.45rem; }
+.topic-picks__list .home-topic + .home-topic h3 { font: 600 1rem/1.5 var(--font-display); color: var(--color-ink); }
+.topic-picks__list .home-topic + .home-topic small { display: none; }
+.topic-picks__footer, .topic-picks__shortcuts, .topic-picks__pages:not([hidden]) {
+  display: flex;
+  align-items: center;
+}
+.topic-picks__footer, .topic-picks__shortcuts { flex-wrap: wrap; gap: 0 .85rem; }
+.topic-picks__footer { border-top: 1px solid var(--color-line); padding-top: .25rem; }
+.topic-picks__footer:has(> [hidden]:only-child) { display: none; }
+.topic-picks__shortcuts .home-topic {
+  min-height: 2.75rem;
+  border: 0;
+  gap: .35rem;
+  padding: .2rem 0;
+}
+.topic-picks__shortcuts .topic-emblem { flex-basis: 1.8rem; height: 1.8rem; }
+.topic-picks__shortcuts .home-topic h3 { font-size: .93rem; }
+.topic-picks__pages {
+  margin-inline-start: auto;
+  color: var(--color-muted);
+  font-size: .86rem;
+  font-variant-numeric: tabular-nums;
+}
+.topic-picks__step {
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-accent-strong);
+  font: 1.6rem/1 var(--font-display);
+  width: 2.75rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+.topic-picks__step:is(:hover, :focus-visible) { background: var(--color-accent-soft); }
+@container home-picks (max-width: 23rem) {
+  .wiki-home__topics.topic-picks .topic-picks__title { column-gap: .35rem; }
+  .wiki-home__topics .topic-picks__title h2 { font-size: 1.2rem; }
+  .topic-picks__list .home-topic:first-child .topic-emblem { flex-basis: 3.25rem; height: 3.25rem; }
+  .topic-picks__footer, .topic-picks__shortcuts { column-gap: .5rem; }
+  .topic-picks__shortcuts .topic-emblem { display: none; }
+  .topic-picks__shortcuts .home-topic h3 { font-size: .87rem; }
+}

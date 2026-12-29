@@ -26,6 +26,7 @@ _LOCAL_SOURCES = {
     "p10_archipelago_vanilla_tables", "er_archipelago_locations", "vanilla_verified_marker",
     "detail_recipes", "detail_recipe_edges", "detail_recipe_ammo_candidates",
 }
+_GAME_SOURCES = {"eldenring", "vanilla", "convergence", "the-hollow-throne", "tht"}
 
 
 def section_id(kind: str) -> str:
@@ -95,6 +96,28 @@ def entry_displayable(detail: dict[str, Any]) -> bool:
             and detail.get("status", "found") == "found")
 
 
+def public_use_restricted(ref: Any) -> bool:
+    """Recognize local source families and use notices, independently of citation quality."""
+    if not isinstance(ref, dict):
+        return False
+    source = str(ref.get("source_id") or "").strip()
+    family, _, locator = source.partition(":")
+    if family in _LOCAL_SOURCES:
+        return True
+    # Some overlay rows inherit their proprietary license from the build. The
+    # short form still identifies the game parameter table without its defaults.
+    if family in _GAME_SOURCES and (
+        ref.get("usage_restrictions") == "local-full"
+        or locator.startswith(("CharaInitParam:", "regulation-bin/", "EquipParamWeapon:",
+                               "ReinforceParamWeapon:", "SpEffectParam:"))
+    ):
+        return True
+    notice = " ".join(str(ref.get("license") or "").casefold().split())
+    return notice.startswith(("专有游戏", "游戏专有")) or any(
+        phrase in notice for phrase in ("仅限本地", "本地只读", "仅供本机", "for local evaluation and display")
+    )
+
+
 def _sourced(value: dict[str, Any]) -> bool:
     refs = value.get("source_refs")
     if not isinstance(refs, list) or not refs:
@@ -105,7 +128,7 @@ def _sourced(value: dict[str, Any]) -> bool:
         source = ref.get("source_id")
         if not isinstance(source, str) or not source.strip() or source.startswith("build:"):
             return False
-        if source.partition(":")[0] in _LOCAL_SOURCES:
+        if public_use_restricted(ref):
             return False
     return True
 
@@ -198,6 +221,19 @@ def _public_revision(revisions: set[str]) -> str | None:
     return revision
 
 
+def guide_display_text(entity_id: str, text: str) -> str:
+    """Omit the importer's trailing record number and label its version scope for readers."""
+    if entity_id.startswith("er:spirit_ash:reforged-guide-"):
+        return re.sub(r" (?:骨灰编号|Spirit ash ID) [0-9]+\.\Z", "", text)
+    if ":clever-guide-" in entity_id:
+        text = re.sub(r" 同版参数表 (?=\d+(?:\.\d+)+ · 仅限(?:能力需求与)?重量\.(?: |$))", " 核对范围 ", text)
+        text = re.sub(
+            r" Same-release parameters (?=\d+(?:\.\d+)+ · (?:Weight|Requirements and weight) only\.(?: |$))",
+            " Checked fields ", text,
+        )
+    return text
+
+
 def _overview(
     sections: dict[str, dict[str, Any]], entry: dict[str, Any], *, guide: bool, lang: str,
 ) -> tuple[str, tuple[GuideSource, ...]]:
@@ -219,11 +255,15 @@ def _overview(
         description = section["data"].get("description")
     if not isinstance(description, str) or not description.strip():
         return "", ()
-    return description.strip(), tuple(GuideSource(url, _public_revision(revs)) for url, revs in citations.items())
+    description = description.strip()
+    if guide:
+        description = guide_display_text(entry["entity_id"], description)
+    return description, tuple(GuideSource(url, _public_revision(revs)) for url, revs in citations.items())
 
 
 def _comparison(
     data: dict[str, Any], dataset_id: str, lang: str, description: str,
+    target_visible: Callable[[str, str], bool] | None,
 ) -> dict[str, Any]:
     if dataset_id == "eldenring" or data.get("dataset_id") != dataset_id:
         return {}
@@ -240,7 +280,14 @@ def _comparison(
         "description", "description_and_parameters",
     ))):
         return {}
-    return project_public_dataset_diff_dict({**data, "diff_items": visible})
+    comparison = project_public_dataset_diff_dict({**data, "diff_items": visible})
+    # A missing status projects as partial, but only an explicit status can support a citation.
+    target = data.get("paired_entity_id")
+    if (data.get("paired_dataset_id") == "eldenring" and data.get("status") in ("modified", "unchanged", "partial")
+            and isinstance(target, str) and re.fullmatch(r"er:[a-z_]+:[0-9]+", target)
+            and target_visible is not None and target_visible("eldenring", target)):
+        return comparison
+    return {key: value for key, value in comparison.items() if not key.startswith("paired_")}
 
 
 def compose_entry(
@@ -268,12 +315,9 @@ def compose_entry(
                 continue
             data = {"description": description}
         elif kind == "dataset_diff":
-            data = _comparison(data, dataset_id, lang, description)
+            data = _comparison(data, dataset_id, lang, description, target_visible)
             if not data:
                 continue
-            paired, other = data.get("paired_dataset_id"), data.get("paired_entity_id")
-            if not paired or not other or target_visible is None or not target_visible(paired, other):
-                data = {key: value for key, value in data.items() if not key.startswith("paired_")}
         else:
             data = dict(data)
             if "stats" in data and isinstance(data["stats"], list):

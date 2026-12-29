@@ -1,8 +1,12 @@
+import { element } from "../dom";
 import type { ApiClient } from "../api/client";
 import type { DatasetChoice, EntrySuggestions } from "../api/types";
+import type { TopicCollections } from "../api/wiki-topics";
 import { entryThumbnail } from "../components/entry-image";
 import { datasetFullName, datasetReferenceLabel, datasetShortName, datasetVersion } from "../dataset-selection";
 import { entryTypeLabel } from "../entry-detail/entry-controls";
+import { topicAccess, topicLookup } from "../home/topic-suggestions";
+import { collectionHash } from "../home/topics";
 import { displayEntryNames, isEn, t } from "../i18n";
 import { entryHash, selectionHref } from "../router";
 import { playerName, playerText } from "./player-display";
@@ -10,40 +14,39 @@ import "./suggestions.css";
 
 let nextMenu = 0;
 
-function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string) {
-  const result = document.createElement(tag);
-  result.className = className;
-  if (text) result.textContent = text;
-  return result;
-}
-
 /** A name jump is deliberately separate from submitting a full, filtered search. */
 export function attachSuggestions(
   host: HTMLElement, client: Pick<ApiClient, "suggestions">, ids: string[], choices: () => DatasetChoice[],
   destination?: (item: EntrySuggestions["items"][number]) => string | undefined,
+  libraryRequest?: Promise<TopicCollections | undefined>,
 ): () => void {
   const input = host.querySelector<HTMLInputElement>(":is(.search-bar,.map-search) [name=query]");
   const bar = input?.closest<HTMLElement>(".search-bar,.map-search");
   const form = input?.form;
-  if (!input || !bar || !form || !client.suggestions || !ids.length) return () => {};
+  if (!input || !bar || !form || !ids.length || (!client.suggestions && !libraryRequest)) return () => {};
 
+  const lifetime = new AbortController();
+  const access = libraryRequest && !destination ? topicAccess(ids, choices()) : undefined;
+  const allowed = () => !!access && !lifetime.signal.aborted && access === topicAccess(ids, choices());
+  const topics = libraryRequest?.then(data => allowed() ? topicLookup(data) : undefined).catch(() => undefined);
   const limit = Math.min(12, Math.max(8, ids.length));
   const list = element("div", "suggestions__list");
   list.id = "entry-suggestions-" + ++nextMenu;
   list.setAttribute("role", "listbox");
-  list.setAttribute("aria-label", destination ? t("在地图查找", "Find on map") : t("直接打开词条", "Open an entry"));
+  list.setAttribute("aria-label", destination ? t("在地图查找", "Find on map")
+    : access ? t("直接打开词条或专题", "Open an entry or topic") : t("直接打开词条", "Open an entry"));
   const menu = element("div", "suggestions");
   menu.hidden = true;
   const label = element("div", "suggestions__label");
   const status = element("span", "suggestions__status");
-  label.append(element("strong", "", destination ? t("在地图查找", "Find on map") : t("直接打开", "Open an entry")), status);
+  label.append(element("strong", "", destination ? t("在地图查找", "Find on map")
+    : t("直接打开", access ? "Open directly" : "Open an entry")), status);
   menu.append(label, list);
   bar.append(menu);
   input.setAttribute("role", "combobox");
   input.setAttribute("aria-autocomplete", "list");
   input.setAttribute("aria-controls", list.id);
   input.setAttribute("aria-expanded", "false");
-  const lifetime = new AbortController();
   const events = { signal: lifetime.signal };
   let timer: number | undefined;
   let route = location.href;
@@ -76,51 +79,38 @@ export function attachSuggestions(
     input.setAttribute("aria-activedescendant", current.id);
     current.scrollIntoView?.({ block: "nearest" });
   };
-  const show = (response: EntrySuggestions) => {
-    const seen = new Set<string>();
-    const registry = new Map(choices().map(choice => [choice.id, choice]));
-    const unavailable = new Set(response.unavailable?.filter(id => ids.includes(id)));
-    for (const id of ids) if (registry.get(id)?.available === false) unavailable.add(id);
-    for (const item of response.items) {
-      const unique = item.dataset + "/" + item.id;
-      const library = registry.get(item.dataset);
-      if (!ids.includes(item.dataset) || unavailable.has(item.dataset) || seen.has(unique)
-          || !item.id?.trim() || !item.name?.trim() || !item.type?.trim()) continue;
-      const href = destination ? destination(item) : selectionHref(item.dataset, ids, entryHash(item.id));
-      if (!href) continue;
-      seen.add(unique);
-      const option = element("a", "suggestions__option");
-      option.id = list.id + "-" + links.length;
-      option.tabIndex = -1;
-      option.href = href;
-      option.setAttribute("role", "option");
-      option.setAttribute("aria-selected", "false");
-      const { primary, secondary } = displayEntryNames(playerName(item.name), playerName(item.name_en));
-      const icon = entryThumbnail(item.image, primary, "compact", item.dataset);
-      if (icon) {
-        icon.setAttribute("aria-hidden", "true");
-        option.append(icon);
-      }
-      const names = element("span", "suggestions__name");
-      const hint = playerText(isEn() ? item.hint_en : item.hint) || secondary;
-      const detail = [entryTypeLabel(item.type), hint].filter(Boolean).join(" · ");
-      names.append(element("strong", "", primary), element("small", "muted", detail));
-      option.append(names);
-      if (ids.length > 1) {
-        const name = library ? datasetShortName(library) : datasetReferenceLabel(item.dataset, ids.indexOf(item.dataset) + 1);
-        const version = library ? datasetVersion(library) : "";
-        const source = element("span", "suggestions__library");
-        source.append(element("strong", "", name));
-        if (version) source.append(element("small", "suggestions__edition", version));
-        if (library) source.title = datasetFullName(library);
-        option.append(source);
-        option.setAttribute("aria-label", [primary, name, version, detail].filter(Boolean).join(" · "));
-      }
-      links.push(option);
-      list.append(option);
-      if (links.length === limit) break;
+  const append = (
+    href: string, primary: string, detail: string, dataset: string, library?: DatasetChoice, icon?: HTMLElement | null,
+  ) => {
+    const option = element("a", "suggestions__option");
+    option.id = list.id + "-" + links.length;
+    option.tabIndex = -1;
+    option.href = href;
+    option.setAttribute("role", "option");
+    option.setAttribute("aria-selected", "false");
+    if (icon) {
+      icon.setAttribute("aria-hidden", "true");
+      option.append(icon);
     }
-    if (!links.length) return;
+    const names = element("span", "suggestions__name");
+    names.append(element("strong", "", primary), element("small", "muted", detail));
+    option.append(names);
+    if (ids.length > 1) {
+      const name = library ? datasetShortName(library) : datasetReferenceLabel(dataset, ids.indexOf(dataset) + 1);
+      const version = library ? datasetVersion(library) : "";
+      const source = element("span", "suggestions__library");
+      source.append(element("strong", "", name));
+      if (version) source.append(element("small", "suggestions__edition", version));
+      if (library) source.title = datasetFullName(library);
+      option.append(source);
+      option.setAttribute("aria-label", [primary, name, version, detail].filter(Boolean).join(" · "));
+    }
+    links.push(option);
+    list.append(option);
+    return option;
+  };
+  const reveal = (unavailable: Set<string>) => {
+    if (!links.length || !menu.hidden) return;
     status.classList.toggle("is-unavailable", unavailable.size > 0);
     status.textContent = unavailable.size
       ? t("部分资料库暂不可用", "Some datasets are unavailable")
@@ -128,6 +118,40 @@ export function attachSuggestions(
     menu.hidden = false;
     input.setAttribute("aria-expanded", "true");
     list.scrollTop = 0;
+  };
+  const show = async (response: EntrySuggestions, text: string, current: () => boolean) => {
+    const seen = new Set<string>();
+    const registry = new Map(choices().map(choice => [choice.id, choice]));
+    const unavailable = new Set(response.unavailable?.filter(id => ids.includes(id)));
+    for (const id of ids) if (registry.get(id)?.available === false) unavailable.add(id);
+    for (const item of response.items) {
+      const unique = item.dataset + "/" + item.id;
+      if (!ids.includes(item.dataset) || unavailable.has(item.dataset) || seen.has(unique)
+          || !item.id?.trim() || !item.name?.trim() || !item.type?.trim()) continue;
+      const href = destination ? destination(item) : selectionHref(item.dataset, ids, entryHash(item.id));
+      if (!href) continue;
+      seen.add(unique);
+      const { primary, secondary } = displayEntryNames(playerName(item.name), playerName(item.name_en));
+      const hint = playerText(isEn() ? item.hint_en : item.hint) || secondary;
+      const detail = [entryTypeLabel(item.type), hint].filter(Boolean).join(" · ");
+      const icon = entryThumbnail(item.image, primary, "compact", item.dataset);
+      append(href, primary, detail, item.dataset, registry.get(item.dataset), icon);
+      if (links.length === limit) break;
+    }
+    // A late directory can append options without moving a selected entry or resetting the scroll position.
+    reveal(unavailable);
+    if (!topics || unavailable.has("eldenring") || !allowed()) return;
+    const lookup = await topics;
+    if (!lookup || !current() || !allowed()) return;
+    for (const topic of lookup(text)) {
+      const href = selectionHref("eldenring", ids, collectionHash(topic.slug));
+      const option = append(href, t(topic.title, topic.title_en), t("专题", "Topic"), "eldenring", registry.get("eldenring"));
+      option.onclick = option.onauxclick = (event: Event) => {
+        if (!allowed() || !option.isConnected || location.href !== route || input.value.trim() !== text
+          || !lookup(text).includes(topic)) event.preventDefault();
+      };
+    }
+    reveal(unavailable);
   };
 
   const acceptsNames = () => !composing && document.activeElement === input
@@ -144,9 +168,15 @@ export function attachSuggestions(
       if (!current()) return;
       const pending = new AbortController();
       request = pending;
+      const live = () => request === pending && current();
       try {
-        const data = await client.suggestions(text, ids, pending.signal);
-        if (request === pending && current()) show(data);
+        let data: EntrySuggestions = { items: [], unavailable: [] };
+        try {
+          if (client.suggestions) data = await client.suggestions(text, ids, pending.signal);
+        } catch (error) {
+          if (!topics) throw error;
+        }
+        if (live()) await show(data, text, live);
       } catch {
         // A slow or older server must not interfere with submitting the search form.
         if (request === pending) dismiss();

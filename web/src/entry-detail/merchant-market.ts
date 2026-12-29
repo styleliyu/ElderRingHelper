@@ -1,3 +1,4 @@
+import { button as makeButton, element as node, textLink } from "../dom";
 import { MARKET_OWNER, type MarketContext } from "../components/merchant-button";
 import { isEn, t } from "../i18n";
 import { entryHash, selectionHref } from "../router";
@@ -14,13 +15,6 @@ type StockPage = {
 };
 type Lot = Offer & { merchantId: string; merchant: string };
 type Product = { title: string; keywords: string; lots: Lot[]; merchants: Set<string> };
-
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string) {
-  const item = document.createElement(tag);
-  item.className = className;
-  if (text) item.textContent = text;
-  return item;
-}
 
 function normalized(text: string): string {
   return text.normalize("NFKC").toLowerCase().replace(/[’‘]/gu, "'").replace(/[\s【】[\]]/gu, "");
@@ -87,7 +81,60 @@ export function priceIndex(page: StockPage, context: Pick<MarketContext, "count"
 
 type Index = NonNullable<ReturnType<typeof priceIndex>>;
 
-function displayPrices(host: HTMLElement, product: Product, amount: number, ctx: MarketContext, close: () => void) {
+function priceLabel(lot: Lot) {
+  return runes(lot.price) + (lot.set ? t(" / 组", " / set") : "");
+}
+
+function stockLabel(lot: Lot) {
+  const cap = lot.limit === null ? t("不限量", "Unlimited") : t("限购 ", "Limit ") + lot.limit;
+  const discount = lot.discount ? t("取得誓约后咖列售价 ", "At Kalé with pledge ") + runes(lot.discount) : "";
+  return [cap, lot.condition, discount].filter(Boolean).join(" · ");
+}
+
+type Visit = (item: Product, merchantId: string, trigger: HTMLButtonElement) => void;
+type ReadingPosition = {
+  item: Product; query: string; quantity: string; open: Set<string>;
+  shop: string; target: number; top: number;
+};
+
+function otherGoods(data: Index, current: Product, seller: Lot, visit: Visit, open: boolean) {
+  const { merchantId, merchant } = seller;
+  const goods = data.list.filter(item => item !== current && item.merchants.has(merchantId));
+  if (!goods.length) return;
+  const details = node("details", "market-other");
+  details.dataset.shop = merchantId;
+  const title = t(`同店另售 ${goods.length} 种`, `Other goods · ${goods.length}`);
+  const summary = node("summary", "", title);
+  summary.setAttribute("aria-label", title + " · " + merchant);
+  details.append(summary);
+  const show = () => {
+    if (!details.open || details.childElementCount > 1) return;
+    const list = node("ul", "market-shelf");
+    for (const item of goods) {
+      const row = node("li");
+      const pick = makeButton(item.title, undefined, "market-pick");
+      pick.onclick = () => visit(item, merchantId, pick);
+      pick.dataset.product = String(data.list.indexOf(item));
+      pick.setAttribute("aria-label", t("比价 · ", "Compare prices · ") + item.title);
+      const tiers = node("span", "market-tiers");
+      for (const lot of item.lots) {
+        if (lot.merchantId === merchantId) tiers.append(node("span", "", priceLabel(lot) + " · " + stockLabel(lot)));
+      }
+      row.append(pick, tiers);
+      list.append(row);
+    }
+    details.append(list);
+  };
+  details.ontoggle = show;
+  details.open = open;
+  if (open) show();
+  return details;
+}
+
+function displayPrices(
+  host: HTMLElement, product: Product, amount: number, ctx: MarketContext, close: () => void,
+  shelf: (seller: Lot) => HTMLElement | undefined,
+) {
   const { lots } = product;
   const budget = cheapestLots(lots, amount);
   const summary = node("output", "market-total");
@@ -107,26 +154,32 @@ function displayPrices(host: HTMLElement, product: Product, amount: number, ctx:
   }
   const list = node("ul", "market-offers");
   const picks = new Map(budget?.picks.map(pick => [pick.index, pick]));
+  const shown = new Set<string>();
   lots.forEach((lot, index) => {
     const row = node("li", "market-lot");
     row.dataset.merchant = lot.merchantId;
     row.dataset.price = String(lot.price);
     row.dataset.limit = lot.limit === null ? "" : String(lot.limit);
-    const name = node("a", "market-seller", lot.merchant);
-    name.href = selectionHref(MARKET_OWNER, ctx.selected, entryHash(lot.merchantId));
+    const name = textLink(
+      selectionHref(MARKET_OWNER, ctx.selected, entryHash(lot.merchantId)),
+      lot.merchant,
+      "market-seller",
+    );
     name.onclick = event => {
       if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) close();
     };
-    const price = node("span", "market-price", runes(lot.price) + (lot.set ? t(" / 组", " / set") : ""));
-    const cap = lot.limit === null ? t("不限量", "Unlimited") : t("限购 ", "Limit ") + lot.limit;
-    const stock = node("span", "market-stock", cap);
-    if (lot.condition) stock.append(" · " + lot.condition);
-    if (lot.discount) stock.append(t(" · 取得誓约后咖列售价 ", " · At Kalé with pledge ") + runes(lot.discount));
+    const price = node("span", "market-price", priceLabel(lot));
+    const stock = node("span", "market-stock", stockLabel(lot));
     row.append(name, price, stock);
     const take = picks.get(index);
     if (take) {
       row.dataset.chosen = "true";
       row.append(node("strong", "market-take", "× " + take.quantity + " · " + runes(take.subtotal)));
+    }
+    if (!shown.has(lot.merchantId)) {
+      shown.add(lot.merchantId);
+      const more = shelf(lot);
+      if (more) row.append(more);
     }
     list.append(row);
   });
@@ -134,11 +187,8 @@ function displayPrices(host: HTMLElement, product: Product, amount: number, ctx:
 }
 
 function renderMarket(host: HTMLElement, data: Index, ctx: MarketContext, close: () => void) {
-  const count = node("p", "market-meta", t(
-    "重铸 " + data.version + " · " + data.shops + " 家商店 · " + data.list.length + " 种商品",
-    "Reforged " + data.version + " · " + data.shops + " shops · " + data.list.length + " products",
-  ));
-  count.title = data.revision;
+  const version = node("p", "market-meta", t("重铸 ", "Reforged ") + data.version);
+  version.title = data.revision;
   const controls = node("div", "market-controls");
   const query = node("input", "market-query");
   query.type = "search";
@@ -146,7 +196,7 @@ function renderMarket(host: HTMLElement, data: Index, ctx: MarketContext, close:
   query.maxLength = 150;
   query.placeholder = t("输入中英文商品名", "Chinese or English item name");
   query.setAttribute("aria-label", query.placeholder);
-  const found = node("span", "market-found");
+  query.style.gridColumn = "1 / -1";
   const product = node("select", "market-product");
   product.name = "market-product";
   product.setAttribute("aria-label", t("选择商品", "Select item"));
@@ -158,12 +208,22 @@ function renderMarket(host: HTMLElement, data: Index, ctx: MarketContext, close:
   quantity.maxLength = 5;
   const label = node("label", "market-amount", t("数量", "Qty"));
   label.append(quantity);
-  controls.append(query, found, product, label);
+  controls.append(query, product, label);
   const guide = node("p", "market-help", t(
-    "按尚未购买、各店原价计算。附带条件的货源和誓约折扣只列出供参考。点击商人查看完整库存。",
-    "Assumes no prior purchases. Conditional stock and pledge discounts are shown only for reference. Open a merchant to see the full inventory.",
+    "按尚未购买、各店原价计算。附带条件的货源和誓约折扣仅供参考。点商人名看完整库存，点同店商品可继续比价。",
+    "Assumes no prior purchases. Conditional stock and pledge discounts are for reference only. Open a merchant for full stock or pick another item below to compare prices.",
   ));
   const offers = node("div", "market-results");
+  const back = makeButton("", undefined, "market-back");
+  back.hidden = true;
+  const trail: ReadingPosition[] = [];
+  const expanded = () => new Set([...offers.querySelectorAll<HTMLDetailsElement>(".market-other[open]")]
+    .map(details => details.dataset.shop!));
+  const updateBack = () => {
+    const last = trail.at(-1);
+    back.hidden = !last;
+    back.textContent = last ? t("← 返回 ", "← Back to ") + last.item.title : "";
+  };
   const plan = marketPlan(data.list, {
     detailBuild: data.detailBuild, searchBuild: data.searchBuild, selected: ctx.selected, close,
     onQuantityChange(amount) {
@@ -174,42 +234,83 @@ function renderMarket(host: HTMLElement, data: Index, ctx: MarketContext, close:
   const materials = ctx.needs?.length && ctx.detailBuild === data.detailBuild
     ? marketIngredients(ctx.needs, data.ingredients, data, plan) : null;
   let previous: Product | undefined;
-  const display = () => {
+  const display = (restore?: ReadingPosition) => {
     const current = product.value ? data.list[Number(product.value)] : undefined;
-    if (current !== previous) {
-      quantity.value = String(plan.quantityFor(current));
-      previous = current;
-    }
+    const open = restore?.open ?? (current === previous ? expanded() : new Set<string>());
+    if (restore) quantity.value = restore.quantity;
+    else if (current !== previous) quantity.value = String(plan.quantityFor(current));
+    previous = current;
     const raw = quantity.value.trim();
     const valid = /^[1-9]\d{0,3}$/u.test(raw);
     quantity.setAttribute("aria-invalid", String(!valid));
     quantity.disabled = !current;
     plan.update(current, valid ? Number(raw) : 0);
-    if (current) displayPrices(offers, current, valid ? Number(raw) : 0, ctx, close);
+    if (current) displayPrices(offers, current, valid ? Number(raw) : 0, ctx, close,
+      seller => otherGoods(data, current, seller, visit, open.has(seller.merchantId)));
     else offers.replaceChildren(node("p", "market-empty", t(
       "已收录的库存里未找到该商品。试试名称中的几个字。", "No recorded stock for that name. Try a shorter phrase.",
     )));
   };
-  const filter = () => {
+  const filter = (selected?: Product, restore?: ReadingPosition) => {
     const term = normalized(query.value);
     const options: HTMLOptionElement[] = [];
+    const local = node("optgroup");
+    // Group the picker by the shop being read. Price comparisons still use every verified lot.
+    const shop = !term && (trail.at(-1)?.shop ?? ctx.shop);
     data.list.forEach((item, index) => {
       if (!item.keywords.includes(term)) return;
-      const option = new Option(item.title + t(" · " + item.merchants.size + " 家", " · " + item.merchants.size + (item.merchants.size === 1 ? " shop" : " shops")), String(index));
-      if (term && item.keywords.split("\n").includes(term)) options.unshift(option);
+      const option = new Option(item.title, String(index));
+      if (shop && item.merchants.has(shop)) {
+        local.label ||= item.lots.find(lot => lot.merchantId === shop)!.merchant;
+        local.append(option);
+      } else if (term && item.keywords.split("\n").includes(term)) options.unshift(option);
       else options.push(option);
     });
-    found.textContent = t(options.length + " 种", options.length + " found");
-    product.replaceChildren(...options);
-    product.disabled = !options.length;
-    display();
+    if (local.childElementCount) {
+      const others = node("optgroup");
+      others.label = t("其他商店的商品", "Other shops’ goods");
+      others.append(...options);
+      product.replaceChildren(local);
+      if (options.length) product.append(others);
+    } else product.replaceChildren(...options);
+    product.disabled = !product.options.length;
+    if (selected) product.value = String(data.list.indexOf(selected));
+    display(restore);
   };
-  query.oninput = filter;
-  product.onchange = display;
-  quantity.oninput = display;
-  host.replaceChildren(count);
+  const visit: Visit = (item, shop, trigger) => {
+    if (!previous || !trigger.isConnected) return;
+    trail.push({
+      item: previous, query: query.value, quantity: quantity.value, open: expanded(),
+      shop, target: data.list.indexOf(item), top: trigger.getBoundingClientRect().top,
+    });
+    updateBack();
+    query.value = "";
+    filter(item);
+    product.focus({ preventScroll: true });
+    back.scrollIntoView?.({ block: "start" });
+  };
+  back.onclick = () => {
+    const last = trail.pop();
+    if (!last) return;
+    updateBack();
+    query.value = last.query;
+    filter(last.item, last);
+    const target = offers.querySelector<HTMLButtonElement>(
+      `[data-shop="${last.shop}"] [data-product="${last.target}"]`,
+    );
+    const dialog = host.closest("dialog");
+    if (target && dialog) {
+      dialog.scrollTop += target.getBoundingClientRect().top - last.top;
+      target.scrollIntoView?.({ block: "nearest" });
+    }
+    (target ?? product).focus({ preventScroll: true });
+  };
+  query.oninput = () => filter();
+  product.onchange = () => display();
+  quantity.oninput = () => display();
+  host.replaceChildren(version);
   if (materials) host.append(materials);
-  host.append(controls, plan.element, guide, offers);
+  host.append(back, controls, plan.element, guide, offers);
   query.value = ctx.query ?? "";
   filter();
   (materials ?? query).focus();
@@ -222,8 +323,7 @@ export function openMerchantMarket(ctx: MarketContext, trigger: HTMLButtonElemen
   const title = t("重铸商店比价", "Reforged shop prices");
   dialog.setAttribute("aria-label", title);
   const header = node("header", "market-heading");
-  const dismiss = node("button", "button button--quiet", t("关闭", "Close"));
-  dismiss.type = "button";
+  const dismiss = makeButton(t("关闭", "Close"));
   dismiss.dataset.action = "market-close";
   header.append(node("h2", "market-title", title), dismiss);
   const body = node("div", "market-body");
@@ -249,8 +349,7 @@ export function openMerchantMarket(ctx: MarketContext, trigger: HTMLButtonElemen
     } catch {
       if (controller.signal.aborted) return;
     }
-    const retry = node("button", "button button--secondary", t("重新读取", "Retry"));
-    retry.type = "button";
+    const retry = makeButton(t("重新读取", "Retry"), undefined, "button button--secondary");
     retry.onclick = load;
     body.replaceChildren(node("p", "market-meta", t(
       "无法核对同版完整库存，请重试或刷新页面。", "Could not verify a complete inventory for this edition. Retry or refresh the page.",

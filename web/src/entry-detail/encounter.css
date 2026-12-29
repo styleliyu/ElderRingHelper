@@ -45,14 +45,19 @@
 .enemy-card .enemy-base .detail-stat { display: flex; align-items: baseline; gap: .45rem; }
 .enemy-card .enemy-metrics { display: grid; gap: .55rem; min-inline-size: 0; }
 .enemy-card .enemy-metrics h4 { margin: 0; font-size: .94rem; }
-.enemy-card .enemy-current-phase { display: none; }
-@container (max-width: 36rem) {
-  .enemy-card .enemy-current-phase {
-    display: block;
-    color: var(--color-muted);
-    font-weight: 400;
-    font-size: .85rem;
-    line-height: 1.5;
+.enemy-card .enemy-current-phase {
+  display: block;
+  color: var(--color-muted);
+  font-weight: 400;
+  font-size: .85rem;
+  line-height: 1.5;
+}
+@container (min-width: 36rem) {
+  .enemy-card .enemy-resistance h4 {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: .5rem;
   }
 }
 .enemy-card .enemy-values { margin: 0; }
@@ -68,6 +73,8 @@
 }
 .enemy-card .enemy-values .detail-stat:nth-child(odd) { background: var(--color-accent-soft); }
 .enemy-card .enemy-values dt { font-size: .89rem; }
+.enemy-card .enemy-lowest small { margin-inline-start: .6em; font-size: .77rem; }
+.enemy-card .enemy-values .enemy-lowest :is(small, dd) { color: var(--color-accent-strong); }
 .enemy-card .enemy-values dd {
   margin: 0;
   text-align: end;
@@ -168,7 +175,9 @@
   .enemy-comparison tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .enemy-comparison [data-delta="true"] tr { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .enemy-comparison :is(th, td) { padding: .4rem .25rem; font-size: .86rem; }
-  .enemy-comparison thead th:first-child {
+  .enemy-comparison thead small { display: block; color: inherit; font: inherit; }
+  .enemy-comparison thead th:first-child,
+  .enemy-comparison thead th span {
     position: absolute;
     inline-size: 1px;
     block-size: 1px;

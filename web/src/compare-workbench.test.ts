@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApiClient } from "./api/client";
 import type { EntryDetailResponse } from "./api/types";
-import { compareHash, compareSlotsHash, mountComparison, parseCompareSlots, type CompareSlot } from "./compare";
+import { compareHash, compareSlotsHash, mountComparison, parseCompareSlots, type CompareSlot, type ComparisonTranslation } from "./compare";
 import { mountRegisteredComparison } from "./compare-registry";
 import { setLocale } from "./i18n";
 
@@ -142,6 +142,155 @@ describe("comparison identity and configuration", () => {
     expect(changed.mock.calls[0]?.[1]).toBe(compareSlotsHash([{ ...slots[0], upgrade: 1, context: "shared" }, slots[1]]));
   });
 
+  it("holds the workbench height during a settings change without showing stale results", async () => {
+    document.body.append(host);
+    const detail = clients(async (source, _, query) => weapon(source, 5, Number(query.get("upgrade_level"))));
+    dispose = mountComparison(host, detail, { defaultDataset: base.id, slots, datasets: [base, mod] });
+    const panel = host.querySelector<HTMLElement>(".compare-results")!;
+    const control = () => host.querySelector<HTMLButtonElement>('[data-compare-control="highest"]')!;
+    await vi.waitFor(() => expect(control()).toBeTruthy());
+    Object.defineProperty(panel, "offsetHeight", { value: 3024 });
+    control().focus();
+    control().click();
+    expect(panel.style.minHeight).toBe("3024px");
+    expect(host.querySelector(".compare-results table")).toBeNull();
+    expect(host.querySelector(".compare-results")?.getAttribute("aria-busy")).toBe("true");
+    await vi.waitFor(() => expect(host.querySelector(".compare-results table")).toBeTruthy());
+    expect(panel.style.minHeight).toBe("");
+    expect(document.activeElement).toBe(control());
+    expect(control().getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it.each([false, true])("releases the table and respects a new focus during a refresh (failure=%s)", async fail => {
+    document.body.append(host);
+    const focusTarget = document.createElement("button");
+    const detail = clients(async (source, _, query) => {
+      const upgrade = Number(query.get("upgrade_level"));
+      if (upgrade && fail && source === mod.id) throw new Error("offline");
+      return weapon(source, 5, upgrade);
+    });
+    dispose = mountComparison(host, detail, { defaultDataset: base.id, slots, datasets: [base, mod] });
+    host.append(focusTarget);
+    const control = () => host.querySelector<HTMLButtonElement>('[data-compare-control="highest"]');
+    await vi.waitFor(() => expect(control()).toBeTruthy());
+    const panel = host.querySelector<HTMLElement>(".compare-results")!;
+    control()!.click();
+    expect(panel.getAttribute("aria-busy")).toBe("true");
+    focusTarget.focus();
+    await vi.waitFor(() => expect(panel.getAttribute("aria-busy")).toBe("false"));
+    expect(panel.style.minHeight).toBe("");
+    expect(Boolean(panel.querySelector("table"))).toBe(!fail);
+    expect(Boolean(control())).toBe(!fail);
+    expect(document.activeElement).toBe(focusTarget);
+  });
+
+  it("restores a title and its controls only for the same ordered pair of editions", async () => {
+    document.body.append(host);
+    history.replaceState({ p10Navigation: 7 }, "", "/ui/" + compareSlotsHash(slots));
+    const control = (key: string) => host.querySelector<HTMLButtonElement>(`[data-compare-control="${key}"]`)!;
+    const right = () => host.querySelectorAll<HTMLAnchorElement>(".compare-slot-card__title")[1]!;
+    const mount = async (build: string, pair = slots, version: string | null = "1.17") => {
+      dispose?.();
+      const api = clients(async source => ({
+        ...weapon(source, 5), build_id: source === mod.id ? build : "base", data_version: source === mod.id ? version : "1.17",
+      }));
+      dispose = mountComparison(host, api, { defaultDataset: base.id, slots: pair, datasets: [base, mod] });
+      await vi.waitFor(() => expect(control("raw")).toBeTruthy());
+    };
+    await mount("v1");
+    control("independent").click();
+    control("raw").click();
+    host.addEventListener("click", e => e.preventDefault(), { once: true });
+    right().click();
+    expect(history.state.p10Navigation).toBe(7);
+    const saved = history.state;
+    await mount("v1");
+    expect(document.activeElement).toBe(right());
+    expect(control("raw").getAttribute("aria-pressed")).toBe("true");
+    expect(control("independent").getAttribute("aria-pressed")).toBe("true");
+    expect(control("right-upgrade")).toBeTruthy();
+    for (const [build, version] of [["v2", "1.17"], ["v1", "1.18"], ["v1", null]] as const) {
+      await mount(build, slots, version);
+      expect(control("raw").getAttribute("aria-pressed")).toBe("false");
+      expect(control("independent").getAttribute("aria-pressed")).toBe("false");
+      expect(document.activeElement).not.toBe(right());
+    }
+    history.replaceState(saved, "");
+    await mount("v1", [slots[1], slots[0]]);
+    expect(control("independent").getAttribute("aria-pressed")).toBe("false");
+    expect(document.activeElement).not.toBe(right());
+  });
+
+  it.each([
+    "title", "remove", "pending remove", "pending title", "picker", "wheel", "none",
+  ])("honors the last action (%s) when restoring a slow comparison", async action => {
+    document.body.append(host);
+    const options = { defaultDataset: base.id, slots, datasets: [base, mod] };
+    const right = () => host.querySelector<HTMLAnchorElement>('[data-compare-side="right"] .compare-slot-card__title');
+    const remove = () => host.querySelector<HTMLButtonElement>('[data-compare-side="right"] .compare-slot-clear')!;
+    const detail = (source: string) => ({ ...weapon("同名剑", 5), build_id: source });
+    dispose = mountComparison(host, clients(async source => detail(source)), options);
+    await vi.waitFor(() => expect(right()).toBeTruthy());
+    host.querySelector<HTMLButtonElement>('[data-compare-control="independent"]')!.click();
+    host.addEventListener("click", e => e.preventDefault(), { once: true });
+    vi.spyOn(right()!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -40, 120, 20));
+    right()!.click();
+    dispose();
+
+    const scroll = vi.fn();
+    vi.stubGlobal("scrollBy", scroll);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(20);
+    let release!: () => void;
+    dispose = mountComparison(host, clients(async source => {
+      if (source === mod.id) await new Promise<void>(resolve => { release = resolve; });
+      return detail(source);
+    }), { ...options, slots: action === "pending title" ? [slots[0], { ...slots[1], label: "同名剑" }] : slots });
+    await vi.waitFor(() => expect(host.querySelector('[data-compare-side="left"] .compare-slot-card__title')).toBeTruthy());
+    if (action === "pending title") right()!.focus();
+    else expect(right()).toBeNull();
+    if (action === "pending remove" || action === "picker") {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true }));
+      remove().focus();
+    }
+    if (action === "picker") host.querySelector<HTMLInputElement>('[data-compare-side="right"] .compare-picker__input')!.focus();
+    if (action === "title") host.querySelector<HTMLAnchorElement>(".compare-slot-card__title")!.focus();
+    if (action === "remove") host.querySelector<HTMLButtonElement>(".compare-slot-clear")!.focus();
+    if (action === "wheel") window.dispatchEvent(new WheelEvent("wheel"));
+    const focused = document.activeElement;
+    release();
+    await vi.waitFor(() => expect(host.querySelector('[data-compare-control="right-upgrade"]')).toBeTruthy());
+    expect(right()).toBeTruthy();
+    if (action === "none") {
+      expect(document.activeElement).toBe(right());
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 40, behavior: "instant" });
+      return;
+    }
+    expect(scroll).not.toHaveBeenCalled();
+    if (action === "pending remove") {
+      expect(document.activeElement).toBe(remove());
+      remove().click();
+      expect(right()).toBeNull();
+      expect(host.querySelector(".compare-slot-card__title")).toBeTruthy();
+    } else {
+      expect(document.activeElement).toBe(action === "pending title" ? right() : focused);
+    }
+  });
+
+  it("keeps focus on remove when the slow side fails and adds a retry button", async () => {
+    document.body.append(host);
+    let fail!: () => void;
+    const api = clients(async source => {
+      if (source === mod.id) await new Promise<void>((_, reject) => { fail = () => reject(new Error("offline")); });
+      return weapon(source, 5);
+    });
+    dispose = mountComparison(host, api, { defaultDataset: base.id, slots, datasets: [base, mod] });
+    const remove = () => host.querySelector<HTMLButtonElement>('[data-compare-side="right"] .compare-slot-clear')!;
+    remove().focus();
+    fail();
+    await vi.waitFor(() => expect(host.querySelector(".compare-slot-problem")).toBeTruthy());
+    expect(document.activeElement).toBe(remove());
+  });
+
   it("uses the existing numbers for raw parameters and offers independent controls without refetching", async () => {
     const detail = vi.fn(async (source: string, _id: string, query: URLSearchParams) => {
       const result = weapon("剑", 3, Number(query.get("upgrade_level")));
@@ -181,6 +330,7 @@ describe("comparison identity and configuration", () => {
   });
 
   it("keeps the ready side usable throughout a slow or failed foreign request, retry and swap", async () => {
+    document.body.append(host);
     let fail!: () => void;
     const detail = vi.fn((source: string) => source === base.id
       ? Promise.resolve(weapon("原版剑", 8))
@@ -192,8 +342,11 @@ describe("comparison identity and configuration", () => {
     await vi.waitFor(() => expect(host.querySelector(".compare-slot-card__title")?.textContent).toBe("原版剑"));
     expect(host.querySelector("table")).toBeNull();
     expect(host.querySelector<HTMLAnchorElement>(".compare-toolbar a")?.hash).toBe("#/search?q=sword");
+    const ready = host.querySelector<HTMLAnchorElement>(".compare-slot-card__title")!;
+    ready.focus();
     fail();
     await vi.waitFor(() => expect(host.textContent).toContain("部分资料读取失败"));
+    expect(document.activeElement).toBe(ready);
     expect(host.querySelector(".compare-slot-card__title")?.textContent).toBe("原版剑");
     detail.mockResolvedValueOnce(weapon("法魂剑", 10));
     host.querySelector<HTMLButtonElement>('[data-compare-side="right"] .compare-slot-actions button')!.click();
@@ -222,6 +375,22 @@ describe("comparison identity and configuration", () => {
     expect(host.querySelector(".compare-slot-card__title")).toBeNull();
   });
 
+  it("offers the appropriate toolbar actions for two, one and zero slots without a duplicate count", async () => {
+    dispose = mountComparison(host, clients(async source => weapon(source, 5)), {
+      defaultDataset: base.id, slots, datasets: [base, mod],
+    });
+    await vi.waitFor(() => expect(host.querySelector(".comparison-table")).toBeTruthy());
+    const swap = host.querySelector<HTMLButtonElement>(".compare-swap")!;
+    const share = host.querySelector<HTMLButtonElement>('[data-action="copy-comparison"]')!;
+    expect(host.querySelector(".compare-count")).toBeNull();
+    expect([swap.hidden, share.hidden]).toEqual([false, false]);
+    host.querySelector<HTMLButtonElement>(".compare-slot-clear")!.click();
+    expect([swap.hidden, share.hidden]).toEqual([true, false]);
+    expect(host.querySelector('[data-compare-side="right"] a')).toBeTruthy();
+    host.querySelector<HTMLButtonElement>(".compare-slot-clear")!.click();
+    expect([swap.hidden, share.hidden]).toEqual([true, true]);
+  });
+
   it("shares exact configurations and lets the reader isolate differences without dropping zero", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
@@ -248,6 +417,68 @@ describe("comparison identity and configuration", () => {
     host.querySelector<HTMLButtonElement>('[data-action="copy-comparison"]')!.click();
     expect(writeText).toHaveBeenCalledWith(window.location.origin + "/ui/?dataset=convergence" + hash);
     expect(host.querySelector<HTMLAnchorElement>(".compare-slot-card__title")?.hash).toBe("#/entry/same?upgrade=1");
+  });
+
+  it.each([true, false])("only reuses local metric filters for an unchanged translated pair (%s)", async same => {
+    document.body.append(host);
+    const get = vi.fn(async (source: string, _id: string, query: URLSearchParams) => {
+      const detail = weapon("剑", 3, Number(query.get("upgrade_level")));
+      detail.build_id = "build-" + source;
+      Object.assign((detail.sections[0]!.data!.stats as object[])[0]!, {
+        requirements: { strength: source === base.id ? 10 : 14, dexterity: 8, intelligence: 0, faith: 0, arcane: 0 },
+        guard_absorption: { physical: 50, magic: 30, holy: 20, lightning: 25 },
+        scaling_coefficients: { strength: 0.4 },
+      });
+      return detail;
+    });
+    const options = { defaultDataset: base.id, slots, datasets: [base, mod] };
+    let capture: () => ComparisonTranslation;
+    const search = () => host.querySelector<HTMLInputElement>(".comparison-filter__search");
+    const baseline = () => host.querySelector<HTMLButtonElement>('[data-compare-baseline="right"]')!;
+    dispose = mountComparison(host, clients(get), { ...options, onTranslate: fn => { capture = fn; } });
+    await vi.waitFor(() => expect(search()).toBeTruthy());
+    search()!.value = "STR";
+    search()!.dispatchEvent(new Event("input"));
+    baseline().click();
+    const translation = capture!();
+    dispose();
+    setLocale("en", false);
+    dispose = mountComparison(host, clients(get), {
+      ...options, translation, slots: same ? slots : [{ ...slots[0], upgrade: 1 }, { ...slots[1], upgrade: 1 }],
+    });
+    await vi.waitFor(() => expect(search()).toBeTruthy());
+    expect(search()!.value).toBe(same ? "STR" : "");
+    expect(baseline().getAttribute("aria-pressed")).toBe(String(same));
+    expect(JSON.stringify(history.state ?? {})).not.toContain("STR");
+    expect(get).toHaveBeenCalledTimes(same ? 2 : 4);
+  });
+
+  it.each([undefined, "", "   ", 42])("neither remembers nor reuses a column without a build ID (%j)", async build => {
+    history.replaceState({ p10Navigation: 7 }, "", "/ui/" + compareSlotsHash(slots));
+    let translated = false;
+    const get = vi.fn(async (source: string) => {
+      const incomplete = source === mod.id && !translated;
+      return Object.assign(weapon(source, incomplete ? 6 : 13), { build_id: incomplete ? build : source });
+    });
+    const options = { defaultDataset: base.id, slots, datasets: [base, mod] };
+    let capture!: () => ComparisonTranslation;
+    const raw = () => host.querySelector<HTMLButtonElement>('[data-compare-control="raw"]');
+    const baseline = () => host.querySelector<HTMLButtonElement>('[data-compare-baseline="right"]')!;
+    dispose = mountComparison(host, clients(get), { ...options, onTranslate: fn => { capture = fn; } });
+    await vi.waitFor(() => expect(raw()).toBeTruthy());
+    raw()!.click();
+    baseline().click();
+    const translation = capture();
+    dispose();
+    setLocale("en", false);
+    translated = true;
+    dispose = mountComparison(host, clients(get), { ...options, translation });
+    await vi.waitFor(() => expect(raw()).toBeTruthy());
+    expect(get.mock.calls.map(([source]) => source)).toEqual([base.id, mod.id, mod.id]);
+    expect(history.state).toEqual({ p10Navigation: 7 });
+    expect(raw()!.getAttribute("aria-pressed")).toBe("false");
+    expect(baseline().getAttribute("aria-pressed")).toBe("false");
+    expect(host.querySelector(".comparison-table tbody tr td:nth-of-type(2)")?.textContent).toBe("13");
   });
 
   it("keeps the stat filter local across upgrades and swaps the two source versions with their values", async () => {

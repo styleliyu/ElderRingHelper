@@ -1,3 +1,4 @@
+import { componentElement } from "../dom";
 import type { EntryDetailResponse, GuideSmithing } from "../api/types";
 import { isEn, t } from "../i18n";
 import { entryHash } from "../router";
@@ -11,12 +12,7 @@ const GUIDE = "er:mechanic:reforged-guide-armament-upgrading";
 const HEWG = "er:npc:reforged-guide-smithing-master-hewg";
 const SOURCE = "https://err.fandom.com/wiki/Armament_Upgrading";
 
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, part: string, text?: string) {
-  const el = document.createElement(tag);
-  el.className = "guide-smithing__" + part;
-  if (text) el.textContent = text;
-  return el;
-}
+const node = componentElement("guide-smithing");
 
 function material(tier: Tier): string {
   const somber = tier.track === "somber";

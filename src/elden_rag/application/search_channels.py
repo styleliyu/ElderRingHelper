@@ -54,6 +54,7 @@ def _coverage_requests(plan: QueryPlan) -> list[SearchRequest]:
             filters=plan.request.filters,
             limit_per_group=plan.request.limit_per_group,
             allowed_entity_ids=plan.request.allowed_entity_ids,
+            allow_local_descriptions=plan.request.allow_local_descriptions,
         )
         for step in plan.coverage_passes
     ]
@@ -109,6 +110,7 @@ class PrimaryChannels:
     repository: ReadOnlyRepository
     retrievers: Mapping[str, Any]
     hybrid_engine: HybridEngine | None
+    allow_full_text: bool
     quests: Callable[[QueryPlan], tuple[Candidate, ...]]
     relations: Callable[..., list[Candidate]]
     annotate: Callable[..., tuple[Candidate, ...]]
@@ -172,6 +174,8 @@ class PrimaryChannels:
         channels = _channel_order(
             plan, literal=literal, condition_only=condition_only, related=bool(relations), association=association,
         )
+        if not self.allow_full_text:
+            channels = tuple(channel for channel in channels if channel in {"exact", "structured"})
         competitive = bool(
             engine is not None and enabled
             and engine.config.admission_mode in {"hard_anchor_competitive", "hard_anchor_rrf"}

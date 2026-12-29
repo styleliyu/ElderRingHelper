@@ -6,14 +6,13 @@ from elden_rag.application.catalog import CatalogQuery, CatalogService
 
 
 def test_reviewed_catalog_reader_change_reuses_only_the_exact_player_v4_binding():
-    from elden_rag.application.catalog import _projection_rules
     from elden_rag.application.catalog_binding import matches_catalog_binding
 
     published = {
         "version": 3, "build_id": "test", "public_only": False, "database_sha256": "source",
         "rules": "1244d39846e2e9fb6f869d8f86ed1a77da07524253bd3dc45333a55133602527",
     }
-    current = {**published, "rules": _projection_rules()}
+    current = {**published, "rules": "e4959d97fad9d030c7a4209d4578f17be4e99ebdd308e099143ea4c73c293589"}
     assert current != published
     assert matches_catalog_binding(published, current)
     for legacy in (
@@ -31,6 +30,38 @@ def test_reviewed_catalog_reader_change_reuses_only_the_exact_player_v4_binding(
         assert not matches_catalog_binding(published, {**current, **changes})
 
 
+def test_read_time_numeric_validation_reuses_only_identical_location_rows():
+    from elden_rag.application.catalog import _projection_rules
+    from elden_rag.application.catalog_binding import matches_catalog_binding
+
+    current = dict(version=3, build_id="test", public_only=False, database_sha256="source", rules=_projection_rules())
+    old = dict(current, rules="4a3d51cab0caca216a054acde2aa8c9c32acbcdb36f34deb517f4a69f2c6e8df")
+    assert matches_catalog_binding(old, current)
+    for change in ({"database_sha256": "changed"}, {"build_id": "new"}, {"public_only": True}):
+        assert not matches_catalog_binding({**old, **change}, current)
+
+
+def test_changed_place_names_cannot_reuse_a_game_or_an_unverified_catalogue():
+    from elden_rag.application.catalog import _projection_rules
+    from elden_rag.application.catalog_binding import matches_catalog_binding
+
+    current = dict(version=3, build_id="test", public_only=False, database_sha256="source", rules=_projection_rules())
+    assert matches_catalog_binding(current, current)
+    for writer in (
+        "1244d39846e2e9fb6f869d8f86ed1a77da07524253bd3dc45333a55133602527",
+        "14a87406591407191f2037b0b7079f8a24d56fdcf5f5c8738554473cf1ed763b",
+        "ba515ff06a6acaa3549122c01a100061e071f2e8d7a80383afcbbcf374d8f368",
+        "e4959d97fad9d030c7a4209d4578f17be4e99ebdd308e099143ea4c73c293589",
+    ):
+        previous = {**current, "rules": writer}
+        assert not matches_catalog_binding(previous, current)
+        assert matches_catalog_binding(previous, current, guide_places_verified=True)
+        for change in ({"public_only": 0}, {"version": 3.0}, {"public_only": True}, {"build_id": "other"},
+                       {"database_sha256": "different"}, {"rules": "unknown"}, {"extra": 1}):
+            assert not matches_catalog_binding({**previous, **change}, current, guide_places_verified=True)
+            assert not matches_catalog_binding(previous, {**current, **change}, guide_places_verified=True)
+
+
 @pytest.fixture
 def prepared_repository(tmp_path):
     repository = Repository()
@@ -42,6 +73,53 @@ def prepared_repository(tmp_path):
     finally:
         service.close()
     return repository
+
+
+@pytest.mark.parametrize(("guide", "stale"), [
+    (False, None), (True, None), (True, "member"), (True, "hint"), (True, "owner"),
+])
+def test_legacy_catalogue_reuse_rejects_unbound_locations(prepared_repository, guide, stale):
+    from contextlib import closing
+    import json
+
+    path = prepared_repository.database_path.with_name("catalog.sqlite3")
+    with closing(sqlite3.connect(path)) as db, db:
+        payload = json.loads(db.execute("SELECT payload FROM catalog_projection").fetchone()[0])
+        payload["binding"]["rules"] = "e4959d97fad9d030c7a4209d4578f17be4e99ebdd308e099143ea4c73c293589"
+        if stale == "member":
+            db.execute("UPDATE member SET type='location' WHERE id='n1'")
+        if stale == "hint":
+            payload["metadata"]["article_disambiguation"] = {"n1": {"zh": "地名", "en": "Place"}}
+        if stale == "owner":
+            db.execute("UPDATE entity SET type='location' WHERE id='n1'")
+        db.execute("UPDATE catalog_projection SET payload=?", (json.dumps(payload),))
+    prepared_repository.is_mod_guide = guide
+    with closing(CatalogService(prepared_repository)) as service:
+        assert service.prepared is (guide and stale is None)
+
+
+@pytest.mark.parametrize("mismatch", [None, "game", "dataset", "missing", "group", "member", "mixed", "hint"])
+def test_guide_places_are_bound_to_owning_dataset_and_single_article(mismatch):
+    from contextlib import closing
+
+    from elden_rag.application.catalog_binding import guide_only_locations
+
+    guide = "example-guide"
+    key = "er:place:6815901" if mismatch == "game" else f"er:location:{guide}-shore"
+    owner = "other-guide" if mismatch == "dataset" else guide
+    metadata = {
+        "article_disambiguation": {key: {"zh": "湖畔"}} if mismatch == "hint" else {},
+        "article_types": {key: ["location", "item"] if mismatch == "mixed" else ["location"]},
+        "member_ids": {key: [key, "other"] if mismatch == "group" else [key]},
+    }
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE entity(id TEXT PRIMARY KEY, type TEXT)")
+        db.execute("CREATE TABLE member(id TEXT PRIMARY KEY, type TEXT, canonical_id TEXT)")
+        db.execute("INSERT INTO entity VALUES (?, 'location')", (key,))
+        if mismatch != "missing":
+            db.execute("INSERT INTO member VALUES (?, 'location', ?)", (key, "other" if mismatch == "member" else key))
+        assert not guide_only_locations(db, metadata, None)
+        assert guide_only_locations(db, metadata, owner) is (mismatch is None)
 
 
 @pytest.mark.parametrize("prepared", [False, True])

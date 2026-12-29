@@ -18,6 +18,11 @@ import deployment_state as state
 
 BASE = "http://127.0.0.1:18081"
 _MEDIA_FEATURES = ("visual_search", "similar_icons", "icon_search")
+_NAME_ONLY_GUIDES = {
+    "age-of-night-guide": "1.5.0-guide-2026-12-26.4",
+    "erte-guide": "erte-notes-2026-12-26.4",
+    "golden-age-guide": "guide-2026-12-26.3",
+}
 
 
 def request(path, body=None):
@@ -67,12 +72,30 @@ def _guide_policies(rows):
     return policies
 
 
+def _restricted_guides(rows):
+    result = set()
+    for row in rows:
+        caps = row.get("capabilities") or {}
+        if "catalog_names_only" not in caps:
+            continue
+        name = row["id"]
+        if (name not in _NAME_ONLY_GUIDES or row.get("version") != _NAME_ONLY_GUIDES[name]
+                or caps["catalog_names_only"] is not True or caps.get("hybrid") is not False
+                or "media_policy" not in row or "mod_collection" in row):
+            raise ValueError("Invalid names-only guide policy")
+        result.add(name)
+    return result
+
+
 def runtime_contract():
     """Read only runtime identity, selected features and data bindings."""
     datasets = request("/v1/datasets")
     policies = _guide_policies(datasets["datasets"])
-    if policies and _guide_policies(request("/v1/datasets?include_unavailable=true")["datasets"]) != policies:
-        raise ValueError("Guide media policies disagree between dataset listings")
+    restricted = _restricted_guides(datasets["datasets"])
+    if policies:
+        full = request("/v1/datasets?include_unavailable=true")["datasets"]
+        if _guide_policies(full) != policies or _restricted_guides(full) != restricted:
+            raise ValueError("Guide policies disagree between dataset listings")
     available = [item for item in datasets["datasets"] if item["available"]]
     if not any(item["id"] == "eldenring" for item in available):
         raise ValueError("The default dataset is unavailable")
@@ -102,7 +125,9 @@ def runtime_contract():
                           health["build_id"], detail["build_id"]):
             if (item.get("api_prefix") != prefix or features["dataset_comparison"]
                     or (features["icon_search"] and not features["similar_icons"])
-                    or not all(capabilities.get(k) is True for k in ("hybrid", "detail", "catalog"))):
+                    or not all(capabilities.get(k) is True for k in ("detail", "catalog"))
+                    or (health["retrieval_profile"] != "hybrid" if dataset in restricted
+                        else capabilities.get("hybrid") is not True)):
                 raise ValueError("Invalid independent guide capabilities")
             publication["languages"] = item["languages"]
         result[dataset] = {
@@ -114,6 +139,8 @@ def runtime_contract():
         }
         if dataset in policies:
             result[dataset]["media_policy"] = policies[dataset]
+        if dataset in restricted:
+            result[dataset]["catalog_names_only"] = True
     return result
 
 
@@ -121,6 +148,13 @@ def _check_transition(before, after):
     # Accept the initial public projection only. No later loss of policy or mount is allowed.
     comparable = {key: dict(binding) for key, binding in after.items()}
     for key, binding in comparable.items():
+        if key in _NAME_ONLY_GUIDES and "media_policy" in binding:
+            if binding.get("catalog_names_only") is not True:
+                raise ValueError("Restricted guide lost its names-only policy: " + key)
+            if "catalog_names_only" not in before.get(key, {}):
+                binding.pop("catalog_names_only")
+        elif "catalog_names_only" in binding:
+            raise ValueError("Unexpected names-only policy: " + key)
         if key.endswith("-guide") and "media_policy" not in before.get(key, {}):
             binding.pop("media_policy", None)
     if comparable != before:
@@ -405,6 +439,36 @@ def _guide_sources(section, public):
     return sources
 
 
+def _guide_source_text(text, layout):
+    """Restore the importer's field terminators only at verified UTF-16 row ends."""
+    if not isinstance(layout, dict) or set(layout) != {"intro_end", "note_ends", "rows"}:
+        raise ValueError("Invalid guide layout")
+    raw = text.encode("utf-16-le")
+    end = layout["intro_end"]
+    if (type(end) is not int or not 0 < end <= len(raw) // 2
+            or not isinstance(layout["note_ends"], list) or not isinstance(layout["rows"], list)):
+        raise ValueError("Invalid guide introduction")
+    def space(offset):
+        return raw[2 * offset:2 * offset + 2] == b" \x00"
+    for note in layout["note_ends"]:
+        if type(note) is not int or not end + 1 < note <= len(raw) // 2 or not space(end):
+            raise ValueError("Invalid guide paragraph")
+        end = note
+    parts = [raw[:2 * end]]
+    for row in layout["rows"]:
+        if not isinstance(row, list) or len(row) != 3 or any(type(i) is not int for i in row):
+            raise ValueError("Invalid guide field offsets")
+        start, split, stop = row
+        if (start != end + 1 or not start < split < stop - 1 or stop > len(raw) // 2
+                or not space(end) or not space(split)):
+            raise ValueError("Invalid guide field")
+        parts.append(raw[2 * end:2 * stop] + b".\x00")
+        end = stop
+    if end * 2 != len(raw):
+        raise ValueError("Incomplete guide text")
+    return b"".join(parts).decode("utf-16-le")
+
+
 def _guide_content(dataset, binding, sample, detail):
     """Compare the same article in memory only. Do not put text or URLs in release reports."""
     _, entity, kind, zh, en, image = sample
@@ -417,10 +481,21 @@ def _guide_content(dataset, binding, sample, detail):
             or detail.get("image") != image or entry.get("subcategory") != "mod_guide"
             or entry.get("entity_id") != entity or entry.get("entity_type") != kind
             or entry.get("name_zh") != zh or entry.get("name_en") != en
-            or not isinstance(entry.get("description"), str) or not entry["description"].strip()
             or "dataset_diff" in sections):
         raise ValueError("Invalid guide detail: " + dataset)
     overview = sections.get("overview") or {}
+    if binding.get("catalog_names_only") is True:
+        if (dataset not in _NAME_ONLY_GUIDES or not public or image is not None
+                or entry.get("description") is not None or entry.get("aliases")
+                or detail.get("guide_links") or detail.get("mod_item") or detail.get("guide_layout")
+                or len(detail.get("sections") or []) != 1
+                or overview.get("availability") != "restricted_by_profile" or overview.get("data") is not None
+                or overview.get("source_refs") or overview.get("reason")
+                or any(value for key, value in (detail.get("links") or {}).items() if key != "self")):
+            raise ValueError("Names-only guide disclosed restricted content: " + dataset)
+        return None
+    if not isinstance(entry.get("description"), str) or not entry["description"].strip():
+        raise ValueError("Missing guide description: " + dataset)
     sources = _guide_sources(overview, public)
     evidence = sections.get("evidence") or {}
     items = (evidence.get("data") or {}).get("items") or []
@@ -440,6 +515,19 @@ def _guide_content(dataset, binding, sample, detail):
         head, _, body = translation.partition("\n\n")
         if body.strip() and head.strip().casefold() == en.strip().casefold():
             translation = body.strip()
+    if "guide_layout" in detail:
+        layout = detail["guide_layout"]
+        if not isinstance(layout, dict) or set(layout) != {"zh", "en"}:
+            raise ValueError("Missing bilingual guide layout")
+        description = _guide_source_text(description, layout["zh"])
+        translation = _guide_source_text(translation, layout["en"])
+    if dataset == "clever-guide":
+        # Mirror guide_display_text for the renamed label. Preserve all values.
+        description = re.sub(r" 同版参数表 (?=\d+(?:\.\d+)+ · 仅限(?:能力需求与)?重量\.(?: |$))", " 核对范围 ", description)
+        translation = re.sub(
+            r" Same-release parameters (?=\d+(?:\.\d+)+ · (?:Weight|Requirements and weight) only\.(?: |$))",
+            " Checked fields ", translation,
+        )
     return description, translation, sources
 
 
@@ -457,6 +545,7 @@ def first_requests(datasets, guide_samples=None, guide_content=None):
     if {key for key in datasets if key.endswith("-guide")} != set(guide_samples):
         raise ValueError("Missing or unexpected guide samples")
     result = []
+    restricted = any(row.get("catalog_names_only") is True for row in datasets.values())
     for dataset in sorted(datasets):
         prefix = "" if dataset == "eldenring" else "/datasets/" + dataset
 
@@ -468,7 +557,10 @@ def first_requests(datasets, guide_samples=None, guide_content=None):
 
         if dataset in guide_samples:
             current = _guide_requests(dataset, datasets[dataset], guide_samples[dataset], probe)
-            if guide_content is not None:
+            if datasets[dataset].get("catalog_names_only"):
+                if current is not None:
+                    raise ValueError("Unexpected guide content: " + dataset)
+            elif guide_content is not None:
                 _check_guide_content(guide_content[dataset], current, "media_policy" in datasets[dataset])
             continue
         for name, path, body in (
@@ -477,7 +569,20 @@ def first_requests(datasets, guide_samples=None, guide_content=None):
             ("description", "/v1/search", {"query": "给半神的衣装重新裁剪用的金色针", "limit_per_group": 5}),
         ):
             value = probe(name, path, body)
-            if path.endswith("search") and (not value["ordered_result_ids"] or value.get("degraded_reason")):
+            if not path.endswith("search"):
+                continue
+            if value.get("degraded_reason"):
+                raise ValueError("First search failed or degraded: " + dataset + "/" + name)
+            if restricted and name == "description":
+                if (value.get("build_id") != datasets[dataset]["rag"] or value.get("status") != "no_results"
+                        or value.get("total") != 0 or value.get("ordered_result_ids") != []
+                        or value.get("groups") != [] or value.get("weak_results") != [] or value.get("next_cursor")):
+                    raise ValueError("Restricted body search did not stay empty: " + dataset)
+            elif not value["ordered_result_ids"] or (restricted and (
+                    value.get("build_id") != datasets[dataset]["rag"] or value.get("status") not in ("ok", "ambiguous")
+                    or "er:goods:8000" not in value["ordered_result_ids"][:3]
+                    or not any(hit.get("entity_id") == "er:goods:8000"
+                               for group in value.get("groups", []) for hit in group.get("results", [])))):
                 raise ValueError("First search failed or degraded: " + dataset + "/" + name)
     return result
 

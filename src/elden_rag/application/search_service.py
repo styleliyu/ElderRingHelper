@@ -5,23 +5,27 @@ from __future__ import annotations
 from collections import defaultdict
 from contextlib import ExitStack
 from dataclasses import replace
-from functools import cached_property
+from functools import cached_property, partial
 from pathlib import Path
 import json
 import re
 import unicodedata
 from typing import Any, Literal, Mapping
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from elden_rag import __version__
-from elden_rag.application.acquisition_search import RouteMatches, RouteQuery
+from elden_rag.application.acquisition_search import RouteMatches, RouteQuery, attach_description_acquisition
+from elden_rag.application.catalog_conditions import scalar
+from elden_rag.application.condition_candidates import verify_configuration_members
 from elden_rag.application.configuration_evidence import attach_configuration_evidence
 from elden_rag.application.configuration_search import display_configuration_rows
 from elden_rag.application.intent_routing import configured_classifier
 from elden_rag.application.search_channels import PrimaryChannels
+from elden_rag.application.search_facets import equipment_projection, equipment_revision
 from elden_rag.application.guide_conditions import GuideNumericFilter, add_guide_value_notice, guide_search_request
 from elden_rag.application.mod_fact_lookup import ModFactLookup
+from elden_rag.application.legendary_lookup import LEGENDARY_ARMAMENT_RULE, legendary_target
 from elden_rag.application.search_planning import PreparedQuery, add_notice, prepare_query
 from elden_rag.application.mechanic_presentation import player_mechanic_text
 from elden_rag.application.related_candidates import formal_relation_candidates, quest_projection_candidates
@@ -69,13 +73,13 @@ from elden_rag.retrieval import (
 )
 from elden_rag.retrieval.admission import annotate_admission
 from elden_rag.retrieval.base import Candidate
-from elden_rag.retrieval.base import allowed_stat_contexts
+from elden_rag.retrieval.base import allowed_stat_contexts, shared_game_search
 from elden_rag.retrieval.evidence_hydrator import EvidenceContract, EvidenceHydrator, HydrationResult
 from elden_rag.retrieval.hybrid import HybridEngine
 from elden_rag.retrieval.intent_classifier import IntentClassifier
 from elden_rag.retrieval.trace import build_stage_trace
 from elden_rag.retrieval.vector import VectorRetriever
-from elden_rag.retrieval.pagination import filter_hash
+from elden_rag.retrieval.pagination import CursorMismatch, filter_hash
 from elden_rag.storage import ReadOnlyRepository
 
 
@@ -359,42 +363,66 @@ class SearchService:
         if guide:
             request = guide_search_request(request, scope_table=self.planner.rules.table("content_scope"),
                                            has_numeric_facts=self.guide_numeric_filter is not None)
-        if request.cursor and request.retain_results and self.player_results_enabled and evidence_contract is None:
-            response = self._resume_search(request)
-            if request.include_configuration_sources:
-                attach_configuration_evidence(response, self.repository, self.quest_projection_repository)
-            return response
+        retain = request.retain_results and self.player_results_enabled and evidence_contract is None
+        resuming = retain and request.cursor is not None
+        full_text = not shared_game_search(request, self.repository)
+        fingerprint = filter_hash(request)
+        if not full_text:
+            # A retained page skips planning. Bind both cursor paths to the public projection.
+            fingerprint = filter_hash({"request": fingerprint, "shared_game_themes": 1})
+        if resuming and not legendary_target(request):
+            return self._resume_search(request, fingerprint)
         reviewed = self.mod_fact_lookup.resolve(original_request) if guide and self.mod_fact_lookup else None
         timing = _SearchTiming(self.detailed_timing)
+        # A public request can share a local game reader. Its full-text and vector
+        # indexes contain local passages even when previews are hidden.
+        engine = self.hybrid_engine if full_text else None
+        vector = self.vector_retriever if full_text else None
         prepared = prepare_query(
             request, planner=self.planner, detail=self.quest_projection_repository,
             retrievers=self.retrievers, player_results_enabled=self.player_results_enabled, timing=timing,
-            classifier=self.intent_classifier, vector=self.vector_retriever,
+            classifier=self.intent_classifier, vector=vector, allow_full_text=full_text,
             reviewed=reviewed, guide_numeric_filter=self.guide_numeric_filter if guide else None,
         )
         if prepared.stopped:
-            return self._empty_search(request, prepared, timing)
+            if resuming:
+                raise CursorMismatch("专题依据已变化，请重新搜索。")
+            return self._empty_search(request, prepared, timing, engine)
         plan = prepared.plan
         assert plan.request is not None
+        if LEGENDARY_ARMAMENT_RULE in plan.matched_rules:
+            # The editorial list or its citations can be withdrawn within the same build.
+            fingerprint = filter_hash({"request": fingerprint, LEGENDARY_ARMAMENT_RULE: sorted(plan.request.allowed_entity_ids)})
+        if resuming:
+            return self._resume_search(request, fingerprint)
         conditions, routes = prepared.conditions, prepared.routes
         matched = prepared.configurations
+        equipment_search = bool(
+            matched or prepared.skills is not None or conditions.get("preferences")
+            or request.manual_weapon_types or request.manual_armor_slots
+            or conditions.get("weapon_types") or conditions.get("armor_slots")
+        )
+        if not retain and not guide and equipment_search:
+            binding = equipment_revision(self.repository, self.quest_projection_repository)
+            if binding:
+                fingerprint = filter_hash({"request": fingerprint, "equipment": binding})
         configuration_query = matched.query if matched else None
         matching_configurations = matched.rows if matched else {}
         retained_limit = prepared.retained_limit
         form_boundary_ids = prepared.form_boundary_ids
         # Enlarge only the preverified identity list. Ranking keeps the original channel budgets.
         channel_query = prepared
-        if request.retain_results and self.player_results_enabled and evidence_contract is None:
+        if retain:
             channel_query = prepared.for_configuration_pages(self.search_results.max_bytes)
         primary = PrimaryChannels(
-            self.repository, self.retrievers, self.hybrid_engine,
+            self.repository, self.retrievers, engine, allow_full_text=full_text,
             quests=self._quest_projection_candidates, relations=self._timed_formal_relation_candidates,
-            annotate=self._annotate_admission,
+            annotate=self._annotate_admission if full_text else partial(annotate_admission, config=None),
         ).collect(request, channel_query, timing)
         plan = primary.plan
         ranked = rank_candidates(
-            primary, prepared, repository=self.repository, engine=self.hybrid_engine,
-            vector_retriever=self.vector_retriever, evidence_hydrator=self.evidence_hydrator,
+            primary, prepared, repository=self.repository, engine=engine,
+            vector_retriever=vector, evidence_hydrator=self.evidence_hydrator,
             player_results_enabled=self.player_results_enabled, evidence_contract=evidence_contract, timing=timing,
         )
         condition_only, literal_location_lookup = primary.condition_only, primary.literal_location
@@ -405,7 +433,13 @@ class SearchService:
         semantic_conditions = any(atom["kind"] == "effect" for clause in clauses for atom in clause)
         folding_started = timing.begin()
         if matched is not None:
-            matched.load(c.entity_id for c in (*main_candidates, *weak_candidates))
+            owners = {c.entity_id for c in (*main_candidates, *weak_candidates)}
+            matched.load(owners)
+            members = {member for eid in owners for member in matched.siblings.get(eid, ())}
+            verify_configuration_members(matched, owners | members)
+            # Deferred eligibility alone is not row evidence, even for facets.
+            main_candidates = tuple(c for c in main_candidates if matching_configurations.get(c.entity_id))
+            weak_candidates = tuple(c for c in weak_candidates if matching_configurations.get(c.entity_id))
         effect_entities = {}
         if semantic_conditions and hydration is not None:
             effect_entities = self._candidate_entities(
@@ -473,6 +507,12 @@ class SearchService:
                 for candidate in proposed if is_credible_name_correction(candidate, fuzzy_config)
             )
             suppressed_weak_count = len(proposed) - len(weak_candidates)
+        if request.verified_place and not request.verified_place.role:
+            weak_candidates = tuple(c for c in main_candidates if "exact" in c.channels)
+            main_candidates = ()
+            if weak_candidates:
+                add_notice(conditions, "未能核实所选地点类型。下方仅列出同名地点。",
+                           "The requested place type could not be verified. Only same-name places are listed below.")
         all_candidates = tuple((*main_candidates, *weak_candidates))
         entity_ids = tuple(dict.fromkeys(candidate.entity_id for candidate in all_candidates))
         families = matched if matched and matched.siblings and not form_boundary_ids else None
@@ -485,6 +525,10 @@ class SearchService:
         else:
             entities = self._candidate_entities(entity_ids, hydration)
         display_repository = self.quest_projection_repository
+        if not guide and (equipment_search or not request.allow_local_descriptions
+                          or getattr(self.repository, "public_only", False) is True):
+            display_repository = equipment_projection(request, self.repository, display_repository) or self.repository
+        display_entities = None
         if entity_ids and self.player_results_enabled and display_repository is not self.repository:
             display_entities = display_repository.get_entities_many(entity_ids)
             for entity_id, display in display_entities.items():
@@ -507,8 +551,20 @@ class SearchService:
             ) if hydration is not None and plan.diagnostics.get('descriptive_context') else {}
             weights = {}
             if 'weight_asc' in conditions.get('preferences', ()):
-                weights = self.repository.entity_weights(frozenset(entity_ids), allowed_stat_contexts(plan.stat_context))
-                weights.update(self.quest_projection_repository.entity_weights(frozenset(entity_ids), allowed_stat_contexts(plan.stat_context)))
+                if matched is not None:
+                    for eid in entity_ids:
+                        values = (scalar(row.get("values") or {}, "weight") for row in matching_configurations.get(eid, ()))
+                        weight = min((value for value in values if value is not None), default=None)
+                        if weight is not None:
+                            weights[eid] = weight
+                else:
+                    contexts = allowed_stat_contexts(plan.stat_context)
+                    # On a detail-only mount entity_weights reads detail_records,
+                    # while a search mount supplies independent structured stats.
+                    if full_text or not callable(getattr(self.repository, "matching_equipment_configurations", None)):
+                        weights = self.repository.entity_weights(frozenset(entity_ids), contexts)
+                    if display_repository is not self.repository:
+                        weights.update(display_repository.entity_weights(frozenset(entity_ids), contexts))
                 add_notice(conditions, "仅将本次相关候选按已知重量优先排列；没有设定重量上限，未知重量靠后。",
                            "Matches are sorted by weight, with unknown weights last. No maximum weight was set.")
 
@@ -583,7 +639,6 @@ class SearchService:
             grouped = {"__main__": folded.groups}
         if weak_folded.groups:
             grouped["__weak__"] = weak_folded.groups
-        fingerprint = filter_hash(request)
         page = paginate_groups(
             grouped,
             limit_per_group=request.limit_per_group,
@@ -642,6 +697,9 @@ class SearchService:
             status = "ambiguous"
         elif total == 0:
             status = "no_results"
+            if not full_text and plan.diagnostics.get("descriptive_context") and not conditions.get("notices"):
+                add_notice(conditions, "公开目录不支持按正文描述查找。可改用词条名称或分类筛选。",
+                           "The public catalogue cannot search entry descriptions. Try a name or category filter.")
         else:
             status = "ok"
         plan_payload = self._plan_dict(plan.as_dict())
@@ -659,11 +717,7 @@ class SearchService:
                 "unsupported_description_ids": [candidate.entity_id for candidate in unsupported_descriptions],
                 "name_suggestions_only": name_suggestions_only,
                 "suppressed_weak_count": suppressed_weak_count,
-                "admission_mode": (
-                    self.hybrid_engine.config.admission_mode
-                    if self.hybrid_engine is not None
-                    else "p1"
-                ),
+                "admission_mode": engine.config.admission_mode if engine is not None else "p1",
                 "quest_search": {
                     "enabled": self.quest_search_enabled,
                     "candidate_cap": self.quest_search_candidate_cap,
@@ -710,9 +764,18 @@ class SearchService:
                     result.matching_configurations = display_configuration_rows(
                         (v["entity_id"] for v in result.variants), matching_configurations,
                     )
-            if request.include_configuration_sources:
-                attach_configuration_evidence(response, self.repository, self.quest_projection_repository)
-        if request.retain_results and self.player_results_enabled and evidence_contract is None and response.next_cursor:
+            if request.include_configuration_sources and request.allow_local_descriptions:
+                attach_configuration_evidence(response, self.repository, display_repository)
+        if evidence_contract is None:
+            attach_description_acquisition(
+                response, request, self.repository, display_repository, entities, evidence_map,
+                dataset=getattr(self, "serving_dataset_id", None), display_entities=display_entities,
+                project_description=self._project_description,
+                hydrated_rows=(
+                    hydration.evidence_rows_by_id if hydration is not None and self.reuse_hydrated_evidence else None
+                ),
+            )
+        if retain and response.next_cursor:
             response.next_cursor = self.search_results.retain(
                 main=sorted(folded.groups, key=player_sort_key), weak=sorted(weak_folded.groups, key=player_sort_key),
                 configurations=matching_configurations, template=response, version=self._results_version(),
@@ -747,11 +810,11 @@ class SearchService:
         return response
 
     def _empty_search(
-        self, request: SearchRequest, prepared: PreparedQuery, timing: _SearchTiming,
+        self, request: SearchRequest, prepared: PreparedQuery, timing: _SearchTiming, engine: HybridEngine | None,
     ) -> SearchResponse:
         conditions = prepared.conditions
         projection_started = timing.begin()
-        active = self.hybrid_engine if self.hybrid_engine is not None and self.hybrid_engine.enabled else None
+        active = engine if engine is not None and engine.enabled else None
         report_backend = prepared.stopped == "conditions"
         response = SearchResponse(
             build_id=self.build_id,
@@ -771,12 +834,14 @@ class SearchService:
     def _results_version(self) -> str:
         version = '|'.join((self.build_id, self.quest_projection_repository.build_id,
                             str(getattr(self, 'serving_dataset_id', ''))))
+        if binding := equipment_revision(self.repository, self.quest_projection_repository):
+            version += "|" + binding
         revision = getattr(self.repository, "acquisition_revision", "")
         return f"{version}|{revision}" if revision else version
 
-    def _resume_search(self, request: SearchRequest) -> SearchResponse:
+    def _resume_search(self, request: SearchRequest, fingerprint: str) -> SearchResponse:
         entry, main, weak, cursor = self.search_results.page(request.cursor, version=self._results_version(),
-            fingerprint=filter_hash(request), limit=request.limit_per_group)
+            fingerprint=fingerprint, limit=request.limit_per_group)
         groups = (*main, *weak)
         ids = tuple(dict.fromkeys(eid for group in groups for eid in group.variant_entity_ids))
         entities = self.repository.get_entities_many(ids)
@@ -798,7 +863,7 @@ class SearchService:
         by_type = defaultdict(list)
         for group in main:
             by_type[group.entity_type].append(project(group))
-        return entry.template.model_copy(update={
+        response = entry.template.model_copy(update={
             'request': self._request_dict(request),
             'groups': [ResultGroup(name=kind, total=entry.template.group_totals.get(kind, len(rows)), results=rows)
                        for kind, rows in by_type.items()],
@@ -806,6 +871,15 @@ class SearchService:
             'ordered_result_ids': [group.entity_id for group in main], 'next_cursor': cursor,
             'channel_latency_ms': {},
         }, deep=True)
+        attach_description_acquisition(
+            response, request, self.repository, self.quest_projection_repository, entities, evidence_map,
+            dataset=getattr(self, "serving_dataset_id", None), project_description=self._project_description,
+        )
+        if request.include_configuration_sources and request.allow_local_descriptions and entry.configurations:
+            reader = equipment_projection(request, self.repository, self.quest_projection_repository)
+            if reader is not None:
+                attach_configuration_evidence(response, self.repository, reader)
+        return response
 
     def _quest_projection_candidates(self, plan: Any) -> tuple[Candidate, ...]:
         if not self.quest_search_enabled:
@@ -819,7 +893,7 @@ class SearchService:
                 return ()
         return quest_projection_candidates(
             plan, repository=self.quest_projection_repository, build_id=self.build_id,
-            limit=self.quest_search_candidate_cap,
+            limit=self.quest_search_candidate_cap, public_only=self.repository.public_only,
         )
 
     def _timed_formal_relation_candidates(
@@ -878,7 +952,10 @@ class SearchService:
         acquisitions = [row for member in members for row in acquisition_rows.get(member, ())]
         chunks = self.repository.chunks_for_entity(entity_id, limit=100)
         evidence = [
-            self._project_evidence(str(chunk["evidence_id"]), entity_id=entity_id)
+            self._project_evidence(
+                str(chunk["evidence_id"]), entity_id=entity_id,
+                row={"evidence_type": "chunk", **chunk},
+            )
             for chunk in chunks
             if chunk.get("evidence_id")
         ]
@@ -1025,6 +1102,22 @@ class SearchService:
             preview=preview,
             same_name_hint=same_name_hint,
         )
+
+    def _project_description(
+        self, row: ResultView, entity: Mapping[str, Any], chunk: Mapping[str, Any],
+    ) -> ResultView | None:
+        """Stage the original text without changing the result until its route is verified."""
+        key = chunk["evidence_id"]
+        try:
+            hit = self._project_evidence(key, entity_id=row.entity_id, row=chunk)
+        except ValidationError:
+            return None
+        if hit is None or hit.structured_fact is not None:
+            return None
+        preview = self._result_preview(entity, [hit], {key: chunk})
+        if preview is None:
+            return None
+        return row.model_copy(update={"evidence": [hit], "source_refs": hit.source_refs, "preview": preview})
 
     @staticmethod
     def _result_preview(

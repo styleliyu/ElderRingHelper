@@ -13,6 +13,7 @@ import re
 import math
 from typing import Any
 
+from elden_rag.domain.equipment import NumericPredicate
 from elden_rag.domain.search_scope import allowed_stat_contexts
 from elden_rag.retrieval.base import SearchRequest, StructuredFilters, content_scope_allows
 from elden_rag.retrieval.base import normalize_query
@@ -21,10 +22,13 @@ from elden_rag.retrieval.route_locations import verified_locations
 from elden_rag.retrieval.combat_effects import combat_spans
 from elden_rag.retrieval.equipment_language import equipment_spans, guide_upgrade_shorthand
 from elden_rag.retrieval.conditions import parse_conditions, only_condition_target
-from elden_rag.retrieval.condition_subjects import condition_subjects, framed_classes, weapon_context
+from elden_rag.retrieval.condition_subjects import (
+    ambiguous_weight_subject, condition_subjects, framed_classes, title_remainder, weapon_context, weight_title,
+)
 from elden_rag.retrieval.condition_targets import explicit_class_spans
 from elden_rag.retrieval.condition_vocabulary import plural_class_spans
 from elden_rag.retrieval.condition_language import requested_attack_boost, requested_effects
+from elden_rag.retrieval.description_target import effect_with_context, obtain_subject
 from elden_rag.retrieval.guide_text import chinese_question, english_clues, guide_target, preferred_kind
 from elden_rag.retrieval.intent import (
     IntentClassifier,
@@ -34,7 +38,10 @@ from elden_rag.retrieval.intent import (
     load_query_rules,
 )
 from elden_rag.retrieval.mention import MentionMatch, MentionResolver
-from elden_rag.retrieval.question_intent import QuestionIntent, QuestionPart, analyze_question
+from elden_rag.retrieval.question_intent import (
+    QuestionIntent, QuestionPart, analyze_question, mask_shared_weight, negated_shared_weight, weight_followup,
+    weight_question,
+)
 from elden_rag.retrieval.scope_language import ScopeTerms, scope_terms
 from elden_rag.retrieval.skill_question import SkillQuestion, skill_question
 from elden_rag.retrieval.tokenization import LexicalCandidate
@@ -66,7 +73,7 @@ _DESCRIPTION_TARGET_TYPES = {
     "露滴": ("item", "consumable"), "料理": ("consumable",),
     "战灰": ("ash_of_war",), "战技": ("skill",),
     "傀儡": ("spirit_ash",), "灵魂": ("spirit_ash",), "追忆": ("item", "consumable"),
-    "职业": ("class",),
+    "职业": ("class",), "饰品": ("talisman",), "武器": ("weapon",), "防具": ("armor",),
 }
 _CN_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
 _DESCRIPTION_CLAUSE_CUES = re.compile(
@@ -78,6 +85,21 @@ _QUESTION_CLASSIFIER_CUES = re.compile(
     r"|应该(?:带|挂|用|装|选|拿|配)"
     r"|想(?:提高|提升|增强|增加|强化|减少|减轻|降低|恢复|回复|让|找|要|知道|查)"
 )
+
+
+def _described_obtain_types(subject: str) -> tuple[str, ...]:
+    if not subject or ("的" not in subject and "," not in subject):
+        return ()
+    first, separator, _ = subject.partition(",")
+    if separator and first.endswith(tuple(_DESCRIPTION_TARGET_TYPES)):
+        return ()
+    noun = next((name for name in _DESCRIPTION_TARGET_TYPES if subject.endswith(name)), "")
+    if not noun:
+        return ()
+    clues = subject.removesuffix(noun)
+    if not (_DESCRIPTION_CLAUSE_CUES.search(clues) or re.search(r"外形|形状|造型", clues)):
+        return ()
+    return _DESCRIPTION_TARGET_TYPES[noun]
 
 
 def _parse_cn_number(text: str) -> int | None:
@@ -153,6 +175,16 @@ def _all_matches(query: str, table: Mapping[str, Sequence[str]]) -> tuple[str, .
         if any(normalize_user_query(term) in query for term in terms if term)
     }
     return tuple(sorted(found))
+
+
+def _requires_weight(request: SearchRequest, branches: tuple[tuple[NumericPredicate, ...], ...]) -> bool:
+    manual = request.filters
+    if manual.stat_field == "weight" and (manual.stat_min is not None or manual.stat_max is not None):
+        return True
+    if any(p.field == "weight" for p in request.numeric_conditions):
+        return True
+    return any(group and all(any(p.field == "weight" for p in branch) for branch in group)
+               for group in (branches, request.condition_branches))
 
 
 def _merge_filters(
@@ -418,6 +450,8 @@ class QueryPlanner:
             explicit_scope = request.content_scope
             explicit_context = request.stat_context
             explicit_filters = request.filters
+            if explicit_filters._named_shared_weight:
+                explicit_filters = replace(explicit_filters, _named_shared_weight=False)
             request_limit = request.limit
         elif isinstance(request, str):
             original = request
@@ -443,6 +477,7 @@ class QueryPlanner:
             return self._empty_plan(original)
 
         automatic = not isinstance(request, SearchRequest) or request.automatic_conditions
+        allow_local = not isinstance(request, SearchRequest) or request.allow_local_descriptions
         manual_numeric = bool(
             explicit_filters.stat_min is not None or explicit_filters.stat_max is not None
             or isinstance(request, SearchRequest) and (request.numeric_conditions or request.condition_branches)
@@ -454,6 +489,11 @@ class QueryPlanner:
         )
         weapon_names = ()
         locations = ()
+        title = resolution
+        if automatic and not self.guide_text and self.mention_resolver is not None and resolution is not None:
+            title = weight_title(resolution, self.mention_resolver)
+        changed_title = title is not resolution
+        resolution = title or resolution
         if resolution is not None:
             retracted = tuple(m.span() for m in re.finditer(r'(?:不是|并非).*?而是', normalized))
             qualifiers = ()
@@ -490,7 +530,9 @@ class QueryPlanner:
         context = normalize_user_query(context)
         full_name = any(match.start == 0 and match.end == len(normalized) for match in mentions)
         raw_conditions = _condition_context(original, normalized, mentions, locations)
-        spoken = scope_terms(raw_conditions, self.rules.table("content_scope")) if automatic else ScopeTerms(raw_conditions)
+        masked = mask_shared_weight(raw_conditions) if automatic and not self.guide_text else raw_conditions
+        shared_weight = masked != raw_conditions
+        spoken = scope_terms(masked, self.rules.table("content_scope")) if automatic else ScopeTerms(raw_conditions)
         ignored = request.ignored_conditions if isinstance(request, SearchRequest) else ()
         guide_hint = None
         if (self.guide_text and automatic and not full_name and not explicit_filters.values()
@@ -513,7 +555,12 @@ class QueryPlanner:
             r"分类|类别|类型|种类|属于哪类|哪一类", context,
         ) and re.search(r"依据|什么|哪|是否|[?？]", context)
             and not re.search(r"有哪些|有什么|列出|所有|推荐", context))
-        parsed_filters, parsed_context = self._parse_structured(context)
+        parsed_filters, parsed_context = self._parse_structured(mask_shared_weight(context) if shared_weight else context)
+        conflicting_context = shared_weight and "context" not in ignored and (
+            parsed_context in {"pvp", "pve"} or negated_shared_weight(raw_conditions)
+        )
+        if shared_weight and not conflicting_context:
+            parsed_context = "shared"
         scope_words = spoken.words
         if "scope" in ignored:
             spoken = ScopeTerms(spoken.text)
@@ -525,7 +572,11 @@ class QueryPlanner:
             applied.append({"id": "scope", "label": "DLC" if parsed_scope == "dlc" else "本体",
                             "label_en": "DLC" if parsed_scope == "dlc" else "Base game"})
         if parsed_context and parsed_context != 'any':
-            applied.append({'id': 'context', 'label': parsed_context})
+            zh, en = {
+                "shared": ("通用", "Shared"), "default_pve": ("默认 PvE", "Default PvE"),
+                "pve": ("PvE", "PvE"), "pvp": ("PvP", "PvP"),
+            }.get(parsed_context, (parsed_context, parsed_context))
+            applied.append({"id": "context", "label": zh, "label_en": en})
         conditions = replace(conditions, applied=tuple(applied))
         if conditions.has_condition_syntax:
             parsed_filters = StructuredFilters(**{**dict(parsed_filters.values()), 'stat_min': None, 'stat_max': None})
@@ -615,6 +666,24 @@ class QueryPlanner:
             # Explicit comparisons constrain rows; the remaining sentence still
             # supplies the semantic query, independent of the legacy intent.
             descriptive = True
+        obtain_types = ()
+        if (automatic and not self.guide_text and resolution is not None and not mentions and not locations
+                and not explicit_types and not explicit_filters.values() and not manual_numeric
+                and not ignored and allowed_ids is None and final_scope == "all" and final_context == "any"
+                and not conditions.has_condition_syntax and not conditions.disjunction and not conditions.entity_types
+                and not conditions.applied and not conditions.issues
+                and (descriptive or decision.intent in (QueryIntent.ENTITY_DETAIL, QueryIntent.ACQUISITION))
+                and not (isinstance(request, SearchRequest) and (
+                    request.manual_weapon_types or request.manual_armor_slots or request.catalog_regions
+                    or request.catalog_acquisition_types or request.require_all_terms or request.semantic_queries
+                ))):
+            subject = obtain_subject(original)
+            obtain_types = _described_obtain_types(subject)
+            # Without a name or a target class, the effect and context describe
+            # the same object. A trailing acquisition cue must not hide them.
+            if (decision.intent is QueryIntent.ACQUISITION and not obtain_types
+                    and not parsed_filters.region and effect_with_context(subject)):
+                descriptive = True
         if descriptive and not explicit_filters.values():
             if not explicit_types:
                 final_types = ()
@@ -643,6 +712,10 @@ class QueryPlanner:
                 final_types = (context_target.kind,)
         if conditions.entity_types:
             final_types = tuple(sorted(set(explicit_types) & set(conditions.entity_types))) if explicit_types else conditions.entity_types
+        elif obtain_types and decision.intent in (QueryIntent.ENTITY_DETAIL, QueryIntent.ACQUISITION):
+            # A trailing acquisition question can hide the final result noun.
+            # Recover it only in unconstrained prose, without adding a filter chip.
+            final_types = obtain_types
         # A compact alias covering part of a keyword query can name a different
         # item. Pass all matching formal names to the normal sourced route check
         # before choosing the subject, without widening a form or scope filter.
@@ -657,7 +730,7 @@ class QueryPlanner:
                 and " " in normalized):
             regional = self.mention_resolver.regional_title(SearchRequest(
                 normalized, entity_types=final_types, content_scope=final_scope, allowed_entity_ids=allowed_ids,
-                filters=explicit_filters,
+                filters=explicit_filters, allow_local_descriptions=allow_local,
             ))
         if regional:
             retrieval_query = " ".join(regional.terms)
@@ -684,6 +757,10 @@ class QueryPlanner:
         scope_issue = spoken.issue(explicit_scope, supported=supported)
         if scope_issue:
             condition_issues.append(scope_issue[0])
+        weight_bound = bool(conditions.branches or manual_numeric)
+        check_owner = ("equipment:subject" if weight_bound else "question") not in ignored
+        if conflicting_context:
+            condition_issues.append("请只指定共享、PvE、PvP 中的一种数值语境。")
         if context_conflict:
             condition_issues.append('输入中的数值语境与手动选择冲突，请调整其中一项。')
         if conditions.entity_types and explicit_types and not final_types:
@@ -728,6 +805,7 @@ class QueryPlanner:
             numeric_conditions=(request.numeric_conditions if isinstance(request, SearchRequest) else ()),
             condition_branches=(request.condition_branches if isinstance(request, SearchRequest) else ()),
             automatic_conditions=automatic,
+            allow_local_descriptions=allow_local,
             ignored_conditions=(request.ignored_conditions if isinstance(request, SearchRequest) else ()),
             supports_content_scope=supported,
             scope_binding=(request.scope_binding if isinstance(request, SearchRequest) else None),
@@ -777,14 +855,24 @@ class QueryPlanner:
             "description_rewrites": retrieval_query if retrieval_query != normalized else None,
             "query_conditions": {**conditions.as_dict(), "issues": condition_issues},
         }
+        # Descriptive and numeric routes can clear combined_filters. Retain only the
+        # relation inferred outside proper names for the shared catalogue's scope check.
+        if (automatic and not allow_local and parsed_filters.relation
+                and not (full_name or scoped_name or classification_question or self.guide_text)):
+            diagnostics["inferred_theme"] = (parsed_filters.theme, parsed_filters.relation)
         question = None
         if scope_issue and condition_issues == [scope_issue[0]]:
             diagnostics["query_conditions"]["issues_en"] = [scope_issue[1]]
         skill = None
         if resolution is not None:
             diagnostics["mention_resolution"] = resolution.as_dict()
+            manual_weight = automatic and not self.guide_text and explicit_filters.stat_field == "weight"
+            weight_tail = (title_remainder(conditions.description)
+                           if changed_title or shared_weight or manual_weight else "")
+            detail_weight = bool(weight_tail) and weight_question(weight_tail)
             question = analyze_question(
                 normalized, mentions, original=original, full_name=bool(full_name or scoped_name),
+                weight_detail=detail_weight,
                 constrained=bool(conditions.branches or conditions.equipment or conditions.route or conditions.clauses),
             )
             if (not full_name and not scoped_name and self.mention_resolver is not None
@@ -805,15 +893,65 @@ class QueryPlanner:
                         part = QuestionPart((0, len(normalized)), indices, ("filter",), "skill_binding")
                         question = QuestionIntent((part,))
             diagnostics["intent_analysis"] = question.as_dict()
-            if (self.mention_resolver is not None and skill is None and not relationship_enabled
-                    and not condition_issues):
+            single = len(mentions) == 1 and mentions[0].kind == "entity"
+            followup = (shared_weight and single and not weight_bound
+                        and weight_followup(normalized, question, mentions[0]))
+            if changed_title and check_owner and (title is None or weight_tail and not (detail_weight or followup)):
+                condition_issues.append("请用完整名称指定要核对重量的护符或装备。")
+            # Manual filters bypass ordinary question focusing. Keep the owner restriction reversible there too.
+            named_weight = (single and check_owner and (detail_weight or followup) and not weight_bound
+                            and not conditions.has_condition_syntax and not condition_issues and skill is None)
+            catalog_bound = isinstance(request, SearchRequest) and request.allowed_entity_ids is not None
+            if (named_weight and not catalog_bound
+                    and (planned_request.catalog_regions or planned_request.catalog_acquisition_types)):
+                condition_issues.append("无法核实所选地区或获取方式的范围，请调整筛选条件。")
+                diagnostics["query_conditions"]["issues_en"] = [
+                    "Cannot verify the selected region or acquisition method. Adjust the filters."
+                ]
+            elif named_weight:
+                owner = frozenset(mentions[0].entity_ids)
+                if planned_request.allowed_entity_ids is not None:
+                    owner &= planned_request.allowed_entity_ids
+                planned_request = replace(planned_request, allowed_entity_ids=owner)
+                diagnostics["named_weight_subject"] = mentions[0].normalized_text
+                if detail_weight:
+                    diagnostics["query_conditions"]["description"] = "weight" if weight_tail.isascii() else "重量"
+            weight_relation = relationship_enabled and check_owner and (
+                shared_weight or (explicit_filters.relation is not None
+                                  and any(p.field == "weight" for branch in conditions.branches for p in branch))
+            )
+            verify_weight = (shared_weight or weight_relation) and check_owner and not named_weight
+            if (self.mention_resolver is not None and skill is None and not condition_issues
+                    and (not relationship_enabled or weight_relation)):
                 subjects = condition_subjects(
                     resolution, self.mention_resolver, conditions, planned_request,
                     weapon_names=weapon_names, manual_numeric=manual_numeric,
+                    catalog_bound=verify_weight and catalog_bound,
                 )
                 if subjects.issue:
                     condition_issues.append(subjects.issue)
-                diagnostics.update(subjects.diagnostics())
+                    if subjects.issue_en:
+                        diagnostics["query_conditions"]["issues_en"] = [subjects.issue_en]
+                elif verify_weight and not conditions.route and ambiguous_weight_subject(
+                    resolution, subjects, conditions.description, bounded=weight_bound,
+                ):
+                    condition_issues.append("请明确要核对重量的装备，不同的重量条件请分别查询。")
+                elif (weight_relation and not named_weight and not subjects.matches
+                      and (mentions or weight_bound and not only_condition_target(conditions.description))):
+                    condition_issues.append("请用完整装备名称核对重量和关系，或分别查询。")
+                    diagnostics["query_conditions"]["issues_en"] = [
+                        "Give the complete equipment name to check its weight and relation, or search separately."
+                    ]
+                else:
+                    diagnostics.update(subjects.diagnostics())
+            # Ordinary theme searches and withdrawn subjects do not require a weight record.
+            if (final_context == "shared" and not self.guide_text and check_owner and not condition_issues
+                    and (named_weight or diagnostics.get("condition_subject_ids"))
+                    and (explicit_filters.theme or explicit_filters.subtype
+                         and explicit_filters.subtype not in self.rules.table("entity_types"))
+                    and (named_weight or _requires_weight(planned_request, conditions.branches))):
+                combined_filters = replace(combined_filters, _named_shared_weight=True)
+                planned_request = replace(planned_request, filters=combined_filters)
         if descriptive:
             categories = tuple(term for terms in self.rules.table("entity_types").values() for term in terms)
             terms = tuple(
@@ -992,6 +1130,20 @@ class QueryPlanner:
             fallback=False,
             diagnostics={"config_path": str(self.rules.path), "config_sha256": self.rules.sha256},
         )
+
+    def status_is_theme_name(self, plan: QueryPlan) -> bool:
+        """The same word can denote a family or a buildup statistic."""
+        theme, field = plan.filters.theme, plan.filters.stat_field
+        if (plan.intent is not QueryIntent.THEME or not theme or not field or not field.startswith("status_buildup.")
+                or re.search(r"积累|累积|数值|参数|多少|[0-9<>≤≥]", plan.normalized_query)):
+            return False
+        labels = self.rules.table("stat_fields").get(field, ())
+        for word in self.rules.table("themes").get(theme, ()):
+            if word in labels:
+                remaining = re.sub(re.escape(word) + r"(?=类|主题|系列)", "", plan.normalized_query)
+                if remaining != plan.normalized_query and not any(label in remaining for label in labels):
+                    return True
+        return False
 
     def _parse_structured(self, query: str) -> tuple[StructuredFilters, str | None]:
         stat_field = _first_match(query, self.rules.table("stat_fields"))

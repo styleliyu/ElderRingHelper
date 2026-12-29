@@ -1,0 +1,144 @@
+.elemental-weapons {
+  min-width: 0;
+  font-size: .9rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.elemental-weapons > summary {
+  color: var(--color-accent-strong);
+  cursor: pointer;
+  padding-block: .57rem;
+}
+
+.elemental-weapons [hidden] { display: none; }
+
+.elemental-weapons__filters,
+.elemental-weapons__pages {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .4rem .65rem;
+}
+
+.elemental-weapons__filters > :is(input, select) {
+  flex: 1 1 6.5rem;
+  min-width: 0;
+  min-height: 2.5rem;
+}
+
+.elemental-weapons__filters > input { flex: 3 1 9rem; }
+
+.elemental-weapons__fit {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  min-height: 2.5rem;
+}
+
+.elemental-weapons__note,
+.elemental-weapons__pages {
+  color: var(--color-muted);
+  font-size: .85rem;
+  margin: .45rem 0;
+}
+
+.elemental-weapons__pages > button {
+  min-height: 2.2rem;
+  padding-inline: .2rem;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.elemental-weapons__pages > button:disabled {
+  color: var(--color-muted);
+  cursor: default;
+  text-decoration: none;
+}
+
+.elemental-weapons__list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 .75rem;
+}
+
+.elemental-weapons__list > li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 .6rem;
+  padding: .15rem 0;
+  border-top: 1px solid var(--color-line);
+}
+
+.elemental-weapons__list > li > span { flex: 1 1 8rem; }
+
+.elemental-weapons__list > li > div {
+  flex: 2 1 11rem;
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 1rem;
+}
+
+.elemental-weapons__list .text-link {
+  min-width: 0;
+  padding-block: .4rem;
+}
+
+.elemental-weapons--results {
+  padding-block: .25rem;
+  color: var(--color-ink);
+  font-size: 1rem;
+}
+
+.elemental-weapons--results .results-header {
+  padding-block: .5rem;
+  margin-bottom: .85rem;
+}
+
+.elemental-weapons--results .results-header h2 {
+  font-size: 1.2rem;
+}
+
+.elemental-weapons__bounds {
+  margin: 0 0 .8rem;
+  color: var(--color-accent-strong);
+  font-weight: 600;
+}
+
+.elemental-weapons--results .elemental-weapons__list > li {
+  align-items: baseline;
+  gap: .25rem 1rem;
+  padding-block: .65rem .35rem;
+}
+
+.elemental-weapons--results .elemental-weapons__list > li > span {
+  flex-basis: 10rem;
+  font-weight: 600;
+}
+
+.elemental-weapons--results .elemental-weapons__list > li > div {
+  min-width: 0;
+  flex-basis: 17rem;
+}
+
+.elemental-weapons__slots {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+}
+
+.elemental-weapons__needs {
+  flex: 1 1 100%;
+  color: var(--color-muted);
+  font-size: .88rem;
+}
+
+.elemental-weapons__slots .text-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.5rem;
+}

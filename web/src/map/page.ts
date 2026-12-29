@@ -4,30 +4,51 @@ import {
   type MapGraces, type MapPlaces, type MapRoutes, type Method, type RouteClue,
 } from "../api/map-routes";
 import { hydrateEntryThumbnails } from "../components/entry-image";
-import { acquisitionLocationLabel } from "../entry-detail/acquisition-view";
+import { button, element, textLink as link } from "../dom";
+import { acquisitionLocationLabel, methodLabel } from "../entry-detail/acquisition-view";
 import { entryTypeLabel } from "../entry-detail/entry-controls";
-import { ACQUISITION_LABELS_EN, displayEntryNames, isEn, t } from "../i18n";
+import { displayEntryNames, isEn, t } from "../i18n";
 import { acquisitionHash, entryHash } from "../router";
+import { savedToggle, type SavedItem, type SavedLibrary } from "../saved";
+import { dropCategory } from "../search/catalog";
 import { attachSuggestions } from "../search/suggestions";
-import { mountWorldAtlas, type WorldAtlasState } from "./world-atlas";
+import { mountWorldAtlas, type WorldAtlasOptions, type WorldAtlasState } from "./world-atlas";
+import { mapLoading } from "./loading";
 import { isMapSheetSet, validBasemap } from "./world-tiles";
-import { directions, key as pointKey, locateEntry, positions, title as pointTitle, typeName, type Landmark } from "./world-points";
+import { key as pointKey, locateEntry, pinQuery, pointHints, positions, title as pointTitle, typeName, type Landmark } from "./world-points";
+import { showPoints } from "./points";
 import { mountRouteDetail } from "./route-detail";
 import { clueLookups } from "./clue-lookups";
 import type { SpatialViewState } from "./spatial-view";
 import "./page.css";
 import "./spatial-view.css";
 
-const names: Record<Method, string> = {
-  pickup: "拾取", chest: "宝箱", merchant: "商人购买", enemy_drop: "敌人掉落", boss_reward: "首领奖励",
-  author_guide: "作者说明",
-  quest_reward: "支线奖励", crafting: "制作", remembrance_exchange: "追忆兑换", starting_equipment: "初始装备", unknown: "方式待核实",
-};
-const label = (method: Method) => isEn() ? ACQUISITION_LABELS_EN[method] ?? "Unconfirmed" : names[method];
+function label(method: Method) {
+  if (method === "enemy_drop") return dropCategory();
+  if (!isEn() && method === "quest_reward") return "支线奖励";
+  if (!isEn() && method === "unknown") return "方式待核实";
+  return methodLabel(method);
+}
 const PAGE_SIZE = 20;
-const enCount = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
-const sharedFilters = ["region", "regions", "entity_type", "scope", "method"];
+const sharedFilters = ["region", "regions", "entity_type", "scope", "method", "loot"];
 const targets = ["place_id", "entity_id", "location", "route_id", "acquisition_id", "grace_id"];
+function lootOptions() {
+  return {
+    compact: t("隐藏常见素材", "Hide common mats"),
+    all: t("全部物品类型", "All item types"),
+    gear: t("装备与战灰", "Gear & Ashes of War"),
+    magic: t("法术与骨灰", "Spells & Spirit Ashes"),
+    growth: t("圣杯、槽位与幽影庇佑", "Flasks, slots & blessings"),
+    upgrades: t("强化材料", "Upgrades"),
+    stones: t("锻造石与失色锻造石", "Smithing stones"),
+    gloveworts: t("墓地与灵依铃兰", "Gloveworts"),
+    tears: t("灵药露滴", "Crystal tears"),
+    fragments: t("地图碎片", "Map fragments"),
+    cookbooks: t("制作笔记", "Cookbooks"),
+    bearings: t("铃珠", "Bell bearings"),
+    common: t("常见制作素材", "Common materials"),
+  };
+}
 function scopeLabel(key: typeof itemScopes[number]) {
   return key === "base" ? t("本篇", "Base game") : key === "dlc" ? "DLC" : t("归属待核实", "Scope unknown");
 }
@@ -37,18 +58,27 @@ interface State {
   build?: string;
   cursors: string[];
   focus?: string;
+  reading?: string;
   y?: number;
   world?: WorldAtlasState;
   jump?: "region" | "world";
   spatial?: SpatialViewState;
   openRoutes?: string[];
+  filtersOpen?: boolean;
+  filterIndex?: number;
+  full?: boolean;
+  panelY?: number;
+  matchCount?: number;
+  savedPage?: number;
   onlyVisible?: boolean;
   listY?: number;
+  linkY?: number;
 }
 export interface MapOptions {
   api: ApiClient;
+  library?: SavedLibrary;
   query: URLSearchParams;
-  navigate: (hash: string, jump?: "region" | "world") => void;
+  navigate: (hash: string, jump?: "region" | "world" | "filters") => void;
   markersAvailable?: boolean;
   openItem?: (hash: string, acquisitionId: string, buildId: string) => void;
   read: () => State | undefined;
@@ -56,21 +86,7 @@ export interface MapOptions {
 }
 
 function node<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, css?: string) {
-  const el = document.createElement(tag);
-  if (text) el.textContent = text;
-  if (css) el.className = css;
-  return el;
-}
-function link(href: string, text: string, cls = "text-link") {
-  const item = node("a", text, cls);
-  item.href = href;
-  return item;
-}
-function button(text: string, action: () => void) {
-  const el = node("button", text, "button button--quiet");
-  el.type = "button";
-  el.onclick = action;
-  return el;
+  return element(tag, css, text);
 }
 function mapHash(params: URLSearchParams) {
   return "#/map" + (params.size ? "?" + params : "");
@@ -116,6 +132,44 @@ function distanceLabel(min: number, max = min) {
   return t(`直线约 ${range} 米`, `≈ ${range} m in a straight line`);
 }
 
+async function previewPin(
+  api: ApiClient, panel: HTMLElement, point: Landmark, filters: URLSearchParams, build: string,
+  signal: AbortSignal, saved?: State, returning?: AbortSignal,
+) {
+  const params = pinQuery(point, filters);
+  params.set("group_by", "article");
+  params.set("limit", "3");
+  if (!point.grace_id) params.set("offers", "distinct");
+  let page: MapRoutes;
+  try {
+    page = await api.mapPage("routes", params, signal);
+  } catch {
+    // The marker's explicit link remains available if its preview fails.
+    return;
+  }
+  if (signal.aborted || !panel.isConnected || api.datasetId !== "eldenring"
+    || page.dataset_id !== "eldenring" || page.build_id !== build || !page.items.length) return;
+  const list = node("ul", undefined, "world-preview");
+  list.setAttribute("aria-label", point.grace_id ? t("附近物品", "Nearby items") : t("相关物品", "Related items"));
+  let restore: HTMLAnchorElement | undefined;
+  for (const row of page.items) {
+    const ref = row.grace_refs?.find(site => site.id === point.grace_id);
+    if (point.grace_id ? !ref : row.place_id !== point.entity_id) return;
+    const item = node("li");
+    const entry = link(entryHash(row.entity_id), displayEntryNames(row.name, row.name_en).primary);
+    entry.dataset.routeKey = "preview/" + pointKey(point) + "/" + row.entity_id;
+    if (entry.dataset.routeKey === saved?.focus && saved.build === build) restore = entry;
+    item.append(entry, node("small", ref ? distanceLabel(Math.min(...ref.distances_m)) : entryTypeLabel(row.entity_type)));
+    list.append(item);
+  }
+  panel.append(list);
+  if (restore && !returning?.aborted && (document.activeElement === document.body
+    || returning && saved?.full && panel.parentElement?.querySelector(".world-viewport") === document.activeElement)) {
+    panel.scrollTop = saved?.panelY ?? 0;
+    restore.focus({ preventScroll: true });
+  }
+}
+
 function graceLink(id: string, name: string, query: URLSearchParams) {
   const next = keep(query, ...sharedFilters, "within_m");
   next.set("grace_id", id);
@@ -141,10 +195,15 @@ function guideText(row: RouteClue, query: URLSearchParams) {
   return text;
 }
 
+function pendingMenu(row: RouteClue) {
+  return row.method === "merchant" && row.acquisition_id?.startsWith("er-ap:") && row.precision === "unknown"
+    && !row.region && !row.location && !row.has_conditions && !row.source_entity_id && !row.grace_refs?.length;
+}
+
 function clueRow(row: RouteClue, build: string, options: MapOptions, signal: AbortSignal) {
   const info = node("li", undefined, "map-clue");
-  info.append(node("strong", row.guide_source && row.method === "unknown"
-    ? t("游戏内指引", "In-game guide") : label(row.method)));
+  info.append(node("strong", pendingMenu(row) ? t("待核菜单", "Unverified menu") : row.guide_source && row.method === "unknown"
+    ? t("游戏内指引", "In-game guide") : row.via_dialogue || row.method === "enemy_drop" ? methodLabel(row.method, row) : label(row.method)));
   const { region } = placeName(row);
   const place = locationText(row);
   const selectedGrace = options.query.get("grace_id");
@@ -174,7 +233,7 @@ function clueRow(row: RouteClue, build: string, options: MapOptions, signal: Abo
     const folded = references.length > 2;
     const refs = folded ? node("details", undefined, "map-other-graces") : where;
     if (folded) {
-      refs.append(node("summary", t(`${references.length} 处赐福参照`, enCount(references.length, "grace reference"))));
+      refs.append(node("summary", t("赐福参照", "Nearby Sites of Grace")));
       where.append(refs);
     }
     for (const ref of references) {
@@ -200,7 +259,8 @@ function clueRow(row: RouteClue, build: string, options: MapOptions, signal: Abo
   return info;
 }
 
-function routeList(data: MapRoutes, filter: URLSearchParams, options: MapOptions, signal: AbortSignal) {
+function routeList(data: Pick<MapRoutes, "items" | "build_id" | "article_route_totals">, filter: URLSearchParams, options: MapOptions, signal: AbortSignal,
+  saveItem?: (row: RouteClue) => HTMLElement) {
   const list = node("ul", undefined, "map-clues");
   const groups = new Map<string, RouteClue[]>();
   for (const row of data.items) {
@@ -219,14 +279,29 @@ function routeList(data: MapRoutes, filter: URLSearchParams, options: MapOptions
     entry.replaceChildren(caption);
     thumbnails.push({ entityId: id, host: entry, label: title });
     const more = node("ul");
-    for (const clue of rows) more.append(clueRow(clue, data.build_id, options, signal));
+    const pending = [];
+    for (const clue of rows) {
+      const card = clueRow(clue, data.build_id, options, signal);
+      if (pendingMenu(clue)) pending.push(card);
+      else more.append(card);
+    }
+    if (pending.length > 1) {
+      const host = node("li");
+      const disclosure = node("details", undefined, "map-pending-menus");
+      const records = node("ul");
+      records.append(...pending);
+      disclosure.append(node("summary", t("商人与地点待确认", "Merchant and location unconfirmed")), records);
+      host.append(disclosure);
+      more.append(host);
+    } else more.append(...pending);
     const titleCell = node("div", undefined, "map-item-heading");
     titleCell.append(entry);
+    if (saveItem) titleCell.append(saveItem(first));
     const total = data.article_route_totals?.[id] ?? 0;
     if (total > 1) {
       const itemQuery = new URLSearchParams(filter);
       itemQuery.set("entity_id", id);
-      const all = link(mapHash(itemQuery), t(`查看全部 ${total} 条线索`, `View all ${total} clues`), "text-link map-item-all");
+      const all = link(mapHash(itemQuery), t("查看全部线索", "View all clues"), "text-link map-item-all");
       all.dataset.routeKey = "all/" + id;
       all.setAttribute("aria-label", title + " · " + all.textContent);
       titleCell.append(all);
@@ -244,10 +319,8 @@ function graceList(data: MapGraces, query: URLSearchParams) {
     const row = node("li");
     const names = displayEntryNames(group.name, group.name_en);
     const nearby = graceLink(group.id, names.primary, query);
-    const meta = t(`${group.article_total} 篇词条 · ${group.total} 条线索`,
-      enCount(group.article_total, "entry", "entries") + " · " + enCount(group.total, "clue"));
     const summary = methods.filter(method => group.methods[method]).map(label);
-    row.append(nearby, node("span", meta),
+    row.append(nearby,
       node("small", [distanceLabel(group.distance_min_m, group.distance_max_m), ...summary].join(" · ")));
     if (group.identity === "text") row.append(node("small", t("按赐福名称归组，位置待核实", "Grouped by name. Site unconfirmed.")));
     list.append(row);
@@ -264,46 +337,56 @@ function placesList(data: MapPlaces, query: URLSearchParams) {
     params.set("place_id", place.id);
     const target = link(mapHash(params), name);
     target.dataset.routeKey = place.id;
-    const meta = node("span", t(`${place.article_total} 篇词条 · ${place.total} 条线索`,
-      enCount(place.article_total, "entry", "entries") + " · " + enCount(place.total, "clue")));
     const region = isEn() ? place.region : place.region_zh || place.region;
     const summary = methods.filter(method => place.methods[method]).map(label);
-    row.append(target, meta, node("small", [region, ...summary].filter(Boolean).join(" · ")));
+    row.append(target, node("small", [region, ...summary].filter(Boolean).join(" · ")));
     list.append(row);
   }
   return list;
 }
 
 export function mountMap(host: HTMLElement, options: MapOptions) {
-  const { api, query, navigate, read, write } = options;
+  const { api, query, navigate, read, write, library } = options;
   const owner = api.datasetId;
+  const shelf = owner === "eldenring" && library && query.size === 1 ? query.get("saved") : null;
+  const savedMode = shelf === "all" ? "saved" : shelf === "pending" ? "pending" : undefined;
+  const english = isEn();
   const guide = owner === "convergence" || owner === "the-hollow-throne";
   const byName = owner === "convergence";
   const mode = query.get("view") === "places" ? "places" : query.get("view") === "graces" ? "graces" : "routes";
   const places = mode === "places";
   const graces = mode === "graces";
   const filter = keep(query, "q", ...sharedFilters, ...(mode === "routes" ? targets : []));
+  const graceId = filter.get("grace_id");
+  if (graceId && query.has("within_m")) filter.set("within_m", query.get("within_m")!);
+  // Only broad exploration is compact by default. A direct lookup must never
+  // inherit a hidden exclusion from the previous view.
+  const compact = !savedMode && owner === "eldenring" && mode === "routes"
+    && !["loot", "q", "entity_type", "method", ...targets].some(field => filter.has(field));
+  const apiFilter = new URLSearchParams(filter);
+  if (compact) apiFilter.set("loot", "compact");
   const selectedRegions = filter.get("regions")?.split("|") ?? [];
   const multiRegion = selectedRegions.length > 1;
   const regionCount = t(`已选 ${selectedRegions.length} 个地区`, `${selectedRegions.length} regions selected`);
-  const graceId = filter.get("grace_id");
-  if (graceId && query.has("within_m")) filter.set("within_m", query.get("within_m")!);
   const pendingDistance = graces && /^(?:[1-9]\d{0,3}|10000)$/.test(query.get("within_m") ?? "") ? query.get("within_m") : null;
-  const canGroup = mode === "routes" && !["entity_id", "route_id", "acquisition_id"].some(field => filter.has(field));
+  const canGroup = !savedMode && mode === "routes" && !["entity_id", "route_id", "acquisition_id"].some(field => filter.has(field));
   const grouped = canGroup && query.get("list") !== "clues";
-  const key = [owner, mode, String(filter), grouped ? "article" : "all", pendingDistance].join("/");
+  const key = [owner, savedMode ?? mode, String(filter), grouped ? "article" : "all", pendingDistance].join("/");
   const retainView = (params: URLSearchParams) => {
     if (canGroup && !grouped) params.set("list", "clues");
     return mapHash(params);
   };
+  const pendingRoute = ".map-route-detail[open] .map-route-detail__body:is(:empty,[aria-busy])";
   const previous = read();
   const saved = previous?.key === key && Array.isArray(previous.cursors)
     && previous.cursors.every(item => typeof item === "string" && item.length <= 2048) ? previous : undefined;
   // A new search should frame its results, even after exploring a distant part of the map.
   const carry = previous?.key === "" && previous.jump ? previous : undefined;
+  const editing = saved ?? (previous?.key === "" ? previous : undefined);
   let active: State = {
     key, cursors: saved?.cursors ?? [], build: saved?.build ?? carry?.build,
     world: saved?.world ?? carry?.world, spatial: saved?.spatial, onlyVisible: saved?.onlyVisible,
+    filtersOpen: editing?.filtersOpen, filterIndex: editing?.filterIndex,
   };
   const session = new AbortController();
   let request: AbortController | undefined;
@@ -342,9 +425,11 @@ export function mountMap(host: HTMLElement, options: MapOptions) {
   method.value = filter.get("method") ?? "";
   const type = node("select");
   type.setAttribute("aria-label", t("物品类型", "Item type"));
-  type.append(new Option(t("全部物品类型", "All item types"), ""));
+  if (owner === "eldenring") {
+    for (const [key, label] of Object.entries(lootOptions())) type.append(new Option(label, "loot:" + key));
+  } else type.append(new Option(t("全部物品类型", "All item types"), ""));
   for (const key of itemTypes) type.append(new Option(entryTypeLabel(key), key));
-  type.value = filter.get("entity_type") ?? "";
+  type.value = filter.get("entity_type") ?? (owner === "eldenring" ? "loot:" + (apiFilter.get("loot") ?? "all") : "");
   const edition = node("select");
   edition.setAttribute("aria-label", t("物品归属", "Item scope"));
   edition.append(new Option(t("本篇与 DLC", "All content"), ""));
@@ -366,13 +451,22 @@ export function mountMap(host: HTMLElement, options: MapOptions) {
   submit.type = "submit";
   const reset = link(mode === "routes" ? "#/map" : "#/map?view=" + mode, t("重置", "Reset"));
   const location = node("select");
+  const fields = [region, type, edition, method, location];
   const fillLabels = (items: MapRoutes["text_locations"] = []) => {
     const selected = filter.get("location") ?? "";
     location.replaceChildren(new Option(t("全部指引地名", "All location labels"), ""));
-    for (const item of items) location.append(new Option(`${item.name} (${item.article_total})`, item.name));
+    for (const item of items) location.append(new Option(item.name, item.name));
     if (selected && !items.some(v => v.name === selected)) location.append(new Option(selected, selected));
     location.value = selected;
   };
+  if (savedMode) {
+    const all = link("#/map?saved=all", t("全部收藏", "All saved"));
+    const pending = link("#/map?saved=pending", t("待收集", "Wanted"));
+    for (const target of [routes, all, pending]) target.dataset.routeKey = target.hash;
+    routes.removeAttribute("aria-current");
+    (savedMode === "pending" ? pending : all).setAttribute("aria-current", "page");
+    nav.replaceChildren(routes, all, pending);
+  }
   if (guide) {
     form.classList.add("map-filter--guide");
     form.append(text);
@@ -385,18 +479,30 @@ export function mountMap(host: HTMLElement, options: MapOptions) {
     if (byName) form.append(method);
     form.append(submit, reset);
   } else {
-    const count = [region, type, edition, method].filter(select => select.value).length;
+    const count = [region, edition, method].filter(select => select.value).length
+      + Number(!compact && !!type.value && type.value !== "loot:all");
     const filters = button(t("筛选", "Filters") + (count ? " · " + count : ""), () => {
-      filters.setAttribute("aria-expanded", String(form.classList.toggle("map-filter--open")));
+      const open = form.classList.toggle("map-filter--open");
+      filters.setAttribute("aria-expanded", String(open));
+      active = { ...active, filtersOpen: open, filterIndex: undefined };
+      write(active);
     });
+    form.onkeydown = e => {
+      if (e.key !== "Escape" || e.defaultPrevented || !active.filtersOpen || e.target === text) return;
+      e.preventDefault();
+      filters.click();
+      filters.focus({ preventScroll: true });
+    };
     filters.className = "map-filter-more button button--quiet";
-    filters.setAttribute("aria-expanded", "false");
+    const expanded = !!active.filtersOpen;
+    form.classList.toggle("map-filter--open", expanded);
+    filters.setAttribute("aria-expanded", String(expanded));
     const search = node("div", undefined, "map-search");
     text.name = "query";
     search.append(text);
     form.append(search, region, type, edition, method, submit, filters, reset);
   }
-  const apply = () => {
+  const apply = (event?: Event) => {
     const next = keep(filter, ...targets, "within_m");
     if (!guide && !graceId && text.value.trim() !== (filter.get("q") ?? "")) {
       for (const target of targets) next.delete(target);
@@ -409,21 +515,33 @@ export function mountMap(host: HTMLElement, options: MapOptions) {
     if (mode !== "routes") next.set("view", mode);
     if (text.value.trim()) next.set("q", text.value.trim());
     if (method.value) next.set("method", method.value);
-    if (type.value) next.set("entity_type", type.value);
+    if (type.value.startsWith("loot:")) {
+      const view = type.value.slice(5);
+      const chosen = event?.currentTarget === type || filter.has("loot");
+      const newSearch = text.value.trim() !== (filter.get("q") ?? "");
+      if (chosen && !(view === "compact" && newSearch)) next.set("loot", view);
+    } else if (type.value) next.set("entity_type", type.value);
     if (edition.value) next.set("scope", edition.value);
     if (region.value === groupOption) setMapRegions(next, selectedRegions);
     else if (region.value) next.set("region", region.value);
-    navigate(retainView(next));
+    if (event?.currentTarget instanceof HTMLSelectElement) {
+      write({ ...active, filterIndex: fields.indexOf(event.currentTarget) });
+      navigate(retainView(next), "filters");
+    } else navigate(retainView(next));
   };
   form.onsubmit = e => { e.preventDefault(); apply(); };
-  location.onchange = method.onchange = region.onchange = type.onchange = edition.onchange = apply;
+  for (const field of fields) field.onchange = apply;
   const scope = node("div", undefined, "map-scope");
   const points = node("div", undefined, "map-points");
-  const result = node("div", undefined, "map-results");
+  const result = node("section", undefined, "map-results");
+  result.tabIndex = -1;
+  result.setAttribute("aria-label", places ? t("地点", "Places")
+    : graces ? t("赐福参照", "Sites of Grace") : t("获取方式", "How to obtain"));
   const world = node("div", undefined, "map-overview");
   const rail = node("div", undefined, "map-rail");
   const resultsOnMap = node("section", undefined, "map-matches");
   const drawWorld = !guide;
+  const loadingStatus = drawWorld ? mapLoading(host) : undefined;
   const browse = node("div", undefined, "map-browse");
   browse.classList.toggle("has-region", mode === "routes" && !graceId && (filter.has("region") || multiRegion));
   if (drawWorld) {
@@ -441,18 +559,34 @@ export function mountMap(host: HTMLElement, options: MapOptions) {
     shell.append(nav);
     if (graceId || graces) shell.append(intro);
   }
-  shell.append(form, scope, points, browse);
+  if (!savedMode) shell.append(form);
+  shell.append(scope, points, browse);
   host.replaceChildren(shell);
+  if (document.activeElement === document.body && Number.isInteger(active.filterIndex) && !saved?.focus && !saved?.reading) {
+    fields[active.filterIndex!]?.focus({ preventScroll: true });
+  }
 
   const state = (message: string, retry?: () => void) => {
     result.replaceChildren(node("p", message));
     if (retry) result.append(button(t("重试", "Retry"), retry));
   };
+  const showResults = (collapseMap = false) => {
+    if (collapseMap) world.querySelector<HTMLButtonElement>(".world-full .world-expand")?.click();
+    result.focus({ preventScroll: true });
+    result.scrollIntoView?.({ block: "start", behavior: "instant" });
+  };
   const shown = (data: MapRoutes | MapPlaces | MapGraces, signal: AbortSignal) => {
     scope.replaceChildren();
+    if (savedMode) {
+      const jump = button(t("查看收藏获取线索", "View saved clues"), () => showResults(true), "text-link map-item-all");
+      const back = link("#/saved", t("我的收藏", "My saves"));
+      back.dataset.routeKey = "saved";
+      scope.append(jump, back);
+      return;
+    }
     if (pendingDistance) scope.append(node("p", t(
-      `选择赐福后，按直线 ${pendingDistance} 米筛选。下方数量含所有距离。`,
-      `Choose a Site of Grace to filter within ${pendingDistance} m. Counts include all distances.`,
+      `当前列表不限距离。选择赐福后，按直线 ${pendingDistance} 米筛选。`,
+      `The current list includes all distances. Choose a Site of Grace to filter within ${pendingDistance} m.`,
     )));
     if ("regions" in data && graceId) {
       const ref = data.items[0]?.grace_refs?.find(item => item.id === graceId);
@@ -551,11 +685,52 @@ export function mountMap(host: HTMLElement, options: MapOptions) {
     return bar;
   };
   let worldBuild: string | undefined;
-  let disposeWorld: (() => void) | undefined;
+  let disposeWorld: ReturnType<typeof mountWorldAtlas> | undefined;
+  const removed = new Map<string, SavedItem>();
+  const saveItem = library && ((row: RouteClue | Landmark) => {
+    const id = row.entity_id, build = active.build;
+    const item: SavedItem = { kind: "entry", id, label: displayEntryNames(row.name, row.name_en).primary, entryType: row.entity_type };
+    const control = savedToggle(library, owner, () => ({ ...removed.get(id), ...item }));
+    control.addEventListener("click", event => {
+      if (session.signal.aborted || !control.isConnected || api.datasetId !== owner || active.build !== build) {
+        return event.stopPropagation();
+      }
+      // Re-saving from another card on this map must keep the note and progress.
+      if (library.has(owner, item)) {
+        const current = library.list(owner).find(entry => entry.kind === "entry" && entry.id === id);
+        if (current) removed.set(id, current);
+      }
+    }, true);
+    return control;
+  });
+  if (library) {
+    const refresh = () => {
+      if (api.datasetId !== owner) return;
+      const held = document.activeElement;
+      const match = resultsOnMap.contains(held) && held?.closest("li")?.querySelector("a")?.dataset.routeKey;
+      for (const control of shell.querySelectorAll(".save-control")) control.dispatchEvent(new Event("refreshsaved"));
+      disposeWorld?.refreshSaved?.();
+      if (match && held && !held.isConnected) {
+        const same = matchRows.get(match.slice("match/".length))?.querySelector<HTMLElement>(held.tagName);
+        (same ?? resultsOnMap.querySelector("button") ?? world.querySelector<HTMLElement>(savedMode ? ".world-viewport" : ".world-kind"))?.focus();
+      }
+      if (savedMode && active.build) void load([], false, true);
+    };
+    shell.addEventListener("savedchange", refresh, { signal: session.signal });
+    window.addEventListener("storage", event => {
+      const prefix = ":" + encodeURIComponent(owner) + ":entry:";
+      if (!event.key) removed.clear();
+      else if (event.key.includes(prefix)) removed.delete(event.key.split(prefix)[1]!);
+      else return;
+      refresh();
+    }, { signal: session.signal });
+  }
   let matches: Landmark[] = [];
-  if (drawWorld && mode === "routes" && !graceId) {
+  let filteredPins: () => readonly Landmark[] = () => matches;
+  if (!savedMode && drawWorld && mode === "routes" && !graceId) {
     const close = attachSuggestions(form, api, [owner], () => [], item => {
       const params = keep(filter, ...sharedFilters);
+      if (params.get("loot") === "compact") params.delete("loot");
       if (item.type === "location") {
         const site = matches.find(row => row.entity_id === item.id);
         if (site?.grace_id) params.set("grace_id", site.grace_id);
@@ -570,57 +745,83 @@ export function mountMap(host: HTMLElement, options: MapOptions) {
     session.signal.addEventListener("abort", close, { once: true });
   }
   let focusPoint: ((point: Landmark) => void) | undefined;
+  let highlight: ((point?: Landmark) => void) | undefined;
+  const matchRows = new Map<string, HTMLLIElement>();
+  let highlightedRow: HTMLLIElement | undefined;
   let lastMatches: string | undefined;
-  let direction = new Map<Landmark, string>();
+  let hints = new Map<Landmark, string>();
   function limitView(value: boolean) {
     active = { ...active, onlyVisible: value };
     write(active);
   }
   let latestRows: Landmark[] = [];
-  function displayMatches(rows: Landmark[], detailed: boolean, kind: string, focus = false) {
+  function displayMatches(rows: Landmark[], detailed: boolean, kind: string, focus = false, expanded = false) {
     latestRows = rows;
-    const search = filter.has("q") || filter.has("entity_id") || filter.has("place_id");
-    if (focus && search && matches.length > 1) limitView(true);
-    const all = search && (!active.onlyVisible || matches.length === 1);
-    const visible = all ? (kind === "all" ? matches : matches.filter(row => row.kind === kind)) : detailed ? rows : [];
-    const state = kind + (all ? "*" : "") + visible.map(pointKey).join("|");
+    const pins = filteredPins();
+    const search = !!savedMode || filter.has("q") || filter.has("entity_id") || filter.has("place_id");
+    const multiple = (savedMode ? pins : matches).length > 1;
+    if (focus && search && multiple) limitView(true);
+    const all = search && (!active.onlyVisible || !multiple);
+    const visible = all ? pins : detailed ? rows : [];
+    const empty = !visible.length && (!search || !pins.length);
+    const state = empty ? "" : kind + (all ? "*" : "") + (expanded ? "+" : "") + visible.map(pointKey).join("|");
     if (state === lastMatches && !focus) return;
+    let limit = (!lastMatches && saved?.build === worldBuild && saved?.matchCount) || 12;
     lastMatches = state;
+    matchRows.clear();
+    highlightedRow = undefined;
     resultsOnMap.replaceChildren();
-    if (!visible.length && (!search || !matches.length || kind === "off")) return;
-    const heading = node("h3", (all ? t("匹配标记", "Matching pins") : t("视野内", "In view")) + " · " + visible.length);
-    if (search && matches.length > 1) {
-      const toggle = button(all ? t("只看图内", "In view") : t("所有匹配", "All matches"), () => {
+    if (empty) return;
+    const view = expanded ? t("展开时视野", "Expanded view") : t("视野内", "In view");
+    const heading = node("h3", all ? t("匹配标记", "Matching pins") : view);
+    if (search && multiple) {
+      const toggle = button(all ? view : t("所有匹配", "All matches"), () => {
         limitView(all);
-        displayMatches(latestRows, detailed, kind);
+        displayMatches(latestRows, detailed, kind, false, expanded);
         resultsOnMap.querySelector("button")?.focus({ preventScroll: true });
       });
       toggle.className = "text-link";
       heading.append(toggle);
     }
     const list = node("ul");
-    const more = button(t("显示更多标记", "More pins"), append);
-    function append() {
+    const more = button(t("显示更多标记", "More pins"), () => append(true));
+    function append(moveFocus = false) {
       const i = list.childElementCount;
-      for (const point of visible.slice(i, i + 12)) {
+      for (const point of visible.slice(i, limit)) {
         const row = node("li");
-        const locate = button(pointTitle(point), () => focusPoint?.(point));
+        const key = pointKey(point);
+        matchRows.set(key, row);
+        const name = pointTitle(point);
+        const locate = button("", () => focusPoint?.(point));
         locate.dataset.kind = point.kind;
-        locate.dataset.routeKey = "focus/" + pointKey(point);
+        const entry = link(entryHash(point.entity_id), t("词条", "Entry"));
+        entry.dataset.routeKey = "match/" + key;
+        entry.onfocus = locate.onfocus = row.onmouseenter = () => highlight?.(point);
+        entry.onblur = locate.onblur = row.onmouseleave = () => highlight?.();
         const area = point.layer === "M10" ? t("幽影之地", "Shadow") : point.layer === "M01" ? t("地下", "Underground") : t("地表", "Surface");
         const regionName = [...region.options].find(o => o.value === point.region)?.textContent;
-        const hint = point.named_only ? (point.named_references?.every(ref => ref.evidence_scope === "article")
+        const context = hints.get(point);
+        const source = point.named_only ? (point.named_references?.every(ref => ref.evidence_scope === "article")
           ? t("地点关联", "Linked") : t("文字提及", "Mention"))
-          : regionName || [area, direction.get(point)].filter(Boolean).join(" · ");
-        locate.setAttribute("aria-label", t("定位", "Locate ") + pointTitle(point) + " · " + hint);
-        row.append(locate, node("small", hint),
-          link(entryHash(point.entity_id), t("词条", "Entry")));
+          : point.disambiguation_hint ? "" : regionName || area;
+        const hint = [source, context].filter(Boolean).join(" · ");
+        const label = node("span", name);
+        label.append(node("small", hint));
+        locate.append(label);
+        const caption = [typeName(point), name, hint].join(" · ");
+        entry.setAttribute("aria-label", entry.textContent + " · " + caption);
+        locate.setAttribute("aria-label", t("定位", "Locate ") + caption);
+        row.append(locate, entry);
         row.title = typeName(point) + " · " + area;
         list.append(row);
       }
-      more.hidden = list.childElementCount >= visible.length;
-      if (i) list.scrollTop = (list.children[i] as HTMLElement).offsetTop - (list.firstElementChild as HTMLElement).offsetTop;
+      more.hidden = limit >= visible.length;
+      limit += 12;
+      if (moveFocus) list.children[i]?.querySelector("button")?.focus();
     }
+    list.onscroll = () => {
+      if (!more.hidden && list.scrollTop > 0 && list.scrollTop + list.clientHeight >= list.scrollHeight - 48) append();
+    };
     append();
     resultsOnMap.append(heading, list, more);
     if (focus) {
@@ -638,28 +839,28 @@ export function mountMap(host: HTMLElement, options: MapOptions) {
     if (!worldBuild) assets = undefined;
     previewView = undefined;
   }
-  function readWorld() {
-    const pins = new URLSearchParams(filter);
+  function readWorld(signal: AbortSignal) {
+    const pins = new URLSearchParams(apiFilter);
     const itemSearch = !places && !graces && filter.has("q");
     if (itemSearch) {
       pins.set("item_q", filter.get("q")!);
       pins.delete("q");
     }
-    const sites = new URLSearchParams(filter);
+    const sites = new URLSearchParams(apiFilter);
     if (places && !sites.has("entity_type")) sites.set("entity_type", "location");
     const sheet = worldRequest("basemap");
     const loading = world.querySelector(".map-loading");
     // Cold route assembly can take seconds. Keep the map usable without joining any unverified pins.
     const timer = window.setTimeout(async () => {
       const basemap = await sheet;
-      if (session.signal.aborted || api.datasetId !== owner || loading?.parentElement !== world
+      if (signal.aborted || api.datasetId !== owner || loading?.parentElement !== world
         || !isMapSheetSet(basemap) || (active.build && active.build !== basemap.build_id)) return;
       disposeWorld = mountWorldAtlas(world, {
         regions: [], basemap, loading: true, signal: session.signal, initial: active.world,
         select: () => {}, save: view => { previewView = { ...view, selected: filter.get("region") ?? undefined }; },
       });
     }, 220);
-    session.signal.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
+    signal.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
     return Promise.all([
       sheet,
       graces || graceId ? undefined : worldRequest("landmarks", sites),
@@ -668,11 +869,11 @@ export function mountMap(host: HTMLElement, options: MapOptions) {
     ]);
   }
   let assets: ReturnType<typeof readWorld> | undefined;
-  async function showWorld(data: MapRoutes | MapGraces | MapPlaces, signal: AbortSignal) {
+  async function showWorld(data: MapRoutes | MapGraces | MapPlaces, signal: AbortSignal, returning?: AbortSignal) {
     if (worldBuild === data.build_id) return;
     let overview: Pick<MapRoutes, "regions"> = "regions" in data ? data : { regions: [] };
     if (!("regions" in data) || filter.has("region") || multiRegion) {
-      const params = "regions" in data ? new URLSearchParams(filter) : new URLSearchParams();
+      const params = "regions" in data ? new URLSearchParams(apiFilter) : new URLSearchParams();
       params.delete("region");
       params.delete("regions");
       params.set("limit", "1");
@@ -691,60 +892,74 @@ export function mountMap(host: HTMLElement, options: MapOptions) {
     const names = basemap && positions(named, basemap, true);
     const combined = [...(refs ?? []), ...(names ?? []), ...(near ?? [])];
     matches = [...new Map(combined.filter(row => !places || row.kind === "place").map(row => [pointKey(row), row])).values()];
-    direction = directions(matches);
+    hints = pointHints(matches);
     fillRegions(overview.regions);
     worldBuild = data.build_id;
-    const hadFocus = world.contains(document.activeElement);
-    disposeWorld?.();
-    world.replaceChildren();
-    if (!overview.regions.length && !basemap) return;
     if (basemap && previewView?.revision === basemap.revision) {
       active = { ...active, world: previewView };
       write(active);
     }
     previewView = undefined;
-    disposeWorld = mountWorldAtlas(world, {
-      regions: overview.regions, selected: filter.get("region"), selectedRegions, initial: active.world, signal: session.signal,
-      basemap, points: matches, query: filter.get("q") ?? undefined,
-      itemName: "regions" in data && !graceId && data.article_total === 1 && data.items[0]
+    const pinFilters = keep(apiFilter, ...sharedFilters);
+    if (pendingDistance) pinFilters.set("within_m", pendingDistance);
+    const standalone = !targets.some(field => filter.has(field)) && (!filter.has("q") || places || graces);
+    const atlas: WorldAtlasOptions = {
+      regions: savedMode ? [] : overview.regions, selected: filter.get("region"), selectedRegions, initial: active.world, signal: session.signal,
+      full: saved?.build === data.build_id && saved.full,
+      basemap, points: matches, hints, query: filter.get("q") ?? undefined,
+      pinFilters,
+      preview: standalone ? (panel, point, signal) => {
+        void previewPin(api, panel, point, pinFilters, data.build_id, signal, saved, returning);
+      } : undefined,
+      itemName: !savedMode && "regions" in data && !graceId && data.article_total === 1 && data.items[0]
         ? displayEntryNames(data.items[0].name, data.items[0].name_en).primary : undefined,
-      filtered: graces || places || [...filter.keys()].some(key => key !== "region" && key !== "regions"),
-      bind: fn => { focusPoint = fn; }, onView: displayMatches,
-      save: state => {
+      filtered: graces || places || [...filter.keys()].some(key => key !== "region" && key !== "regions"
+        && (key !== "loot" || !["all", "compact"].includes(filter.get(key)!))),
+      bookmarks: library && saveItem ? {
+        toggle: saveItem, view: savedMode,
+        ids: pending => new Set(library.list(owner).filter(item => item.kind === "entry" && !(pending && item.completed)).map(item => item.id)),
+      } : undefined,
+      bind: (focus, show, pins) => { focusPoint = focus; highlight = show; filteredPins = pins; }, onView: displayMatches,
+      onHighlight: key => {
+        const row = key ? matchRows.get(key) : undefined;
+        if (row === highlightedRow) return;
+        highlightedRow?.classList.remove("world-highlight");
+        highlightedRow = row;
+        row?.classList.add("world-highlight");
+      },
+      save: (state, zooming) => {
         active = { ...active, world: state };
-        write(active);
+        if (!zooming) write(active);
       },
       select: id => {
-        if (filter.get("region") === id) {
-          result.querySelector("h2")?.focus();
-          return;
-        }
+        if (filter.get("region") === id) return showResults(true);
         write({ ...active, focus: "index/" + id, y: window.scrollY });
         selectRegions([id]);
       },
       searchVisible: ids => {
         if (!ids.length || session.signal.aborted || api.datasetId !== owner) return;
         if ((selectedRegions.length && [...selectedRegions].sort().join("|") === ids.join("|"))
-          || (ids.length === 1 && filter.get("region") === ids[0])) {
-          result.querySelector("h2")?.focus();
-          return;
-        }
+          || (ids.length === 1 && filter.get("region") === ids[0])) return showResults(true);
         const world = active.world && ids.length === 1 ? { ...active.world, selected: ids[0] } : active.world;
         write({ ...active, world, focus: "world-visible", y: window.scrollY });
         selectRegions(ids);
       },
-    });
+    };
+    if (disposeWorld?.complete?.(atlas)) return;
+    const hadFocus = world.contains(document.activeElement);
+    disposeWorld?.();
+    disposeWorld = mountWorldAtlas(world, atlas);
     if (hadFocus) world.querySelector<HTMLElement>(".world-viewport")?.focus({ preventScroll: true });
   }
   async function showMarkers(build: string, signal: AbortSignal, restore: boolean) {
     const openItem = options.openItem;
     if (!openItem || !options.markersAvailable || mode !== "routes" || graceId || multiRegion) return;
     try {
-      const [module, data] = await Promise.all([import("./points"), api.mapPoints(filter, build, signal)]);
+      const data = await api.mapPoints(apiFilter, build, signal);
       if (signal.aborted || api.datasetId !== owner || data.build_id !== build || data.availability !== "available") return;
       let timer: ReturnType<typeof setTimeout> | undefined;
       signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
-      module.showPoints(points, data, active.spatial, state => {
+      showPoints(points, data, active.spatial, state => {
         if (signal.aborted) return;
         active.spatial = state;
         clearTimeout(timer);
@@ -771,11 +986,46 @@ export function mountMap(host: HTMLElement, options: MapOptions) {
       );
     }
   }
-  async function load(cursors: string[], restore = false) {
-    if (guide && (mode !== "routes" || ["regions", "region", "place_id", "grace_id", "within_m", "scope"].some(k => query.has(k))
+  // The route API accepts one entity at a time. Page the local ids, never the global clue list.
+  const savedSize = 5;
+  async function savedClues(build_id: string, signal: AbortSignal) {
+    const entries = library!.list(owner).filter(item => item.kind === "entry" && (savedMode !== "pending" || !item.completed)
+      && (!item.entryType || itemTypes.some(type => type === item.entryType))
+      && item.id.length <= 256 && /^er:[a-z0-9_]+:[a-z0-9._:-]+$/i.test(item.id));
+    const page = Math.max(0, Math.min(Number.isSafeInteger(active.savedPage) ? active.savedPage! : 0, Math.ceil(entries.length / savedSize) - 1));
+    const batch = entries.slice(page * savedSize, (page + 1) * savedSize);
+    let failed = false;
+    const article_route_totals: Record<string, number> = {};
+    const rows = await Promise.all(batch.map(async ({ id }) => {
+      const params = new URLSearchParams({ entity_id: id, limit: "1", group_by: "article", offers: "distinct" });
+      const data = await api.mapPage("routes", params, signal).catch(() => undefined);
+      const row = data?.items[0];
+      if (!data || data.dataset_id !== owner || data.build_id !== build_id || data.availability === "no_data"
+        || row && row.entity_id !== id) {
+        failed = true;
+        return;
+      }
+      article_route_totals[id] = data.total;
+      return row;
+    }));
+    return { build_id, page, total: entries.length, failed, article_route_totals, items: rows.filter(row => !!row) };
+  }
+  async function load(cursors: string[], restore = false, quiet = false) {
+    if (query.has("saved") && !savedMode) {
+      state(t("此处无法查看收藏地图。", "Saved map unavailable here."));
+      result.append(link("#/saved", t("我的收藏", "My saves")));
+      return;
+    }
+    if (guide && (mode !== "routes" || ["regions", "region", "place_id", "grace_id", "within_m", "scope", "loot"].some(k => query.has(k))
       || (!byName && query.has("location")))) {
       state(t("这份指引没有对应的地点或范围。", "This guide does not cover the selected area or location."));
       result.append(link("#/map", t("查看全部获取指引", "View all instructions")));
+      return;
+    }
+    if (query.has("loot") && (query.has("entity_type") || query.getAll("loot").length !== 1
+      || !Object.hasOwn(lootOptions(), query.get("loot")!))) {
+      state(t("物品筛选无效，请重新选取。", "Invalid item filter. Choose again."));
+      result.append(link(reset.hash, t("清除筛选", "Clear filters")));
       return;
     }
     if (!validMapRegionQuery(query, mode)) {
@@ -788,22 +1038,51 @@ export function mountMap(host: HTMLElement, options: MapOptions) {
     points.replaceChildren();
     const current = request = new AbortController();
     const { signal } = current;
-    const params = new URLSearchParams(filter);
-    params.set("limit", String(PAGE_SIZE));
+    const preview = saved?.full && saved.focus?.startsWith("preview/");
+    const returning = restore && (preview || saved?.reading || saved?.focus && saved.openRoutes?.length)
+      ? new AbortController() : null;
+    const stop = () => returning?.abort();
+    let timer = 0;
+    if (returning) {
+      signal.addEventListener("abort", stop, { once: true });
+      for (const type of ["pointerdown", "wheel", "touchstart", "keydown", "change", "submit"]) {
+        window.addEventListener(type, stop, { capture: true, passive: true, signal: returning.signal });
+      }
+    }
+    const params = new URLSearchParams(apiFilter);
+    params.set("limit", savedMode ? "1" : String(PAGE_SIZE));
     if (grouped) params.set("group_by", "article");
-    if (cursors.length) params.set("cursor", cursors.at(-1)!);
+    if (owner === "eldenring" && mode === "routes" && !graceId && !filter.has("route_id") && !filter.has("acquisition_id")) {
+      params.set("offers", "distinct");
+    }
+    if (!savedMode && cursors.length) params.set("cursor", cursors.at(-1)!);
+    if (quiet && result.contains(document.activeElement)) result.focus({ preventScroll: true });
     result.setAttribute("aria-busy", "true");
     state(t("正在整理地点线索…", "Loading locations…"));
-    if (drawWorld && !assets) {
-      world.replaceChildren(node("div", t("正在载入地图…", "Loading map…"), "map-loading"));
-      assets = readWorld();
+    if (loadingStatus && !assets) {
+      world.replaceChildren(loadingStatus);
+      assets = readWorld(signal);
     }
     try {
       const data = await api.mapPage(mode, params, signal);
       if (signal.aborted || api.datasetId !== owner) return;
+      if (data.dataset_id !== owner) throw new Error();
+      if (worldBuild && (worldBuild !== data.build_id || data.availability === "no_data")) {
+        disposeWorld?.();
+        worldBuild = lastMatches = undefined;
+        resultsOnMap.replaceChildren();
+        matchRows.clear();
+        matches = [];
+        filteredPins = () => matches;
+        focusPoint = undefined;
+        assets = cursors.length || data.availability === "no_data" ? undefined : readWorld(signal);
+      }
       if (active.build && active.build !== data.build_id && cursors.length) return void load([]);
       const same = active.build === data.build_id;
+      if (!same) removed.clear();
       active = { key, cursors, build: data.build_id, spatial: same ? active.spatial : undefined,
+        savedPage: same && savedMode ? restore ? saved?.savedPage : active.savedPage : undefined,
+        filtersOpen: active.filtersOpen, filterIndex: active.filterIndex,
         openRoutes: same && restore && Array.isArray(saved?.openRoutes) ? saved.openRoutes : [],
         world: same ? active.world : undefined, onlyVisible: same && active.onlyVisible };
       write(active);
@@ -813,33 +1092,37 @@ export function mountMap(host: HTMLElement, options: MapOptions) {
         state(t("此版没有可用的地点索引。", "No location index for this edition."));
         return;
       }
+      const clues = savedMode ? savedClues(data.build_id, signal) : undefined;
       if (guide) {
         if (byName && "regions" in data) fillLabels(data.text_locations);
-      } else if (drawWorld) await showWorld(data, signal);
+      } else if (drawWorld) await showWorld(data, signal, returning?.signal);
       if (signal.aborted || api.datasetId !== owner) return;
-      shown(data, signal);
-      if (!guide && data.total && data.marker_status === "verified_subset") void showMarkers(data.build_id, signal, restore);
-      const status = "regions" in data
-        ? t(`${data.article_total} 篇词条 · ${data.total} 条获取线索`, enCount(data.article_total, "entry", "entries") + " · " + enCount(data.total, "clue"))
-        : "article_total" in data
-        ? t(`${data.total} 处赐福参照 · ${data.article_total} 篇词条 · ${data.route_total} 条线索`,
-          enCount(data.total, "grace reference") + " · " + enCount(data.article_total, "entry", "entries") + " · " + enCount(data.route_total, "clue"))
-        : t(`${data.total} 个地点 · ${data.route_total} 条线索`, enCount(data.total, "place") + " · " + enCount(data.route_total, "clue"));
-      const heading = node("h2", status);
-      heading.tabIndex = -1;
-      heading.setAttribute("role", "status");
-      const pageTotal = "article_route_totals" in data && data.article_route_totals ? data.article_total : data.total;
+      if (!savedMode || !scope.childElementCount) shown(data, signal);
+      if (!savedMode && !guide && data.total && data.marker_status === "verified_subset") void showMarkers(data.build_id, signal, restore);
+      const collection = clues && await clues;
+      if (signal.aborted || api.datasetId !== owner) return;
+      if (collection) {
+        active.savedPage = collection.page;
+        write(active);
+      }
+      const pageTotal = collection?.total ?? ("article_route_totals" in data && data.article_route_totals ? data.article_total : data.total);
+      const page = collection?.page ?? cursors.length;
+      const pages = Math.ceil(pageTotal / (savedMode ? savedSize : PAGE_SIZE));
+      const turn = (next: boolean) => {
+        if (!collection) return void load(next ? [...cursors, data.next_cursor!] : cursors.slice(0, -1));
+        active.savedPage = page + (next ? 1 : -1);
+        void load([]);
+      };
       const paging = () => {
         const actions = node("div", undefined, "map-pages");
-        const prev = button(t("上一页", "Previous"), () => void load(cursors.slice(0, -1)));
-        prev.disabled = !cursors.length;
-        const next = button(t("下一页", "Next"), () => void load([...cursors, data.next_cursor!]));
-        next.disabled = !data.next_cursor;
-        actions.append(prev, node("span", `${cursors.length + 1} / ${Math.ceil(pageTotal / PAGE_SIZE)}`), next);
+        const prev = button(t("上一页", "Previous"), () => turn(false));
+        prev.disabled = !page;
+        const next = button(t("下一页", "Next"), () => turn(true));
+        next.disabled = collection ? page + 1 >= pages : !data.next_cursor;
+        actions.append(prev, node("span", `${page + 1} / ${pages}`), next);
         return actions;
       };
       const top = node("div", undefined, "map-result-head");
-      top.append(heading);
       if (canGroup && "regions" in data && (data.total > data.article_total || !grouped)) {
         const toggles = node("div", undefined, "map-grouping");
         const all = new URLSearchParams(filter);
@@ -852,25 +1135,35 @@ export function mountMap(host: HTMLElement, options: MapOptions) {
         toggles.append(items, clues);
         top.append(toggles);
       }
-      const many = pageTotal > PAGE_SIZE;
+      const many = pages > 1;
       if (many) top.append(paging());
-      result.replaceChildren(top);
+      result.replaceChildren();
+      if (top.childElementCount) result.append(top);
       if (multiRegion || ("regions" in data && filter.has("region"))) result.prepend(selectionBar());
-      if (data.total) {
+      if (collection) {
+        result.prepend(node("p", t("按收藏物品分页，仅列有来源的物品。每件先显示一条线索，无地图参照也可查看。",
+          "Paged by saved item. Only items with sources appear, one clue each, even without a pin."), "map-group-hint"));
+        if (collection.failed) result.append(button(t("部分来源未核实，重试", "Retry unverified sources"), () => void load([])));
+      }
+      if (collection ? collection.items.length : data.total) {
         if (!drawWorld && "article_route_totals" in data && data.article_route_totals && data.total > data.article_total) {
           result.append(node("p", graceId
             ? t("每件物品先列最近的一条线索，可查看该物品的其余来源。", "One nearest clue per item. Open all its clues to see other sources.")
             : t("每件物品先列一条线索，可查看该物品在当前筛选下的全部来源。", "One clue per item. Open all its clues to see every source matching the filters."),
           "map-group-hint"));
         }
-        result.append("regions" in data ? routeList(data, filter, options, signal)
+        result.append("regions" in data ? routeList(collection ?? data, filter, options, signal, saveItem)
           : "article_total" in data ? graceList(data, pendingDistance ? query : filter) : placesList(data, filter));
-        if (matches.length && focusPoint) {
+        if (collection || matches.length && focusPoint) {
           for (const entry of result.querySelectorAll<HTMLElement>(".map-clues__item, .map-places > li > a")) {
-            const point = locateEntry(matches, entry.dataset.routeKey!, "regions" in data ? data.items : []);
+            const id = entry.dataset.routeKey!;
+            const point = locateEntry(collection ? filteredPins() : matches, id, !collection && "regions" in data ? data.items : []);
+            if (collection && !point && !matches.some(p => p.entity_id === id)) {
+              entry.after(node("small", t("暂无地图参照", "No map reference"), "muted"));
+            }
             if (!point) continue;
             const caption = point.kind === "grace" ? t("定位赐福", "Locate grace")
-              : point.kind === "place" ? t("定位地点", "Locate place") : t("图上定位", "Locate");
+              : point.kind === "place" ? t("定位地点", "Locate place") : t("定位参照", "Locate reference");
             const locate = button(caption, () => focusPoint?.(point));
             locate.setAttribute("aria-label", caption + " · " + pointTitle(point));
             locate.className = "text-link map-locate";
@@ -879,9 +1172,16 @@ export function mountMap(host: HTMLElement, options: MapOptions) {
         }
         const showOnly = restore && !saved && (filter.has("route_id") || filter.has("acquisition_id"));
         for (const panel of result.querySelectorAll<HTMLDetailsElement>(".map-route-detail[data-route-id]")) {
-          if (showOnly || active.openRoutes?.includes(panel.dataset.routeId!)) panel.open = true;
+          if (showOnly || active.openRoutes?.includes(panel.dataset.routeId!)) {
+            const menus = panel.closest<HTMLDetailsElement>(".map-pending-menus");
+            if (menus) menus.open = true;
+            panel.open = true;
+          }
         }
         if (many) result.append(paging());
+      } else if (collection) {
+        result.append(node("p", pageTotal ? t("本页暂无已核实的获取线索。", "No verified clues on this page.")
+          : t("暂无符合的收藏物品。", "No matching saved items.")));
       } else if (matches.length) {
         result.replaceChildren(node("p", t("仅有地图标记，暂无关联的获取线索。", "Map markers only. No linked acquisition clues."), "muted"));
       } else {
@@ -911,21 +1211,48 @@ export function mountMap(host: HTMLElement, options: MapOptions) {
         }).catch(() => {});
       }
       if (restore && saved?.build === data.build_id) {
-        if (saved.focus) {
-          const focus = [...shell.querySelectorAll<HTMLElement>("[data-route-key]")].find(el => el.dataset.routeKey === saved.focus);
-          const group = focus?.closest<HTMLDetailsElement>(".map-other-graces");
-          if (group) group.open = true;
-          focus?.focus({ preventScroll: true });
+        if (savedMode && document.activeElement !== document.body) return;
+        const position = () => {
+          rail.scrollTop = saved.listY ?? 0;
+          if (typeof saved.y === "number" && Number.isFinite(saved.y)) window.scrollTo({ top: saved.y, behavior: "instant" });
+        };
+        const target = saved.reading ?? saved.focus;
+        const link = target ? [...shell.querySelectorAll<HTMLElement>("[data-route-key]")]
+          .find(el => el.dataset.routeKey === target) : undefined;
+        const focus = link ?? (saved.full && (target?.startsWith("pin") || preview) && document.activeElement === document.body
+          ? world.querySelector<HTMLElement>(".world-full .world-viewport") : null);
+        if (returning && (!focus || returning.signal.aborted || shell.contains(document.activeElement))) return;
+        const group = focus?.closest<HTMLDetailsElement>(".map-other-graces, .map-pending-menus");
+        if (group) group.open = true;
+        const panel = focus?.closest(".world-panel, .map-matches ul");
+        if (panel) panel.scrollTop = saved.panelY ?? 0;
+        if (!saved.reading) focus?.focus({ preventScroll: true });
+        position();
+        if (returning && focus && result.contains(focus)) {
+          const top = rail.scrollTop, y = window.scrollY;
+          const held = saved.reading ? document.activeElement : focus;
+          // Open panels gain height after the initial scroll.
+          const observer = new MutationObserver(() => {
+            if (result.querySelector(pendingRoute)) return;
+            stop();
+            if (api.datasetId !== owner || !focus.isConnected || document.activeElement !== held || rail.scrollTop !== top || window.scrollY !== y) return;
+            if (typeof saved.linkY !== "number" || !Number.isFinite(saved.linkY)) return position();
+            // A quick revisit can outgrow the rail. Keep the link at its previous screen position.
+            const delta = focus.getBoundingClientRect().top - saved.linkY;
+            rail.scrollTop += delta;
+            window.scrollTo({ top: y + delta - (rail.scrollTop - top), behavior: "instant" });
+          });
+          observer.observe(result, { subtree: true, attributeFilter: ["aria-busy"] });
+          timer = window.setTimeout(stop, 3000);
+          returning.signal.addEventListener("abort", () => {
+            observer.disconnect();
+            window.clearTimeout(timer);
+          }, { once: true });
         }
-        rail.scrollTop = saved.listY ?? 0;
-        if (typeof saved.y === "number" && Number.isFinite(saved.y)) window.scrollTo({ top: saved.y, behavior: "instant" });
       } else if (restore && carry?.jump) {
         if (world.getBoundingClientRect().top < 0) world.scrollIntoView?.({ block: "start", behavior: "instant" });
-        if (carry.jump === "region") heading.focus({ preventScroll: true });
-      } else if (!restore) {
-        heading.focus({ preventScroll: true });
-        top.scrollIntoView?.({ block: "start", behavior: "instant" });
-      }
+        if (carry.jump === "region") result.focus({ preventScroll: true });
+      } else if (!restore && !quiet) showResults();
     } catch (error) {
       if (signal.aborted) return;
       clearLoading();
@@ -938,6 +1265,8 @@ export function mountMap(host: HTMLElement, options: MapOptions) {
       }
       state(t("暂时无法读取这些线索。", "These clues could not be loaded."), () => void load(cursors));
     } finally {
+      // A pin preview can finish after the rest of the map. Keep listening for manual input.
+      if (!timer && !preview) stop();
       if (!signal.aborted) result.removeAttribute("aria-busy");
     }
   }
@@ -953,10 +1282,32 @@ export function mountMap(host: HTMLElement, options: MapOptions) {
     const target = e.target.closest<HTMLElement>("a[href]");
     if (target && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button === 0) {
       const focus = target.dataset.routeKey ?? target.closest<HTMLElement>(".map-route-detail")?.dataset.routeId;
-      active = { ...active, focus, y: window.scrollY, listY: rail.scrollTop, openRoutes: openRoutes() };
+      const panel = target.closest(".world-panel, .map-matches ul");
+      active = { ...active, focus, filterIndex: undefined, y: window.scrollY, listY: rail.scrollTop, openRoutes: openRoutes(),
+        linkY: target.dataset.routeKey && result.querySelector(pendingRoute) ? target.getBoundingClientRect().top : undefined,
+        filtersOpen: form.classList.contains("map-filter--open"), full: !!target.closest(".world-full"),
+        panelY: panel?.scrollTop, matchCount: panel?.matches("ul") ? panel.childElementCount : undefined };
       write(active);
     }
   }, { capture: true, signal: session.signal });
   void load(active.cursors, true);
-  return () => { request?.abort(); session.abort(); };
+  return () => {
+    // The language switch remounts the same history entry. Row heights can change.
+    if (english !== isEn() && read()?.key === key && (rail.scrollTop || window.scrollY)) {
+      const bounds = rail.getBoundingClientRect();
+      const top = Math.max(0, bounds.top), bottom = Math.min(innerHeight, bounds.bottom);
+      const routes = openRoutes();
+      const visible = [...result.querySelectorAll<HTMLElement>(".map-clue > a, .map-places > li > a")].filter(el => {
+        const row = el.parentElement!.getBoundingClientRect();
+        return row.bottom > top && row.top < bottom;
+      }).map(el => ({ reading: el.dataset.routeKey!, linkY: el.getBoundingClientRect().top }));
+      const expanded = visible.filter(row => routes.includes(row.reading));
+      const middle = (top + bottom) / 2;
+      const link = (expanded.length ? expanded : visible).sort((a, b) => Math.abs(a.linkY - middle) - Math.abs(b.linkY - middle))[0];
+      if (link) write({ ...active, ...link, y: window.scrollY, listY: rail.scrollTop,
+        openRoutes: routes, filtersOpen: form.classList.contains("map-filter--open") });
+    }
+    request?.abort();
+    session.abort();
+  };
 }

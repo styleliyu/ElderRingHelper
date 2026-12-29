@@ -12,10 +12,12 @@ Design constraints:
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 import re
 from typing import Any, Literal
+
+from pydantic import ValidationError
 
 from elden_rag.application.comparison_coverage import coverage_kind, coverage_text
 from elden_rag.domain.entry_detail import DatasetDiffData, DatasetDiffItem, DatasetDiffSection
@@ -187,6 +189,7 @@ _SPEC_LIST: tuple[DiffFieldSpec, ...] = (
     DiffFieldSpec("defenseFire", "基础火防御", "Base Fire Defense", "defense", 92),
     DiffFieldSpec("defenseThunder", "基础雷防御", "Base Lightning Defense", "defense", 93),
     DiffFieldSpec("defenseDark", "基础圣防御", "Base Holy Defense", "defense", 94),
+    DiffFieldSpec("guardBaseRepel", "防御弹刀等级", "Guard Repel", "defense", 95),
     # 8. Secondary Gameplay Properties (100..140)
     DiffFieldSpec("isEnhance", "可附魔", "Buffable / Enchantable", "other", 100, value_kind="bool"),
     DiffFieldSpec("gemMountType", "战灰装配", "Ash of War Compatibility", "other", 101, value_kind="gem_mount"),
@@ -276,6 +279,8 @@ def resolve_diff_spec(raw_field: str) -> DiffFieldSpec | None:
     # Strip known table prefixes (e.g. EquipParamWeapon.correctFaith -> correctFaith)
     if "." in raw_field:
         prefix, col = raw_field.split(".", 1)
+        if col == "guardBaseRepel" and prefix != "EquipParamWeapon":
+            return None
         if prefix in {
             "EquipParamWeapon",
             "EquipParamProtector",
@@ -387,18 +392,24 @@ def _format_bool(value: Any, *, invert: bool = False) -> str | None:
 
 
 def _resolve_skill_name(value: Any, entity_lookup: EntityNameLookup | None) -> str | None:
-    if isinstance(value, str) and value.strip() and not value.strip().lstrip("-").isdigit():
-        return None if _INTERNAL_TOKEN_RE.search(value) else value.strip()
-    num = _format_number(value)
-    if num is None or not isinstance(num, int) or num <= 0:
+    if isinstance(value, str) and not value.strip().isdigit():
+        name = value
+    else:
+        num = _format_number(value)
+        if entity_lookup is None or not isinstance(num, int) or num <= 0:
+            return None
+        key = f"er:skill:{num}"
+        row = entity_lookup(key)
+        if (not isinstance(row, Mapping) or row.get("entity_id", key) != key
+                or row.get("entity_type", "skill") != "skill"):
+            return None
+        name = row.get("name_zh") or row.get("name_en")
+    if not isinstance(name, str):
         return None
-    if entity_lookup is None:
+    name = name.strip()
+    if not name or name.startswith("er:") or _format_number(name) is not None or _INTERNAL_TOKEN_RE.search(name):
         return None
-    row = entity_lookup(f"er:skill:{num}")
-    if not isinstance(row, Mapping):
-        return None
-    name = row.get("name_zh") or row.get("name_en")
-    return str(name).strip() if isinstance(name, str) and name.strip() else None
+    return name
 
 
 def _clean_acquisition_summary(value: Any) -> str | None:
@@ -415,6 +426,7 @@ def _clean_acquisition_summary(value: Any) -> str | None:
 def _project_item(
     raw: Mapping[str, Any],
     *,
+    base_skill_lookup: EntityNameLookup | None = None,
     entity_lookup: EntityNameLookup | None = None,
 ) -> tuple[int, str, DatasetDiffItem] | None:
     raw_field = str(raw.get("field") or "")
@@ -422,6 +434,10 @@ def _project_item(
     if spec is None:
         return None
 
+    # Recomputing a label or numeric difference must not hide an unresolved source delta.
+    source_delta = raw.get("delta")
+    if source_delta is not None and (not isinstance(source_delta, str) or _has_template(source_delta)):
+        return None
     v_raw = raw.get("vanilla_value")
     m_raw = raw.get("mod_value")
     kind = spec.value_kind
@@ -429,6 +445,10 @@ def _project_item(
         return None
 
     if kind in ("number", "percent", "scaling_percent", "scaling_coeff"):
+        if spec.canonical_field == "guardBaseRepel" and not all(
+            type(n) is int and 0 <= n < 2**53 for n in (v_raw, m_raw)
+        ):
+            return None
         v_num = _format_number(v_raw)
         m_num = _format_number(m_raw)
         if spec.sentinel_minus_one:
@@ -469,9 +489,13 @@ def _project_item(
         )
 
     if kind in ("bool", "bool_inverted"):
-        inv = kind == "bool_inverted"
-        v_b = _format_bool(v_raw, invert=inv)
-        m_b = _format_bool(m_raw, invert=inv)
+        # Projected labels already include any inversion of the raw flag.
+        if raw_field == spec.canonical_field and v_raw in ("是", "否") and m_raw in ("是", "否"):
+            v_b, m_b = v_raw, m_raw
+        else:
+            inv = kind == "bool_inverted"
+            v_b = _format_bool(v_raw, invert=inv)
+            m_b = _format_bool(m_raw, invert=inv)
         if v_b is None or m_b is None or v_b == m_b:
             return None
         delta = "启用" if m_b == "是" else "关闭"
@@ -489,33 +513,20 @@ def _project_item(
             ),
         )
 
-    if kind == "gem_mount":
+    if kind in ("gem_mount", "affinity_id"):
+        labels = _GEM_MOUNT_LABELS if kind == "gem_mount" else _AFFINITY_ID_LABELS
         v_num = _format_number(v_raw)
         m_num = _format_number(m_raw)
-        v_lbl = _GEM_MOUNT_LABELS.get(int(v_num))[0] if isinstance(v_num, int) and int(v_num) in _GEM_MOUNT_LABELS else None
-        m_lbl = _GEM_MOUNT_LABELS.get(int(m_num))[0] if isinstance(m_num, int) and int(m_num) in _GEM_MOUNT_LABELS else None
-        if not v_lbl or not m_lbl or v_lbl == m_lbl:
+        if isinstance(v_num, int) and isinstance(m_num, int) and v_num in labels and m_num in labels:
+            v_lbl, m_lbl = labels[v_num][0], labels[m_num][0]
+        elif raw_field == spec.canonical_field and isinstance(v_raw, str) and isinstance(m_raw, str):
+            allowed = {zh for zh, _ in labels.values()}
+            if v_raw not in allowed or m_raw not in allowed:
+                return None
+            v_lbl, m_lbl = v_raw, m_raw
+        else:
             return None
-        return (
-            spec.priority,
-            spec.canonical_field,
-            DatasetDiffItem(
-                field=spec.canonical_field,
-                label=spec.label_zh,
-                vanilla_value=v_lbl,
-                mod_value=m_lbl,
-                delta="变更",
-                unit=None,
-                category=spec.category,
-            ),
-        )
-
-    if kind == "affinity_id":
-        v_num = _format_number(v_raw)
-        m_num = _format_number(m_raw)
-        v_lbl = _AFFINITY_ID_LABELS.get(int(v_num))[0] if isinstance(v_num, int) and int(v_num) in _AFFINITY_ID_LABELS else None
-        m_lbl = _AFFINITY_ID_LABELS.get(int(m_num))[0] if isinstance(m_num, int) and int(m_num) in _AFFINITY_ID_LABELS else None
-        if not v_lbl or not m_lbl or v_lbl == m_lbl:
+        if v_lbl == m_lbl:
             return None
         return (
             spec.priority,
@@ -556,14 +567,13 @@ def _project_item(
     if kind == "passive_text":
         v_txt = _clean_passive_text(v_raw)
         m_txt = _clean_passive_text(m_raw)
-        # An unresolved value is not evidence that the effect was added or removed.
-        if (not v_txt and _has_template(v_raw)) or (not m_txt and _has_template(m_raw)):
-            return None
-        if not v_txt and not m_txt:
+        # Only an empty message slot proves absence. Unresolved IDs or templates do not.
+        if ((v_txt is None and v_raw not in (None, -1, "-1"))
+                or (m_txt is None and m_raw not in (None, -1, "-1"))):
             return None
         if v_txt == m_txt:
             return None
-        delta = "新增" if (v_txt is None and m_txt is not None) else ("移除" if m_txt is None else "变更")
+        delta = "新增说明" if v_txt is None else ("移除说明" if m_txt is None else "变更")
         dedup_key = f"passive_effect:{v_txt or ''}|{m_txt or ''}"
         return (
             spec.priority,
@@ -580,10 +590,20 @@ def _project_item(
         )
 
     if kind == "skill_id":
-        v_name = _resolve_skill_name(v_raw, entity_lookup)
+        if raw_field not in {"swordArtsParamId", "EquipParamWeapon.swordArtsParamId",
+                             "EquipParamGem.swordArtsParamId", "default_skill"}:
+            return None
+        # Only a previously projected pair can already contain two display names.
+        named = raw_field == "default_skill" and all(
+            isinstance(value, str) and _format_number(value) is None for value in (v_raw, m_raw)
+        )
+        if not named and not all(isinstance(_format_number(value), int) for value in (v_raw, m_raw)):
+            return None
+        v_name = _resolve_skill_name(v_raw, base_skill_lookup)
+        if not v_name:
+            return None
         m_name = _resolve_skill_name(m_raw, entity_lookup)
-        # Never expose raw numeric IDs when skill names cannot be verified
-        if not v_name or not m_name or v_name == m_name:
+        if not m_name or v_name == m_name:
             return None
         return (
             spec.priority,
@@ -604,7 +624,7 @@ def _project_item(
         m_txt = _clean_acquisition_summary(m_raw)
         if not v_txt and not m_txt:
             return None
-        raw_delta = str(raw.get("delta") or "变更")
+        raw_delta = source_delta or "变更"
         if _INTERNAL_TOKEN_RE.search(raw_delta):
             raw_delta = "变更"
         return (
@@ -635,8 +655,10 @@ def _project_item(
                 return None
         if v_txt == m_txt:
             return None
-        delta = str(raw.get("delta") or "变更").strip()
-        if _INTERNAL_TOKEN_RE.search(delta):
+        delta = (source_delta or "变更").strip()
+        if spec.canonical_field in ("name_zh", "name_en"):
+            delta = "名称不同"
+        elif _INTERNAL_TOKEN_RE.search(delta):
             delta = "变更"
         return (
             spec.priority,
@@ -658,6 +680,7 @@ def _project_item(
 def project_public_diff_items(
     raw_items: Any,
     *,
+    base_skill_lookup: EntityNameLookup | None = None,
     entity_lookup: EntityNameLookup | None = None,
 ) -> tuple[DatasetDiffItem, ...]:
     """Project raw diff_items into deduplicated, prioritized, player-safe DatasetDiffItems."""
@@ -672,7 +695,7 @@ def project_public_diff_items(
             raw_map = raw
         else:
             continue
-        result = _project_item(raw_map, entity_lookup=entity_lookup)
+        result = _project_item(raw_map, entity_lookup=entity_lookup, base_skill_lookup=base_skill_lookup)
         if result is None:
             continue
         priority, dedup_key, item = result
@@ -723,16 +746,46 @@ def project_public_dataset_diff_dict(
     }
 
 
+def _diff_versions(section: DatasetDiffSection) -> set[tuple[str | None, str | None]]:
+    return {(ref.game_version, ref.revision) for ref in section.source_refs if ref.kind != "opinion"}
+
+
 def project_public_dataset_diff_section(
     section: DatasetDiffSection,
     *,
     entity_lookup: EntityNameLookup | None = None,
+    enrichments: Callable[[str], Iterable[Mapping[str, Any]]] | None = None,
 ) -> DatasetDiffSection:
     """Project a DatasetDiffSection into its player-safe public form."""
     if section.data is None:
         return section
     data = section.data
-    public_items = project_public_diff_items(data.diff_items, entity_lookup=entity_lookup)
+
+    def cited_skill(key: str) -> Mapping[str, Any] | None:
+        # An identical skill number can mean something else in the Mod.
+        if (enrichments is None or data.dataset_id == "eldenring" or data.paired_dataset_id != "eldenring"
+                or data.status not in {"modified", "partial"}
+                or not re.fullmatch(r"er:(?:weapon|gem):[0-9]+", data.paired_entity_id or "")):
+            return None
+        records = [s for s in enrichments(key) if isinstance(s, Mapping) and s.get("kind") == "dataset_diff"]
+        if len(records) != 1:
+            return None
+        try:
+            citation = DatasetDiffSection.model_validate(records[0])
+        except ValidationError:
+            return None
+        ref = citation.data
+        versions = _diff_versions(citation)
+        if (not ref or citation.context.game_version != section.context.game_version
+                or not versions or versions != _diff_versions(section)
+                or ref.dataset_id != data.dataset_id or ref.paired_dataset_id != "eldenring"
+                or ref.paired_entity_id != key or ref.status not in ("modified", "unchanged", "partial")):
+            return None
+        return {"name_zh": ref.paired_name_zh}
+
+    public_items = project_public_diff_items(
+        data.diff_items, entity_lookup=entity_lookup, base_skill_lookup=cited_skill,
+    )
     kind = coverage_kind(data.status, data.compared_dimensions, data.diff_items, data.coverage_kind,
                          visible=bool(public_items))
     new_data = DatasetDiffData(

@@ -221,12 +221,12 @@ class EntryIdentity(DetailModel):
 
 
 class EntryDetailLinks(DetailModel):
-    """Stable additive links, including an explicit legacy endpoint."""
+    """Only advertise readers available to this request."""
 
     self: str = Field(min_length=1)
     relations: str | None = None
     crafting: str | None = None
-    legacy_entity: str = Field(min_length=1)
+    legacy_entity: str | None = Field(default=None, min_length=1)
 
 
 class DetailFact(DetailModel):
@@ -296,6 +296,7 @@ class EnemyEncounter(DetailModel):
     name_zh: str | None = None
     name_en: str | None = None
     is_dlc: bool | None = None
+    _equipped_defences_unverified: bool = PrivateAttr(default=False)
 
 
 class EnemyStat(DetailModel):
@@ -310,6 +311,9 @@ class EnemyStat(DetailModel):
     stance: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     damage_negation: dict[str, float | None]
     resistances: dict[str, EnemyResistance]
+    disabled_statuses: tuple[Literal[
+        "poison", "scarlet_rot", "bleed", "frost", "sleep", "madness", "death_blight",
+    ], ...] = Field(default=(), exclude_if=lambda value: not value)
     limitations: tuple[str, ...] = ()
     source_refs: tuple[DetailSourceRef, ...] = Field(min_length=1)
     encounter: EnemyEncounter | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -339,6 +343,7 @@ class WeaponData(DetailModel):
 
 class ArmorData(DetailModel):
     equipment_type: Literal["armor"] = "armor"
+    armor_slot: Literal["head", "body", "arms", "legs"] | None = Field(default=None, exclude_if=lambda v: v is None)
     available_contexts: tuple[DetailDataContext, ...] = ()
     stats: tuple[DetailStat, ...] = ()
 
@@ -376,6 +381,9 @@ class AcquisitionRecord(DetailModel):
     region_zh: str | None = None
     location_zh: str | None = None
     acquisition_type: str = Field(min_length=1)
+    via_dialogue: bool = Field(default=False, exclude_if=lambda value: not value)
+    via_npc: bool = Field(default=False, exclude_if=lambda value: not value)
+    unconfirmed_merchant: bool = Field(default=False, exclude_if=lambda value: not value)
     source_entity_id: str | None = None
     requirements: dict[str, Any] | tuple[Any, ...] | None = None
     prerequisites: tuple[Any, ...] | None = None
@@ -830,6 +838,7 @@ class StartingClassItemLink(DetailModel):
     slot: str = Field(min_length=1)
     slot_label: str = Field(min_length=1)
     name: str = Field(min_length=1)
+    name_en: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     entity_id: str | None = None
     quantity: int | None = Field(default=None, ge=1)
 
@@ -1163,6 +1172,35 @@ class CatalogNavigation(DetailModel):
     peers: tuple[CatalogPeer, ...] = Field(max_length=4)
 
 
+class MechanicLink(DetailModel):
+    entity_id: str = Field(pattern=r"^er:(?:goods:[1-9][0-9]*|mechanic:[a-z0-9-]+)$")
+    entity_type: Literal["material", "item", "consumable", "mechanic"]
+    name_zh: str = Field(min_length=1)
+    name_en: str = Field(min_length=1)
+    rule_language: Literal["zh"]
+
+
+class StartingGearLink(DetailModel):
+    entity_id: str = Field(pattern=r"^er:class:[1-9][0-9]*$")
+    entity_type: Literal["class"]
+    name_zh: str = Field(min_length=1)
+    name_en: str = Field(min_length=1)
+    kind: Literal["starting_equipment", "starting_spells"]
+
+
+class PlaceVariant(DetailModel):
+    entity_id: str = Field(pattern=r"^er:place:[1-9][0-9]{0,19}$")
+    kind: Literal["region", "landmark", "grace"]
+
+
+class GuideTextLayout(DetailModel):
+    """Rows contain label start, separating space and exclusive value end in UTF-16 units."""
+
+    intro_end: int = Field(gt=0)
+    note_ends: tuple[int, ...] = ()
+    rows: tuple[tuple[int, int, int], ...]
+
+
 class EntryDetail(DetailModel):
     """Stable typed detail envelope for one known entity."""
 
@@ -1186,7 +1224,15 @@ class EntryDetail(DetailModel):
     same_name_configurations: tuple[SameNameConfiguration, ...] = ()
     remembrance_rewards: tuple[RemembranceReward, ...] = ()
     guide_links: tuple[GuideLinkedEntry, ...] = ()
+    guide_layout: dict[Literal["zh", "en"], GuideTextLayout] = Field(
+        default_factory=dict, exclude_if=lambda value: not value,
+    )
     catalog_navigation: CatalogNavigation | None = None
+    mechanic_links: tuple[MechanicLink, ...] = Field(default=(), exclude_if=lambda links: not links)
+    starting_gear_links: tuple[StartingGearLink, ...] = Field(default=(), exclude_if=lambda links: not links)
+    place_variants: tuple[PlaceVariant, ...] | None = Field(
+        default=None, min_length=2, max_length=3, exclude_if=lambda value: value is None,
+    )
 
     @model_serializer(mode="wrap")
     def _omit_empty_guide_links(self, handler: SerializerFunctionWrapHandler):
@@ -1280,6 +1326,7 @@ __all__ = [
     "MechanicThresholdRow",
     "OverviewData",
     "OverviewSection",
+    "PlaceVariant",
     "RelationshipSummaryData",
     "RelationshipSummarySection",
     "QuestConditionData",

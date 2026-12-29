@@ -121,6 +121,15 @@ def _picker(client):
 
 @pytest.mark.synthetic_contract
 class TestReadingCollections:
+    def test_backlinks_keep_the_visibility_check_on_the_entire_collection(self, mounted):
+        client, _, rows = mounted
+        params = {"article": PART.entries[0]}
+        assert _read(client, params=params) == _expected(DETAIL, BOOK)
+        rows[PART.entries[1]]["source_refs"][0]["revoked"] = True
+        assert _read(client, params=params) == _expected(DETAIL)
+        assert _read(client, params={"article": "er:weapon:999"}) == _expected(DETAIL)
+        _read(client, path="/v1/topics/collections", params=params, status=404)
+
     def test_only_editorial_content_is_available_to_external_and_public_clients(self, mounted, monkeypatch):
         client, _, _ = mounted
         expected = _expected(DETAIL, BOOK, OTHER)
@@ -163,6 +172,8 @@ class TestReadingCollections:
     @pytest.mark.parametrize("params", [
         {"dataset_id": "eldenring"}, {"include": "acquisition"}, {"build_id": DETAIL},
         [("slug", BOOK.slug), ("slug", "PRIVATE-QUERY")], {"unknown": ""},
+        {"article": "PRIVATE-QUERY"}, {"article": "er:weapon:1", "include": "acquisition"},
+        [("article", PART.entries[0]), ("article", PART.entries[1])],
     ])
     def test_query_cannot_select_data_or_override_the_edition(self, mounted, params):
         client, _, _ = mounted
@@ -331,24 +342,29 @@ class TestReadingCollections:
 
 
 @pytest.mark.private_current
-def test_current_vanilla_shares_only_the_twelve_editorial_collections(current_vanilla, monkeypatch):
+def test_current_vanilla_shares_only_the_editorial_collections(current_vanilla, monkeypatch):
     from elden_rag.application.topic_legendaries import LEGENDARIES
     from elden_rag.application.topic_motifs import MOTIFS
+    from elden_rag.application.topic_playstyles import PLAYSTYLES
 
     client = current_vanilla
     monkeypatch.setattr(client.app.state, "local_entry_pins", {})
     catalog = client.app.state.catalog_service
-    cards = (*LEGENDARIES, *MOTIFS)
-    assert len(cards) == 12
+    cards = (*LEGENDARIES, *MOTIFS, *PLAYSTYLES)
+    assert (len(LEGENDARIES), len(MOTIFS), len(PLAYSTYLES)) == (4, 10, 81)
+    assert len(cards) == len({card.slug for card in cards}) == 95
     assert routes.reading_collections_available(client.app)
     caps = _picker(client)
     assert caps["reading_collections"] is True and caps["wiki_topics"] is False
     assert _read(client) == _expected(catalog.build_id, *cards)
     ids = sorted({eid for card in cards for chapter in card.chapters for eid in chapter.entries})
+    assert len(ids) == 2814
     for start in range(0, len(ids), 100):
         batch = ids[start:start + 100]
         response = client.post("/v1/entries/summary", json={"entity_ids": batch}, headers=PROXY)
         assert response.status_code == 200
         assert response.json()["build_id"] == catalog.build_id
         assert [item["entity_id"] for item in response.json()["items"]] == batch
-    _read(client, path="/v1/topics/collections", status=404)
+    for suffix in ("", "/collections", "/collections/shield-offense/acquisitions",
+                   "/collections/arrow-fletching/acquisitions", "/remembrances", "/quest-choices"):
+        _read(client, path="/v1/topics" + suffix, status=404)

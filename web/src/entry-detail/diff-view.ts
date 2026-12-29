@@ -1,5 +1,10 @@
 import type { DetailSection } from "../api/types";
-import { datasetDisplayLabel, isEn, t } from "../i18n";
+import { element as el } from "../dom";
+import { matrixFields } from "../api/weapon-matrix";
+import { DAMAGE_TYPES } from "./entry-summary";
+import { playerName, playerText } from "../search/player-display";
+import { AFFINITIES, datasetDisplayLabel, isEn, MECHANIC_LABELS_EN, MECHANIC_LABELS_ZH, t } from "../i18n";
+import "./diff-view.css";
 
 interface DiffFieldMeta {
   canonical: string;
@@ -20,17 +25,22 @@ interface DiffFieldMeta {
     | "skill_name"
     | "text"
     | "acquisition_summary";
-  unit?: string;
   sentinelMinusOne?: boolean;
 }
 
-const SCALING_CANONICAL_FIELDS: Record<string, string> = {
-  correctStrength: "scaling.strength",
-  correctAgility: "scaling.dexterity",
-  correctMagic: "scaling.intelligence",
-  correctFaith: "scaling.faith",
-  correctLuck: "scaling.arcane",
-};
+// The raw parameter suffixes differ from the normalized stat names.
+const ATTRIBUTE_PARAMS = [
+  ["Strength", "strength"], ["Agility", "dexterity"], ["Magic", "intelligence"],
+  ["Faith", "faith"], ["Luck", "arcane"],
+] as const;
+// Attack/defense suffix, guard prefix and shared display key, in field priority order.
+const DAMAGE_PARAMS = [
+  ["Physics", "phys", "physical"], ["Magic", "mag", "magic"], ["Fire", "fire", "fire"],
+  ["Thunder", "thun", "lightning"], ["Dark", "dark", "holy"],
+] as const;
+const SCALING_CANONICAL_FIELDS: Record<string, string> = Object.fromEntries(
+  ATTRIBUTE_PARAMS.map(([suffix, key]) => ["correct" + suffix, "scaling." + key]),
+);
 
 const PLACEHOLDER_DESCRIPTION_VALUES = new Set([
   "有说明",
@@ -47,21 +57,7 @@ const PLACEHOLDER_DESCRIPTION_VALUES = new Set([
   "无描述",
 ]);
 
-const AFFINITY_LABELS: Record<number, readonly [string, string]> = {
-  0: ["普通", "Standard"],
-  1: ["厚重", "Heavy"],
-  2: ["锋利", "Keen"],
-  3: ["优质", "Quality"],
-  4: ["火焰", "Fire"],
-  5: ["焰术", "Flame Art"],
-  6: ["雷电", "Lightning"],
-  7: ["神圣", "Sacred"],
-  8: ["魔力", "Magic"],
-  9: ["寒冷", "Cold"],
-  10: ["毒", "Poison"],
-  11: ["血", "Blood"],
-  12: ["神秘", "Occult"],
-};
+const AFFINITY_LABELS = AFFINITIES.map(([, zh, en]) => [zh, en] as const);
 
 const GEM_MOUNT_LABELS: Record<number, readonly [string, string]> = {
   0: ["不可替换战灰", "Fixed Skill"],
@@ -75,117 +71,105 @@ const TEMPLATE_START = /(?:<|&(?:lt|#0*60|#x0*3c);)\?/i;
 const STATUS_VALUE = /<\?(?:bleed|freeze|disease|madness|sleep|poison|curse)ATKpwr\?>/.source;
 const PASSIVE_AMOUNT = new RegExp("[（(]\\s*" + STATUS_VALUE + "\\s*[）)]|" + STATUS_VALUE, "g");
 
+function field(
+  canonical: string, zh: string, en: string, priority: number, kind: DiffFieldMeta["kind"] = "number",
+): DiffFieldMeta {
+  return { canonical, zh, en, priority, kind };
+}
+
+function costField(canonical: string, zh: string, en: string, priority: number): DiffFieldMeta {
+  return { ...field(canonical, zh, en, priority), sentinelMinusOne: true };
+}
+
 const FIELD_SPECS: readonly DiffFieldMeta[] = [
   // Requirements
-  { canonical: "properStrength", zh: "力气需求", en: "Strength Req", priority: 10, kind: "number" },
-  { canonical: "properAgility", zh: "灵巧需求", en: "Dexterity Req", priority: 11, kind: "number" },
-  { canonical: "properMagic", zh: "智力需求", en: "Intelligence Req", priority: 12, kind: "number" },
-  { canonical: "requirementIntellect", zh: "智力需求", en: "Intelligence Req", priority: 12, kind: "number" },
-  { canonical: "properFaith", zh: "信仰需求", en: "Faith Req", priority: 13, kind: "number" },
-  { canonical: "requirementFaith", zh: "信仰需求", en: "Faith Req", priority: 13, kind: "number" },
-  { canonical: "properLuck", zh: "感应需求", en: "Arcane Req", priority: 14, kind: "number" },
-  { canonical: "requirementLuck", zh: "感应需求", en: "Arcane Req", priority: 14, kind: "number" },
+  ...ATTRIBUTE_PARAMS.map(([suffix, key], i) => field("proper" + suffix,
+    MECHANIC_LABELS_ZH[key] + "需求", MECHANIC_LABELS_EN[key] + " Req", 10 + i)),
+  field("requirementIntellect", "智力需求", "Intelligence Req", 12),
+  field("requirementFaith", "信仰需求", "Faith Req", 13),
+  field("requirementLuck", "感应需求", "Arcane Req", 14),
   // Attack
-  { canonical: "attackBasePhysics", zh: "基础物理攻击", en: "Base Physical Attack", priority: 20, kind: "number" },
-  { canonical: "attackBaseMagic", zh: "基础魔力攻击", en: "Base Magic Attack", priority: 21, kind: "number" },
-  { canonical: "attackBaseFire", zh: "基础火攻击", en: "Base Fire Attack", priority: 22, kind: "number" },
-  { canonical: "attackBaseThunder", zh: "基础雷攻击", en: "Base Lightning Attack", priority: 23, kind: "number" },
-  { canonical: "attackBaseDark", zh: "基础圣攻击", en: "Base Holy Attack", priority: 24, kind: "number" },
-  { canonical: "attackBaseStamina", zh: "基础精力削减", en: "Stamina Damage", priority: 25, kind: "number" },
-  { canonical: "saWeaponDamage", zh: "武器削韧", en: "Weapon Poise Damage", priority: 26, kind: "number" },
+  ...DAMAGE_PARAMS.map(([suffix, , key], i) => field("attackBase" + suffix,
+    "基础" + MECHANIC_LABELS_ZH[key] + "攻击", "Base " + MECHANIC_LABELS_EN[key] + " Attack", 20 + i)),
+  field("attackBaseStamina", "基础精力削减", "Stamina Damage", 25),
+  field("saWeaponDamage", "武器削韧", "Weapon Poise Damage", 26),
   // Scaling (raw correct* is 0..250 percentage; normalized scaling.* is decimal coefficient)
-  { canonical: "correctStrength", zh: "力气补正系数", en: "Strength Scaling", priority: 30, kind: "scaling_percent" },
-  { canonical: "correctAgility", zh: "灵巧补正系数", en: "Dexterity Scaling", priority: 31, kind: "scaling_percent" },
-  { canonical: "correctMagic", zh: "智力补正系数", en: "Intelligence Scaling", priority: 32, kind: "scaling_percent" },
-  { canonical: "correctFaith", zh: "信仰补正系数", en: "Faith Scaling", priority: 33, kind: "scaling_percent" },
-  { canonical: "correctLuck", zh: "感应补正系数", en: "Arcane Scaling", priority: 34, kind: "scaling_percent" },
-  { canonical: "scaling.strength", zh: "力气补正系数", en: "Strength Scaling", priority: 30, kind: "scaling_coeff" },
-  { canonical: "scaling.dexterity", zh: "灵巧补正系数", en: "Dexterity Scaling", priority: 31, kind: "scaling_coeff" },
-  { canonical: "scaling.intelligence", zh: "智力补正系数", en: "Intelligence Scaling", priority: 32, kind: "scaling_coeff" },
-  { canonical: "scaling.faith", zh: "信仰补正系数", en: "Faith Scaling", priority: 33, kind: "scaling_coeff" },
-  { canonical: "scaling.arcane", zh: "感应补正系数", en: "Arcane Scaling", priority: 34, kind: "scaling_coeff" },
+  ...ATTRIBUTE_PARAMS.flatMap(([suffix, key], i) => {
+    const zh = MECHANIC_LABELS_ZH[key] + "补正系数", en = MECHANIC_LABELS_EN[key] + " Scaling";
+    return [
+      field("correct" + suffix, zh, en, 30 + i, "scaling_percent"),
+      field("scaling." + key, zh, en, 30 + i, "scaling_coeff"),
+    ];
+  }),
   // Weight & Costs
-  { canonical: "weight", zh: "重量", en: "Weight", priority: 40, kind: "number" },
-  { canonical: "mp", zh: "专注值消耗", en: "FP Cost", priority: 41, kind: "number", sentinelMinusOne: true },
-  { canonical: "consumeMP", zh: "专注值消耗", en: "FP Cost", priority: 41, kind: "number", sentinelMinusOne: true },
-  { canonical: "stamina", zh: "精力消耗", en: "Stamina Cost", priority: 42, kind: "number", sentinelMinusOne: true },
-  { canonical: "consumeHP", zh: "生命值消耗", en: "HP Cost", priority: 43, kind: "number", sentinelMinusOne: true },
-  { canonical: "slotLength", zh: "记忆格数", en: "Memory Slots", priority: 44, kind: "number", sentinelMinusOne: true },
-  { canonical: "useMagicPoint_L2", zh: "主战技专注消耗", en: "Skill FP Cost (L2)", priority: 45, kind: "number", sentinelMinusOne: true },
-  { canonical: "useMagicPoint_L1", zh: "轻战技专注消耗", en: "Skill FP Cost (L1)", priority: 46, kind: "number", sentinelMinusOne: true },
-  { canonical: "useMagicPoint_R1", zh: "衍生轻击专注消耗", en: "Skill Follow-up FP (R1)", priority: 47, kind: "number", sentinelMinusOne: true },
-  { canonical: "useMagicPoint_R2", zh: "衍生重击专注消耗", en: "Skill Follow-up FP (R2)", priority: 48, kind: "number", sentinelMinusOne: true },
+  field("weight", "重量", "Weight", 40),
+  costField("mp", "专注值消耗", "FP Cost", 41),
+  costField("consumeMP", "专注值消耗", "FP Cost", 41),
+  costField("stamina", "精力消耗", "Stamina Cost", 42),
+  costField("consumeHP", "生命值消耗", "HP Cost", 43),
+  costField("slotLength", "记忆格数", "Memory Slots", 44),
+  costField("useMagicPoint_L2", "主战技专注消耗", "Skill FP Cost (L2)", 45),
+  costField("useMagicPoint_L1", "轻战技专注消耗", "Skill FP Cost (L1)", 46),
+  costField("useMagicPoint_R1", "衍生轻击专注消耗", "Skill Follow-up FP (R1)", 47),
+  costField("useMagicPoint_R2", "衍生重击专注消耗", "Skill Follow-up FP (R2)", 48),
   // Resolved Skill & Passive
-  { canonical: "default_skill", zh: "默认战技", en: "Default Skill", priority: 55, kind: "skill_name" },
-  { canonical: "passive_effect", zh: "被动特效", en: "Passive Effect", priority: 56, kind: "passive_text" },
-  { canonical: "effects", zh: "附带效果", en: "Effects", priority: 57, kind: "effects_value" },
+  field("default_skill", "默认战技", "Default Skill", 55, "skill_name"),
+  field("passive_effect", "被动特效", "Passive Effect", 56, "passive_text"),
+  field("effects", "附带效果", "Effects", 57, "effects_value"),
   // Status Buildup
-  { canonical: "status.bleed", zh: "出血累积", en: "Blood Loss Buildup", priority: 65, kind: "number" },
-  { canonical: "status.frost", zh: "冻伤累积", en: "Frostbite Buildup", priority: 66, kind: "number" },
-  { canonical: "status.poison", zh: "中毒累积", en: "Poison Buildup", priority: 67, kind: "number" },
-  { canonical: "status.scarlet_rot", zh: "猩红腐败累积", en: "Scarlet Rot Buildup", priority: 68, kind: "number" },
-  { canonical: "status.sleep", zh: "催眠累积", en: "Sleep Buildup", priority: 69, kind: "number" },
-  { canonical: "status.madness", zh: "发狂累积", en: "Madness Buildup", priority: 70, kind: "number" },
-  { canonical: "status.death_blight", zh: "骤死累积", en: "Death Blight Buildup", priority: 71, kind: "number" },
+  ...matrixFields.status_buildup.map((key, i) => {
+    const zh = key === "death_blight" ? "骤死" : MECHANIC_LABELS_ZH[key];
+    const en = key === "bleed" ? "Blood Loss" : MECHANIC_LABELS_EN[key];
+    return field("status." + key, zh + "累积", en + " Buildup", 65 + i);
+  }),
   // Defense & Guard
-  { canonical: "poise", zh: "强韧度", en: "Poise", priority: 75, kind: "number" },
-  { canonical: "staminaGuardDef", zh: "防御强度", en: "Guard Boost", priority: 76, kind: "number" },
-  { canonical: "physGuardCutRate", zh: "物理防御减伤率", en: "Physical Guard Negation", priority: 77, kind: "percent", unit: "%" },
-  { canonical: "magGuardCutRate", zh: "魔力防御减伤率", en: "Magic Guard Negation", priority: 78, kind: "percent", unit: "%" },
-  { canonical: "fireGuardCutRate", zh: "火防御减伤率", en: "Fire Guard Negation", priority: 79, kind: "percent", unit: "%" },
-  { canonical: "thunGuardCutRate", zh: "雷防御减伤率", en: "Lightning Guard Negation", priority: 80, kind: "percent", unit: "%" },
-  { canonical: "darkGuardCutRate", zh: "圣防御减伤率", en: "Holy Guard Negation", priority: 81, kind: "percent", unit: "%" },
-  { canonical: "negation.physical", zh: "物理减伤率", en: "Physical Negation", priority: 82, kind: "percent", unit: "%" },
-  { canonical: "negation.strike", zh: "打击减伤率", en: "Strike Negation", priority: 83, kind: "percent", unit: "%" },
-  { canonical: "negation.slash", zh: "斩击减伤率", en: "Slash Negation", priority: 84, kind: "percent", unit: "%" },
-  { canonical: "negation.pierce", zh: "突刺减伤率", en: "Pierce Negation", priority: 85, kind: "percent", unit: "%" },
-  { canonical: "negation.magic", zh: "魔力减伤率", en: "Magic Negation", priority: 86, kind: "percent", unit: "%" },
-  { canonical: "negation.fire", zh: "火减伤率", en: "Fire Negation", priority: 87, kind: "percent", unit: "%" },
-  { canonical: "negation.lightning", zh: "雷减伤率", en: "Lightning Negation", priority: 88, kind: "percent", unit: "%" },
-  { canonical: "negation.holy", zh: "圣减伤率", en: "Holy Negation", priority: 89, kind: "percent", unit: "%" },
-  { canonical: "defensePhysics", zh: "基础物理防御", en: "Base Physical Defense", priority: 90, kind: "number" },
-  { canonical: "defenseMagic", zh: "基础魔力防御", en: "Base Magic Defense", priority: 91, kind: "number" },
-  { canonical: "defenseFire", zh: "基础火防御", en: "Base Fire Defense", priority: 92, kind: "number" },
-  { canonical: "defenseThunder", zh: "基础雷防御", en: "Base Lightning Defense", priority: 93, kind: "number" },
-  { canonical: "defenseDark", zh: "基础圣防御", en: "Base Holy Defense", priority: 94, kind: "number" },
+  field("poise", "强韧度", "Poise", 75),
+  field("staminaGuardDef", "防御强度", "Guard Boost", 76),
+  ...DAMAGE_PARAMS.map(([, prefix, key], i) => field(prefix + "GuardCutRate",
+    MECHANIC_LABELS_ZH[key] + "防御减伤率", MECHANIC_LABELS_EN[key] + " Guard Negation", 77 + i, "percent")),
+  ...DAMAGE_TYPES.map((key, i) => field("negation." + key,
+    MECHANIC_LABELS_ZH[key] + "减伤率", MECHANIC_LABELS_EN[key] + " Negation", 82 + i, "percent")),
+  ...DAMAGE_PARAMS.map(([suffix, , key], i) => field("defense" + suffix,
+    "基础" + MECHANIC_LABELS_ZH[key] + "防御", "Base " + MECHANIC_LABELS_EN[key] + " Defense", 90 + i)),
+  field("guardBaseRepel", "防御弹刀等级", "Guard Repel", 95),
   // Secondary Properties
-  { canonical: "isEnhance", zh: "可附魔", en: "Buffable / Enchantable", priority: 100, kind: "bool" },
-  { canonical: "gemMountType", zh: "战灰装配", en: "Ash of War Compatibility", priority: 101, kind: "gem_mount" },
-  { canonical: "disableGemAttr", zh: "可赋予质变", en: "Infusion Allowed", priority: 102, kind: "bool_inverted" },
-  { canonical: "defaultWepAttr", zh: "默认赋予质变", en: "Default Affinity", priority: 103, kind: "affinity_id" },
-  { canonical: "configurableWepAttrs", zh: "可赋予质变组合", en: "Configurable Affinities", priority: 104, kind: "text" },
-  { canonical: "canMountWepTypes", zh: "可装备武器类别", en: "Compatible Weapon Classes", priority: 105, kind: "text" },
-  { canonical: "guardCutCancelRate", zh: "破防穿透率", en: "Shield Pierce Rate", priority: 106, kind: "percent", unit: "%" },
-  { canonical: "wepRegainHp", zh: "攻击回复生命", en: "HP Restored on Hit", priority: 107, kind: "number" },
-  { canonical: "stealthAtkRate", zh: "潜行处决倍率", en: "Critical / Stealth Rate", priority: 108, kind: "number" },
-  { canonical: "isNormalAttackType", zh: "普通物理属性", en: "Standard Physical Type", priority: 110, kind: "bool" },
-  { canonical: "isSlashAttackType", zh: "斩击物理属性", en: "Slash Physical Type", priority: 111, kind: "bool" },
-  { canonical: "isBlowAttackType", zh: "打击物理属性", en: "Strike Physical Type", priority: 112, kind: "bool" },
-  { canonical: "isThrustAttackType", zh: "突刺物理属性", en: "Pierce Physical Type", priority: 113, kind: "bool" },
-  { canonical: "maxNum", zh: "持有上限", en: "Max Held", priority: 115, kind: "number" },
-  { canonical: "maxRepositoryNum", zh: "木箱上限", en: "Max Stored", priority: 116, kind: "number" },
-  { canonical: "isRemoveItem_forGameClear", zh: "进入新周目移除", en: "Removed on NG+", priority: 117, kind: "bool" },
-  { canonical: "isSpecialSwordArt", zh: "专用战技", en: "Unique Skill", priority: 118, kind: "bool" },
-  { canonical: "isGrayoutLeftHand", zh: "左手禁用限制", en: "Disabled in Left Hand", priority: 119, kind: "bool" },
-  { canonical: "isGrayoutRightHand", zh: "右手禁用限制", en: "Disabled in Right Hand", priority: 120, kind: "bool" },
-  { canonical: "isGrayoutBothHand", zh: "双持禁用限制", en: "Disabled Two-Handed", priority: 121, kind: "bool" },
+  field("isEnhance", "可附魔", "Buffable / Enchantable", 100, "bool"),
+  field("gemMountType", "战灰装配", "Ash of War Compatibility", 101, "gem_mount"),
+  field("disableGemAttr", "可赋予质变", "Infusion Allowed", 102, "bool_inverted"),
+  field("defaultWepAttr", "默认赋予质变", "Default Affinity", 103, "affinity_id"),
+  field("configurableWepAttrs", "可赋予质变组合", "Configurable Affinities", 104, "text"),
+  field("canMountWepTypes", "可装备武器类别", "Compatible Weapon Classes", 105, "text"),
+  field("guardCutCancelRate", "破防穿透率", "Shield Pierce Rate", 106, "percent"),
+  field("wepRegainHp", "攻击回复生命", "HP Restored on Hit", 107),
+  field("stealthAtkRate", "潜行处决倍率", "Critical / Stealth Rate", 108),
+  field("isNormalAttackType", "普通物理属性", "Standard Physical Type", 110, "bool"),
+  field("isSlashAttackType", "斩击物理属性", "Slash Physical Type", 111, "bool"),
+  field("isBlowAttackType", "打击物理属性", "Strike Physical Type", 112, "bool"),
+  field("isThrustAttackType", "突刺物理属性", "Pierce Physical Type", 113, "bool"),
+  field("maxNum", "持有上限", "Max Held", 115),
+  field("maxRepositoryNum", "木箱上限", "Max Stored", 116),
+  field("isRemoveItem_forGameClear", "进入新周目移除", "Removed on NG+", 117, "bool"),
+  field("isSpecialSwordArt", "专用战技", "Unique Skill", 118, "bool"),
+  field("isGrayoutLeftHand", "左手禁用限制", "Disabled in Left Hand", 119, "bool"),
+  field("isGrayoutRightHand", "右手禁用限制", "Disabled in Right Hand", 120, "bool"),
+  field("isGrayoutBothHand", "双持禁用限制", "Disabled Two-Handed", 121, "bool"),
   // Class stats
-  { canonical: "soulLv", zh: "初始等级", en: "Starting Level", priority: 122, kind: "number" },
-  { canonical: "baseVit", zh: "初始生命力", en: "Base Vigor", priority: 123, kind: "number" },
-  { canonical: "baseWil", zh: "初始集中力", en: "Base Mind", priority: 124, kind: "number" },
-  { canonical: "baseEnd", zh: "初始耐力", en: "Base Endurance", priority: 125, kind: "number" },
-  { canonical: "baseStr", zh: "初始力气", en: "Base Strength", priority: 126, kind: "number" },
-  { canonical: "baseDex", zh: "初始灵巧", en: "Base Dexterity", priority: 127, kind: "number" },
-  { canonical: "baseMag", zh: "初始智力", en: "Base Intelligence", priority: 128, kind: "number" },
-  { canonical: "baseFai", zh: "初始信仰", en: "Base Faith", priority: 129, kind: "number" },
-  { canonical: "baseLuc", zh: "初始感应", en: "Base Arcane", priority: 130, kind: "number" },
-  { canonical: "arrowNum", zh: "初始箭矢数量", en: "Starting Arrows", priority: 131, kind: "number" },
-  { canonical: "subArrowNum", zh: "初始副箭矢数量", en: "Starting Secondary Arrows", priority: 132, kind: "number" },
+  field("soulLv", "初始等级", "Starting Level", 122),
+  field("baseVit", "初始生命力", "Base Vigor", 123),
+  field("baseWil", "初始集中力", "Base Mind", 124),
+  field("baseEnd", "初始耐力", "Base Endurance", 125),
+  field("baseStr", "初始力气", "Base Strength", 126),
+  field("baseDex", "初始灵巧", "Base Dexterity", 127),
+  field("baseMag", "初始智力", "Base Intelligence", 128),
+  field("baseFai", "初始信仰", "Base Faith", 129),
+  field("baseLuc", "初始感应", "Base Arcane", 130),
+  field("arrowNum", "初始箭矢数量", "Starting Arrows", 131),
+  field("subArrowNum", "初始副箭矢数量", "Starting Secondary Arrows", 132),
   // Text & acquisition
-  { canonical: "name_zh", zh: "中文名称", en: "Chinese Name", priority: 135, kind: "text" },
-  { canonical: "name_en", zh: "英文名称", en: "English Name", priority: 136, kind: "text" },
-  { canonical: "description", zh: "说明文本", en: "Description", priority: 137, kind: "text" },
-  { canonical: "acquisitions", zh: "获取途径", en: "Acquisition", priority: 138, kind: "acquisition_summary" },
+  field("name_zh", "中文名称", "Chinese Name", 135, "text"),
+  field("name_en", "英文名称", "English Name", 136, "text"),
+  field("description", "说明文本", "Description", 137, "text"),
+  field("acquisitions", "获取途径", "Acquisition", 138, "acquisition_summary"),
 ];
 
 const SPEC_MAP = new Map<string, DiffFieldMeta>(FIELD_SPECS.map((s) => [s.canonical, s]));
@@ -228,6 +212,7 @@ function resolveSpec(rawField: string): DiffFieldMeta | null {
   if (dot > 0) {
     const prefix = rawField.slice(0, dot);
     const col = rawField.slice(dot + 1);
+    if (col === "guardBaseRepel" && prefix !== "EquipParamWeapon") return null;
     if (KNOWN_TABLE_PREFIXES.has(prefix)) {
       const mapped = FIELD_ALIASES[col] ?? col;
       return SPEC_MAP.get(mapped) ?? null;
@@ -287,48 +272,25 @@ function cleanPassiveText(value: unknown): string | null {
   return stripped.replace(/^([\u4e00-\u9fffA-Za-z0-9·]{1,12})\s*:\s*/, "$1：");
 }
 
-function formatBoolDisplay(value: unknown, inverted = false): string | null {
-  if (typeof value === "string") {
-    if (value === "是" || value === "否") {
-      if (isEn()) return value === "是" ? "Yes" : "No";
-      return value;
-    }
-  }
-  let flag: boolean | null = null;
-  if (typeof value === "boolean") flag = value;
-  else {
-    const num = asNumber(value);
-    if (num === 0) flag = false;
-    else if (num === 1) flag = true;
-  }
-  if (flag === null) return null;
-  const effective = inverted ? !flag : flag;
-  return effective ? t("是", "Yes") : t("否", "No");
+function rawFlag(value: unknown, inverted: boolean): boolean | null {
+  const num = typeof value === "boolean" ? Number(value) : asNumber(value);
+  if (num !== 0 && num !== 1) return null;
+  return inverted ? num === 0 : num === 1;
 }
 
-function localizeDelta(rawDelta: unknown): string {
-  if (typeof rawDelta !== "string" || !rawDelta.trim()) return "—";
-  const d = rawDelta.trim();
-  if (INTERNAL_TOKEN_RE.test(d)) return t("变更", "Changed");
-  if (!isEn()) return d;
-  const enMap: Record<string, string> = {
-    新增: "Added",
-    移除: "Removed",
-    变更: "Changed",
-    启用: "Enabled",
-    关闭: "Disabled",
-    改名: "Renamed",
-    文本改动: "Text Changed",
-    说明变更: "Description Changed",
-  };
-  return enMap[d] ?? d;
+function skillName(value: unknown): string | null {
+  const name = typeof value === "string" ? playerName(value) : "";
+  return name && asNumber(name) === null ? name : null;
 }
 
 export function extractPublicDiffRows(section: DetailSection): PublicDiffRow[] {
   const data = section.data;
-  if (!data || !Array.isArray(data.diff_items)) return [];
+  if (section.kind !== "dataset_diff" || !["available", "partial"].includes(section.availability)
+    || !data || !Array.isArray(data.diff_items) || data.status === "added" || data.status === "removed"
+    || (data.dataset_id !== "eldenring" && data.paired_dataset_id != null && data.paired_dataset_id !== "eldenring")) return [];
   const rows: (PublicDiffRow & { dedupKey: string; order: number })[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, string>();
+  const conflicts = new Set<string>();
 
   for (let idx = 0; idx < data.diff_items.length; idx++) {
     const raw = data.diff_items[idx];
@@ -336,7 +298,7 @@ export function extractPublicDiffRows(section: DetailSection): PublicDiffRow[] {
     const item = raw as Record<string, unknown>;
     const rawField = typeof item.field === "string" ? item.field : "";
     const spec = resolveSpec(rawField);
-    if (!spec) continue;
+    if (!spec || hasTemplate(item.delta)) continue;
 
     const label = isEn() ? spec.en : spec.zh;
     const vRaw = item.vanilla_value;
@@ -345,13 +307,18 @@ export function extractPublicDiffRows(section: DetailSection): PublicDiffRow[] {
 
     let vanillaDisplay = "—";
     let modDisplay = "—";
-    let deltaDisplay = localizeDelta(item.delta);
+    let deltaDisplay = t("变更", "Changed");
     const outCanonical = SCALING_CANONICAL_FIELDS[spec.canonical] ?? spec.canonical;
     let dedupKey = outCanonical;
 
     if (spec.kind === "number" || spec.kind === "percent" || spec.kind === "scaling_percent" || spec.kind === "scaling_coeff") {
+      if (item.unit != null && item.unit !== "" &&
+        !(item.unit === "%" && (spec.kind === "percent" || spec.kind === "scaling_percent"))) continue;
+      if (spec.canonical === "guardBaseRepel" &&
+        ![vRaw, mRaw].every(n => typeof n === "number" && Number.isSafeInteger(n) && n >= 0)) continue;
       let vNum = asNumber(vRaw);
       let mNum = asNumber(mRaw);
+      if ((vRaw != null && vNum === null) || (mRaw != null && mNum === null)) continue;
       if (spec.sentinelMinusOne) {
         if (vNum === -1) vNum = null;
         if (mNum === -1) mNum = null;
@@ -362,57 +329,46 @@ export function extractPublicDiffRows(section: DetailSection): PublicDiffRow[] {
       }
       if (vNum === null && mNum === null) continue;
       if (vNum === mNum) continue;
-      const unit = spec.unit ?? "";
+      const unit = spec.kind === "percent" ? "%" : "";
       vanillaDisplay = vNum === null ? "—" : `${vNum}${unit}`;
       modDisplay = mNum === null ? "—" : `${mNum}${unit}`;
-      if (vNum === null && mNum !== null) {
-        deltaDisplay = t("新增", "Added");
-      } else if (mNum === null && vNum !== null) {
-        deltaDisplay = t("移除", "Removed");
-      } else if (vNum !== null && mNum !== null) {
+      if (vNum === null || mNum === null) {
+        deltaDisplay = "—";
+      } else {
         const diff = Number((mNum - vNum).toFixed(4));
-        deltaDisplay = `${diff > 0 ? "+" : ""}${diff}${unit}`;
+        if (!Number.isFinite(diff) || !diff) continue;
+        deltaDisplay = `${diff > 0 ? "+" : ""}${diff}${unit ? t(" 个百分点", " pp") : ""}`;
       }
     } else if (spec.kind === "bool" || spec.kind === "bool_inverted") {
       const inv = spec.kind === "bool_inverted";
-      const vb = formatBoolDisplay(vRaw, inv);
-      const mb = formatBoolDisplay(mRaw, inv);
-      if (!vb || !mb || vb === mb) continue;
-      vanillaDisplay = vb;
-      modDisplay = mb;
-      deltaDisplay = mb === t("是", "Yes") ? t("启用", "Enabled") : t("关闭", "Disabled");
-    } else if (spec.kind === "gem_mount") {
-      if (typeof vRaw === "string" && typeof mRaw === "string" && !/^\d+$/.test(vRaw) && !/^\d+$/.test(mRaw)) {
-        vanillaDisplay = vRaw;
-        modDisplay = mRaw;
-      } else {
-        const vn = asNumber(vRaw);
-        const mn = asNumber(mRaw);
-        const vl = vn !== null ? GEM_MOUNT_LABELS[vn] : undefined;
-        const ml = mn !== null ? GEM_MOUNT_LABELS[mn] : undefined;
+      const projected = rawField === spec.canonical && [vRaw, mRaw].every(v => v === "是" || v === "否");
+      const vb = projected ? vRaw === "是" : rawFlag(vRaw, inv);
+      const mb = projected ? mRaw === "是" : rawFlag(mRaw, inv);
+      if (vb === null || mb === null || vb === mb) continue;
+      vanillaDisplay = vb ? t("是", "Yes") : t("否", "No");
+      modDisplay = mb ? t("是", "Yes") : t("否", "No");
+      deltaDisplay = mb ? t("启用", "Enabled") : t("关闭", "Disabled");
+    } else if (spec.kind === "gem_mount" || spec.kind === "affinity_id") {
+      const labels = spec.kind === "gem_mount" ? GEM_MOUNT_LABELS : AFFINITY_LABELS;
+      const vn = asNumber(vRaw);
+      const mn = asNumber(mRaw);
+      if (vn !== null && mn !== null) {
+        const vl = labels[vn];
+        const ml = labels[mn];
         if (!vl || !ml || vl[0] === ml[0]) continue;
         vanillaDisplay = isEn() ? vl[1] : vl[0];
         modDisplay = isEn() ? ml[1] : ml[0];
-      }
-      deltaDisplay = t("变更", "Changed");
-    } else if (spec.kind === "affinity_id") {
-      if (typeof vRaw === "string" && typeof mRaw === "string" && !/^\d+$/.test(vRaw) && !/^\d+$/.test(mRaw)) {
+      } else if (rawField === spec.canonical && typeof vRaw === "string" && typeof mRaw === "string") {
+        const allowed = Object.values(labels).map(([zh]) => zh);
+        if (vRaw === mRaw || !allowed.includes(vRaw) || !allowed.includes(mRaw)) continue;
         vanillaDisplay = vRaw;
         modDisplay = mRaw;
-      } else {
-        const vn = asNumber(vRaw);
-        const mn = asNumber(mRaw);
-        const vl = vn !== null ? AFFINITY_LABELS[vn] : undefined;
-        const ml = mn !== null ? AFFINITY_LABELS[mn] : undefined;
-        if (!vl || !ml || vl[0] === ml[0]) continue;
-        vanillaDisplay = isEn() ? vl[1] : vl[0];
-        modDisplay = isEn() ? ml[1] : ml[0];
-      }
+      } else continue;
       deltaDisplay = t("变更", "Changed");
     } else if (spec.kind === "effects_value") {
       const vt = formatEffectsValue(vRaw);
       const mt = formatEffectsValue(mRaw);
-      if (!vt && !mt) continue;
+      if ((!vt && vRaw != null) || (!mt && mRaw != null)) continue;
       if (vt === mt) continue;
       vanillaDisplay = vt ?? "—";
       modDisplay = mt ?? "—";
@@ -421,16 +377,16 @@ export function extractPublicDiffRows(section: DetailSection): PublicDiffRow[] {
     } else if (spec.kind === "passive_text") {
       const vt = cleanPassiveText(vRaw);
       const mt = cleanPassiveText(mRaw);
-      if ((!vt && hasTemplate(vRaw)) || (!mt && hasTemplate(mRaw))) continue;
-      if (!vt && !mt) continue;
+      const empty = (v: unknown) => v == null || v === -1 || v === "-1";
+      if ((!vt && !empty(vRaw)) || (!mt && !empty(mRaw))) continue;
       if (vt === mt) continue;
       vanillaDisplay = vt ?? "—";
       modDisplay = mt ?? "—";
-      deltaDisplay = !vt ? t("新增", "Added") : !mt ? t("移除", "Removed") : t("变更", "Changed");
+      deltaDisplay = !vt ? t("新增说明", "Added") : !mt ? t("移除说明", "Removed") : t("变更", "Changed");
       dedupKey = `passive_effect:${vt ?? ""}|${mt ?? ""}`;
     } else if (spec.kind === "skill_name") {
-      const vt = typeof vRaw === "string" && vRaw.trim() && !/^-?\d+$/.test(vRaw.trim()) ? vRaw.trim() : null;
-      const mt = typeof mRaw === "string" && mRaw.trim() && !/^-?\d+$/.test(mRaw.trim()) ? mRaw.trim() : null;
+      const vt = skillName(vRaw);
+      const mt = skillName(mRaw);
       if (!vt || !mt || vt === mt || INTERNAL_TOKEN_RE.test(vt) || INTERNAL_TOKEN_RE.test(mt)) continue;
       vanillaDisplay = vt;
       modDisplay = mt;
@@ -443,7 +399,7 @@ export function extractPublicDiffRows(section: DetailSection): PublicDiffRow[] {
       };
       const vt = cleanAcq(vRaw);
       const mt = cleanAcq(mRaw);
-      if (!vt && !mt) continue;
+      if (vt === mt || (!vt && vRaw != null) || (!mt && mRaw != null)) continue;
       vanillaDisplay = vt ?? "—";
       modDisplay = mt ?? "—";
     } else {
@@ -454,19 +410,26 @@ export function extractPublicDiffRows(section: DetailSection): PublicDiffRow[] {
       };
       const vt = cleanStr(vRaw);
       const mt = cleanStr(mRaw);
-      if (spec.canonical === "description") {
-        const vPlaceholder = vt === null || PLACEHOLDER_DESCRIPTION_VALUES.has(vt);
-        const mPlaceholder = mt === null || PLACEHOLDER_DESCRIPTION_VALUES.has(mt);
-        if (vPlaceholder && mPlaceholder) continue;
+      if ((!vt && vRaw != null) || (!mt && mRaw != null)) continue;
+      if (spec.canonical === "name_zh" || spec.canonical === "name_en") {
+        if ((vt && !playerName(vt)) || (mt && !playerName(mt))) continue;
+        deltaDisplay = vt && mt ? t("名称不同", "Different names") : "—";
       }
       if (vt === mt) continue;
-      vanillaDisplay = vt ?? "—";
-      modDisplay = mt ?? "—";
+      const description = spec.canonical === "description";
+      vanillaDisplay = vt && !(description && PLACEHOLDER_DESCRIPTION_VALUES.has(vt)) ? vt : "—";
+      modDisplay = mt && !(description && PLACEHOLDER_DESCRIPTION_VALUES.has(mt)) ? mt : "—";
+      if (vanillaDisplay === modDisplay) continue;
     }
 
-    if ([vanillaDisplay, modDisplay, deltaDisplay].some(hasTemplate)) continue;
-    if (seen.has(dedupKey)) continue;
-    seen.add(dedupKey);
+    if ([vanillaDisplay, modDisplay, deltaDisplay].some(value => hasTemplate(value) || !playerText(value))) continue;
+    // Raw and normalized aliases can refer to the same stat. Neither wins a conflict.
+    const values = JSON.stringify([vanillaDisplay, modDisplay]);
+    if (seen.has(dedupKey)) {
+      if (seen.get(dedupKey) !== values) conflicts.add(dedupKey);
+      continue;
+    }
+    seen.set(dedupKey, values);
     rows.push({
       canonical: outCanonical,
       label,
@@ -480,7 +443,7 @@ export function extractPublicDiffRows(section: DetailSection): PublicDiffRow[] {
   }
 
   rows.sort((a, b) => a.priority - b.priority || a.order - b.order);
-  return rows.map(({ canonical, label, vanillaDisplay, modDisplay, deltaDisplay, priority }) => ({
+  return rows.filter(row => !conflicts.has(row.dedupKey)).map(({ canonical, label, vanillaDisplay, modDisplay, deltaDisplay, priority }) => ({
     canonical,
     label,
     vanillaDisplay,
@@ -490,11 +453,22 @@ export function extractPublicDiffRows(section: DetailSection): PublicDiffRow[] {
   }));
 }
 
-function isModDiff(section: DetailSection, datasetId?: string): boolean {
+export function isModDiff(section: DetailSection, datasetId?: string): boolean {
   if (section.kind !== "dataset_diff") return false;
   if (datasetId === "eldenring") return false;
   if (section.data?.dataset_id === "eldenring") return false;
+  if (datasetId && section.data?.dataset_id !== datasetId) return false;
   return section.availability === "available" || section.availability === "partial";
+}
+
+/** A citation in the current Mod article does not establish an automatic pairing. */
+export function citedBaseEntry(section: DetailSection | undefined, datasetId: string): string | undefined {
+  if (!section || !isModDiff(section, datasetId)) return;
+  const data = section.data;
+  if (data?.paired_dataset_id !== "eldenring" ||
+    (data.status !== "modified" && data.status !== "unchanged" && data.status !== "partial")) return;
+  const id = data.paired_entity_id;
+  return typeof id === "string" && /^er:[a-z_]+:\d+$/.test(id) ? id : undefined;
 }
 
 export function hasPublicDiffContent(section: DetailSection, datasetId?: string): boolean {
@@ -503,7 +477,8 @@ export function hasPublicDiffContent(section: DetailSection, datasetId?: string)
 
 export function publicDiffCoverage(section: DetailSection, datasetId: string): string | null {
   const data = section.data;
-  if (!isModDiff(section, datasetId) || !Array.isArray(data?.diff_items) || data.diff_items.length) return null;
+  if (!isModDiff(section, datasetId) || !Array.isArray(data?.diff_items)) return null;
+  if (data.diff_items.length && (data.coverage_kind !== "parameters" || extractPublicDiffRows(section).length)) return null;
   if (data.status === "partial" && data.coverage_kind === "text_checked") {
     return t("目前只对照了文本，数值和机制是否有变化尚未核实。", "Only the text has been compared. Changes to stats and mechanics are unconfirmed.");
   }
@@ -522,24 +497,43 @@ export function publicDiffCoverage(section: DetailSection, datasetId: string): s
   }
 }
 
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className?: string,
-  text?: string,
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
+const KINDS = {
+  skill: ["战技", "Skill"], requirement: ["能力需求", "Requirements"],
+  attack: ["攻击", "Attack"], scaling: ["能力补正", "Scaling"],
+  defense: ["防御", "Defense"], cost: ["消耗", "Costs"],
+  passive: ["被动与异常", "Effects"], equipment: ["战灰与附魔", "Ashes & enchantment"],
+  description: ["说明", "Description"], name: ["名称", "Name"], other: ["其他", "Other"],
+} as const;
+type Kind = keyof typeof KINDS;
+
+function changeKind({ canonical: key }: PublicDiffRow): Kind {
+  if (key === "default_skill" || key === "isSpecialSwordArt") return "skill";
+  if (key.startsWith("proper") || key.startsWith("requirement") || key.startsWith("base")) return "requirement";
+  if (key.startsWith("scaling.")) return "scaling";
+  if (key.startsWith("attackBase") || key.endsWith("AttackType") ||
+    ["saWeaponDamage", "stealthAtkRate", "guardCutCancelRate"].includes(key)) return "attack";
+  if (key.startsWith("negation.") || key.startsWith("defense") || key.endsWith("GuardCutRate") ||
+    ["poise", "staminaGuardDef", "guardBaseRepel"].includes(key)) return "defense";
+  if (SPEC_MAP.get(key)?.sentinelMinusOne) return "cost";
+  if (key.startsWith("status.") || ["passive_effect", "effects", "wepRegainHp"].includes(key)) return "passive";
+  if (["isEnhance", "gemMountType", "disableGemAttr", "defaultWepAttr", "configurableWepAttrs",
+    "canMountWepTypes"].includes(key)) return "equipment";
+  if (key.startsWith("name_")) return "name";
+  if (key === "description") return "description";
+  return "other";
 }
 
 function createRowNode(row: PublicDiffRow): HTMLTableRowElement {
   const tr = el("tr");
   tr.dataset.diffField = row.canonical;
+  if (row.canonical === "passive_effect" || row.canonical === "effects") {
+    if (row.vanillaDisplay === "—") tr.classList.add("diff-view__mod-only");
+    if (row.modDisplay === "—") tr.classList.add("diff-view__base-only");
+  }
   tr.append(
     el("td", "diff-col-field", row.label),
-    el("td", "diff-col-val", row.vanillaDisplay),
-    el("td", "diff-col-val", row.modDisplay),
+    el("td", "diff-col-val diff-col-base", row.vanillaDisplay),
+    el("td", "diff-col-val diff-col-mod", row.modDisplay),
     el("td", "diff-col-delta", row.deltaDisplay),
   );
   return tr;
@@ -551,110 +545,160 @@ function isLongTextDiffRow(row: PublicDiffRow): boolean {
   return maxLen >= 60 || row.vanillaDisplay.includes("\n") || row.modDisplay.includes("\n");
 }
 
+function changedText(value: string, opposite: string): HTMLElement {
+  const text = el("p", "diff-long-text__body");
+  const lines = value.split("\n");
+  const other = new Set(opposite.split("\n"));
+  const hasSharedText = lines.some(line => line.trim() && other.has(line));
+  lines.forEach((line, i) => {
+    if (i) text.append("\n");
+    text.append(hasSharedText && line.trim() && !other.has(line) ? el("mark", undefined, line) : line);
+  });
+  return text;
+}
+
 function createLongTextDiffBlock(row: PublicDiffRow, modLabel: string, openByDefault: boolean): HTMLDetailsElement {
   const details = el("details", "diff-long-text");
   details.dataset.diffField = row.canonical;
   details.open = openByDefault;
   const summary = el("summary", "diff-long-text__summary");
-  summary.append(
-    el("span", "diff-long-text__title", row.label),
-    el("span", "detail-tag", row.deltaDisplay),
-  );
+  summary.append(el("span", "diff-long-text__title", row.label));
+  if (row.deltaDisplay !== t("变更", "Changed")) summary.append(el("span", "detail-tag", row.deltaDisplay));
+  if (row.canonical === "description" && row.vanillaDisplay !== "—"
+    && row.modDisplay.startsWith(row.vanillaDisplay + "\n")) {
+    const extra = row.modDisplay.slice(row.vanillaDisplay.length).trim();
+    if (extra && !extra.includes("\n") && extra.length <= 50) {
+      summary.append(el("span", "diff-view__addition", t("新增说明 · ", "Added line · ") + extra));
+    }
+  }
   details.append(summary);
 
   const grid = el("div", "diff-long-text__grid");
   const vanillaCol = el("div", "diff-long-text__col");
   vanillaCol.append(
     el("h4", "diff-long-text__heading", t("游戏原版", "Base Game")),
-    el("p", "diff-long-text__body", row.vanillaDisplay),
+    changedText(row.vanillaDisplay, row.modDisplay),
   );
   const modCol = el("div", "diff-long-text__col diff-long-text__col--mod");
   modCol.append(
     el("h4", "diff-long-text__heading", modLabel),
-    el("p", "diff-long-text__body", row.modDisplay),
+    changedText(row.modDisplay, row.vanillaDisplay),
   );
-  grid.append(vanillaCol, modCol);
+  if (row.vanillaDisplay !== "—") grid.append(vanillaCol);
+  if (row.modDisplay !== "—") grid.append(modCol);
   details.append(grid);
   return details;
 }
 
-function pluralizeChangesEn(count: number): string {
-  return count === 1 ? "1 change" : `${count} changes`;
+const scopes = new WeakMap<HTMLElement, (kind: string) => void>();
+
+export function selectDiffKind(root: ParentNode, kind: string | null | undefined): void {
+  if (!kind) return;
+  const views = root.querySelectorAll<HTMLElement>(".diff-view");
+  if (views.length === 1) scopes.get(views.item(0))?.(kind);
 }
 
-function moreChangesLabel(count: number): string {
-  if (isEn()) return count === 1 ? "Show 1 more change" : `Show ${count} more changes`;
-  return `展开其余 ${count} 项属性`;
+function comparisonTable(rows: PublicDiffRow[], modLabel: string, collapse: boolean) {
+  const wrap = el("div", "dataset-diff-table-wrap");
+  const table = el("table", "dataset-diff-table");
+  const thead = el("thead");
+  const header = el("tr");
+  for (const heading of isEn() ? ["Field", "Base Game", modLabel, "Delta"] : ["项目", "游戏原版", modLabel, "变化"]) {
+    const th = el("th", undefined, heading);
+    th.scope = "col";
+    header.append(th);
+  }
+  thead.append(header);
+  const tbody = el("tbody");
+  const limit = collapse ? TOP_VISIBLE_ROWS : rows.length;
+  for (const row of rows.slice(0, limit)) tbody.append(createRowNode(row));
+  table.append(thead, tbody);
+  const order = el("small", "diff-view__order muted", t("原版", "Base Game") + " → " + modLabel);
+  order.setAttribute("aria-hidden", "true");
+  wrap.append(order, table);
+
+  if (rows.length > limit) {
+    const extra = rows.slice(limit).map(createRowNode);
+    const more = t(`另有 ${extra.length} 项改动`, "Show more changes");
+    const toggle = el("button", "text-link dataset-diff-more", more);
+    toggle.type = "button";
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.onclick = () => {
+      const open = toggle.getAttribute("aria-expanded") !== "true";
+      toggle.setAttribute("aria-expanded", String(open));
+      if (open) tbody.append(...extra);
+      else for (const node of extra) node.remove();
+      toggle.textContent = open ? t("收起", "Show fewer changes") : more;
+    };
+    wrap.append(toggle);
+  }
+  return wrap;
 }
 
 export function renderPublicDatasetDiffSection(section: DetailSection): HTMLElement {
   const data = section.data;
   const rows = extractPublicDiffRows(section);
   const isVanillaSide = typeof data?.dataset_id === "string" && data.dataset_id === "eldenring";
-  const modDatasetId = isVanillaSide
-    ? (typeof data?.paired_dataset_id === "string" && data.paired_dataset_id ? data.paired_dataset_id : "convergence")
-    : (typeof data?.dataset_id === "string" && data.dataset_id ? data.dataset_id : "convergence");
-  const modLabel = datasetDisplayLabel(modDatasetId);
+  const modDatasetId = isVanillaSide ? data?.paired_dataset_id : data?.dataset_id;
+  const modLabel = modDatasetId === "convergence" || modDatasetId === "the-hollow-throne"
+    ? datasetDisplayLabel(modDatasetId) : "Mod";
   const title = isVanillaSide
-    ? (isEn() ? `Diff vs. ${modLabel} · ${pluralizeChangesEn(rows.length)}` : `与 ${modLabel} 差异对照 · ${rows.length} 项改动`)
-    : (isEn() ? `Diff vs. Base Game · ${pluralizeChangesEn(rows.length)}` : `与原版差异对照 · ${rows.length} 项改动`);
+    ? t(`与 ${modLabel} 差异对照`, `Diff vs. ${modLabel}`)
+    : t("与原版差异对照", "Diff vs. Base Game");
 
   const shell = el("section", "detail-section");
   shell.dataset.sectionKind = "dataset_diff";
   shell.append(el("h2", undefined, title));
   if (!rows.length) return shell;
 
-  const tableRows = rows.filter((row) => !isLongTextDiffRow(row));
-  const longTextRows = rows.filter((row) => isLongTextDiffRow(row));
-
-  if (tableRows.length > 0) {
-    const tableWrap = el("div", "dataset-diff-table-wrap");
-    const table = el("table", "dataset-diff-table");
-    const thead = el("thead");
-    const headRow = el("tr");
-    for (const heading of isEn() ? ["Field", "Base Game", modLabel, "Delta"] : ["字段", "游戏原版", modLabel, "变化"]) {
-      headRow.append(el("th", undefined, heading));
-    }
-    thead.append(headRow);
-    const tbody = el("tbody");
-    const initialRows = tableRows.slice(0, TOP_VISIBLE_ROWS);
-    const extraRows = tableRows.slice(TOP_VISIBLE_ROWS);
-    for (const row of initialRows) tbody.append(createRowNode(row));
-    table.append(thead, tbody);
-    tableWrap.append(table);
-    shell.append(tableWrap);
-
-    if (extraRows.length > 0) {
-      let expanded = false;
-      const toggle = el("button", "button button--quiet dataset-diff-more", moreChangesLabel(extraRows.length));
-      toggle.type = "button";
-      toggle.setAttribute("aria-expanded", "false");
-      const extraNodes: HTMLTableRowElement[] = [];
-      toggle.onclick = () => {
-        expanded = !expanded;
-        toggle.setAttribute("aria-expanded", String(expanded));
-        if (expanded) {
-          if (!extraNodes.length) {
-            for (const row of extraRows) extraNodes.push(createRowNode(row));
-          }
-          for (const tr of extraNodes) tbody.append(tr);
-          toggle.textContent = isEn() ? "Show fewer changes" : "收起更多属性";
-        } else {
-          for (const tr of extraNodes) tr.remove();
-          toggle.textContent = moreChangesLabel(extraRows.length);
-        }
-      };
-      shell.append(toggle);
+  const view = el("div", "diff-view");
+  const toolbar = el("div", "diff-view__tools");
+  const results = el("div", "diff-view__results");
+  const groups = new Map<Kind, PublicDiffRow[]>();
+  const priority = (row: PublicDiffRow) => {
+    if (row.canonical === "default_skill" || row.canonical === "isSpecialSwordArt") return 0;
+    if (row.canonical === "passive_effect" || row.canonical === "effects") return 1;
+    return row.priority;
+  };
+  rows.sort((a, b) => priority(a) - priority(b));
+  for (const row of rows) {
+    const kind = changeKind(row);
+    const group = groups.get(kind) ?? [];
+    group.push(row);
+    groups.set(kind, group);
+  }
+  const filter = el("select", "diff-view__filter");
+  filter.setAttribute("aria-label", t("筛选改动", "Filter changes"));
+  filter.hidden = groups.size < 2 || rows.length <= TOP_VISIBLE_ROWS;
+  filter.append(new Option(`${t("全部改动", "All changes")} · ${rows.length}`, "all"));
+  for (const [kind, group] of groups) {
+    const [zh, en] = KINDS[kind];
+    const label = kind === "requirement" && group.every(row => row.canonical.startsWith("base"))
+      ? t("初始属性", "Starting stats") : t(zh, en);
+    filter.append(new Option(`${label} · ${group.length}`, kind));
+  }
+  const note = el("small", "muted", t("按词条记录对照，不随强化或质变调整。", "Recorded values, independent of upgrades and affinity."));
+  function show(kind: string) {
+    const selected = groups.get(kind as Kind);
+    filter.value = selected ? kind : "all";
+    if (selected && groups.size > 1) filter.hidden = false;
+    const visible = selected ?? rows;
+    note.hidden = !visible.some(row => row.canonical.startsWith("scaling.") || row.canonical.startsWith("attackBase"));
+    const short = visible.filter(row => !isLongTextDiffRow(row));
+    const long = visible.filter(isLongTextDiffRow);
+    results.replaceChildren();
+    if (short.length) results.append(comparisonTable(short, modLabel, !selected));
+    if (long.length) {
+      const descriptions = el("div", "diff-long-text-list");
+      for (const row of long) descriptions.append(createLongTextDiffBlock(row, modLabel, !short.length));
+      results.append(descriptions);
     }
   }
-
-  if (longTextRows.length > 0) {
-    const longWrap = el("div", "diff-long-text-list");
-    for (const row of longTextRows) {
-      longWrap.append(createLongTextDiffBlock(row, modLabel, tableRows.length === 0));
-    }
-    shell.append(longWrap);
-  }
-
+  filter.onchange = () => show(filter.value);
+  scopes.set(view, show);
+  toolbar.append(filter, note);
+  view.append(toolbar, results);
+  shell.append(view);
+  show("all");
   return shell;
 }

@@ -40,12 +40,17 @@ describe("crafting view", () => {
 
   it("maps direction controls and pagination to REST query state", async () => {
     const first = fixtureCrafting("demo:material:erdleaf-flower");
+    first.note = "实体 er:goods:300 返回 2 条审核制作链接，请使用 next_cursor";
     first.next_cursor = "fixture-crafting-page-2";
     first.is_truncated = true;
     const crafting = vi.fn().mockResolvedValue(first);
     const api = { crafting } as unknown as ApiClient;
     const view = mount("demo:material:erdleaf-flower", api);
     await vi.waitFor(() => expect(view.container.textContent).toContain("查看下一页"));
+    expect(view.container.textContent).not.toMatch(/er:goods|next_cursor|审核制作链接/);
+    expect(view.container.querySelector(".coverage-note")).toBeNull();
+    expect(view.container.textContent).not.toContain("条制作关系");
+    expect(view.container.querySelectorAll(".crafting-card")).toHaveLength(first.links.length);
     const inputs = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "由什么制作")!;
     inputs.click();
     await vi.waitFor(() => expect(crafting).toHaveBeenCalledTimes(2));

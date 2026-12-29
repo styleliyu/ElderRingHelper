@@ -7,6 +7,7 @@ import sqlite3
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 
+from elden_rag.application.map_loot import LootView
 from elden_rag.application.map_points import MapPointReader, MapPoints, PointIndex
 from elden_rag.application.map_routes import (
     ACQUISITION_PATTERN, ItemType, MapQuery, Method, ScopeFilter, UnknownMapEntry,
@@ -18,7 +19,7 @@ from elden_rag.storage.map_points import PointFiles
 # Only admit filters explicitly forwarded to the marker reader. In particular,
 # a multi-region text query must never fall through to an unfiltered point read.
 _FILTERS = frozenset({
-    "entity_id", "place_id", "region", "location", "method", "entity_type", "scope", "q", "route_id", "acquisition_id",
+    "entity_id", "place_id", "region", "location", "method", "entity_type", "scope", "q", "route_id", "acquisition_id", "loot",
 })
 _UNAVAILABLE = (OSError, ValueError, KeyError, AttributeError, TypeError, RuntimeError, OverflowError, sqlite3.Error)
 
@@ -57,6 +58,7 @@ def install_map_points(app: FastAPI) -> None:
         location: str | None = Query(default=None, min_length=1, max_length=160),
         method: Method | None = None,
         entity_type: ItemType | None = None,
+        loot: LootView = "all",
         scope: ScopeFilter = "all",
         q: str | None = Query(default=None, min_length=1, max_length=120),
         route_id: str | None = Query(default=None, pattern="^[a-f0-9]{64}$"),
@@ -75,7 +77,7 @@ def install_map_points(app: FastAPI) -> None:
                 return index.read(MapQuery(
                     entity_id=entity_id, place_id=place_id, region=region, location=location,
                     method=method, entity_type=entity_type, scope=scope, q=q,
-                    route_id=route_id, acquisition_id=acquisition_id,
+                    route_id=route_id, acquisition_id=acquisition_id, loot=loot,
                 ))
             except UnknownMapEntry as exc:
                 raise HTTPException(404, "当前资料库没有该词条或地点") from exc

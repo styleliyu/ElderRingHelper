@@ -51,6 +51,7 @@ it("keeps price tiers and sets separate and never counts the pledge threshold as
   expect(keys).toEqual(new Set(["限量商品", "不限量商品", "商店版本", "供货誓约"]));
   expect(element.matches("details:not([open])")).toBe(true);
   expect(element.querySelector("summary")!.textContent).toContain("库存版本 7.2.1");
+  expect(element.querySelector(".guide-stock__info")?.textContent).toBe("库存版本 7.2.1");
   element.querySelector("summary")!.click();
   const inputs = [...element.querySelectorAll("input")];
   expect(inputs.map(input => input.max)).toEqual(["1", "2", "1", "2", "", ""]);

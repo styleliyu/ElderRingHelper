@@ -71,6 +71,9 @@ it("loads once on demand, computes purchases locally and preserves the selected 
   expect(ctx.load).not.toHaveBeenCalled();
   trigger.click();
   await vi.waitFor(() => expect(document.querySelector(".market-total")).toBeTruthy());
+  expect(document.querySelector(".market-meta")?.textContent).toBe("重铸 7.0");
+  expect(document.querySelector(".market-found")).toBeNull();
+  expect(document.querySelector(".market-product")?.textContent).not.toMatch(/· \d+ 家/);
   const query = document.querySelector<HTMLInputElement>(".market-query")!;
   const amount = document.querySelector<HTMLInputElement>(".market-quantity")!;
   amount.value = "3";

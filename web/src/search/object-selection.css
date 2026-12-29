@@ -1,0 +1,48 @@
+.object-selection { min-width: 0; }
+.object-selection__header,
+.object-selection__entries,
+.object-selection__item {
+  display: flex;
+  align-items: center;
+}
+.object-selection__header {
+  justify-content: space-between;
+  gap: .5rem;
+  margin-bottom: .35rem;
+}
+.object-selection__header small {
+  display: block;
+  font-weight: 400;
+  line-height: 1.4;
+}
+.object-selection__entries {
+  gap: .35rem;
+  flex-wrap: wrap;
+}
+.object-selection__item {
+  min-width: 0;
+  max-width: 100%;
+  background: var(--color-accent-soft);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+}
+.object-selection .icon-lookup__entry {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  min-width: 0;
+  padding: .25rem .6rem;
+  font-size: .91rem;
+}
+.object-selection__remove {
+  flex: none;
+  width: 2.75rem;
+  min-height: 2.75rem;
+  border: 0;
+  border-inline-start: 1px solid var(--color-line);
+  font-size: 1.15rem;
+  color: var(--color-ink);
+  background: transparent;
+  cursor: pointer;
+}
+.object-selection__remove:is(:hover, :focus-visible) { background: var(--color-accent-soft); }

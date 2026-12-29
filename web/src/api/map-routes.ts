@@ -64,6 +64,8 @@ export interface RouteClue {
   source_entity_id: string | null;
   grace_refs?: GraceReference[];
   has_conditions: boolean | null;
+  via_dialogue?: true;
+  via_npc?: true;
   precision: "place" | "text" | "region" | "unknown";
   guide_source?: "in_game_guide" | "author_guide" | null;
   guide_hint_zh?: string | null;
@@ -223,6 +225,10 @@ function validClue(row: RouteClue, query: URLSearchParams, dataset: string) {
     && (row.evidence_scope === "member" ? present(row.member_id) : row.evidence_scope === "article" && row.member_id === null)
     && typeof row.route_id === "string" && /^[a-f0-9]{64}$/.test(row.route_id)
     && mapMethods(dataset).includes(row.method) && (row.has_conditions === null || typeof row.has_conditions === "boolean")
+    && (row.via_dialogue === undefined || row.via_dialogue === true && dataset === "eldenring"
+      && row.method === "quest_reward" && row.source_kind === "acquisition")
+    && (row.via_npc === undefined || row.via_npc === true && dataset === "eldenring"
+      && row.method === "enemy_drop" && row.source_kind === "acquisition")
     && ["place", "text", "region", "unknown"].includes(row.precision)
     && ["unconfirmed", "derived", "missing", "recorded"].includes(row.region_status)
     && (row.precision !== "place" || present(row.place_id))

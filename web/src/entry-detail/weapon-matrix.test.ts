@@ -1,11 +1,15 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ApiClient } from "../api/client";
+import { fixtureEntryDetail } from "../api/fixtures";
 import type { DetailStat } from "../api/types";
 import { attributes, matrixFields, type MatrixRow, type WeaponMatrix } from "../api/weapon-matrix";
 import { panelHistory, type PanelHistory } from "../entry-reading";
 import { setLocale } from "../i18n";
 import { entryHash } from "../router";
 import { growthChart, matrixCells } from "./matrix-table";
+import { mountEntryDetailPage } from "./page";
 import { mountWeaponMatrix } from "./weapon-matrix";
 
 const id = "er:weapon:1";
@@ -38,6 +42,64 @@ function matrix(): WeaponMatrix {
 
 const initial = { affinity: "standard", level: 0 };
 const stat = { context: "shared" as const, game_version: "1.17.1", affinity: "standard", upgrade_level: 0, attack_power: { physical: 101 } };
+
+function article(data: WeaponMatrix, row: MatrixRow) {
+  const detail = fixtureEntryDetail("er:weapon:dark-moon-greatsword");
+  detail.entry.entity_id = id;
+  detail.build_id = data.build_id;
+  detail.sections = [{
+    kind: "weapon", availability: "available", context: {}, source_refs: [],
+    data: { equipment_type: "weapon", detail_kind: "weapon", available_affinities: data.affinities,
+      available_upgrade_levels: data.upgrade_levels, stats: [{ ...stat, ...row }] },
+  }];
+  return detail;
+}
+
+async function openArticleMatrix(root: HTMLElement) {
+  await vi.waitFor(() => expect(root.querySelector("#section-weapon > details.weapon-workshop")).not.toBeNull());
+  const workshop = root.querySelector<HTMLDetailsElement>("#section-weapon > details.weapon-workshop")!;
+  if (!workshop.open) workshop.querySelector<HTMLElement>(":scope > summary")!.click();
+  await vi.waitFor(() => expect(workshop.querySelector(".weapon-matrix")).not.toBeNull());
+  const panel = workshop.querySelector<HTMLDetailsElement>(".weapon-matrix")!;
+  if (!panel.open) panel.querySelector<HTMLElement>(":scope > summary")!.click();
+  await vi.waitFor(() => expect(panel.querySelector("table")).not.toBeNull());
+  return panel;
+}
+
+function checkedAffinity(root: HTMLElement) {
+  return root.querySelector<HTMLInputElement>(".weapon-affinity-selector input[type=radio]:checked")?.value;
+}
+
+async function pendingArticle(owner = "eldenring") {
+  const data = matrix();
+  data.dataset_id = owner;
+  const api = new ApiClient({ datasetId: owner, fetcher: async () => Response.json(data) });
+  let finish!: (value: ReturnType<typeof article>) => void;
+  const delayed = new Promise<ReturnType<typeof article>>(resolve => { finish = resolve; });
+  const read = vi.spyOn(api, "entryDetail").mockReturnValueOnce(delayed);
+  const root = document.createElement("main");
+  document.body.append(root);
+  const onConfiguration = vi.fn();
+  const url = location.href;
+  const old = history.state;
+  history.replaceState({}, "", (owner === "eldenring" ? "" : "?dataset=" + owner) + entryHash(id));
+  const dispose = mountEntryDetailPage(root, {
+    api, entityId: id, initialDetail: article(data, data.rows[0]!), query: new URLSearchParams(),
+    currentUrl: () => location.href, navigate: vi.fn(), matrixAvailable: Promise.resolve(true), onConfiguration,
+  });
+  onTestFinished(() => {
+    dispose();
+    history.replaceState(old, "", url);
+  });
+  const panel = await openArticleMatrix(root);
+  const choose = (key: string) => panel.querySelector<HTMLButtonElement>(`.matrix-select[data-key="${key}"]`)!;
+  const complete = async (row: number) => {
+    finish(article(data, data.rows[row]!));
+    await delayed;
+  };
+  return { api, root, panel, read, onConfiguration, choose, data, complete };
+}
+
 let controller = new AbortController();
 function setup(data = matrix(), shield = false, initialStat: DetailStat = stat, views?: PanelHistory) {
   const fetcher = vi.fn<typeof fetch>(async () => Response.json(data));
@@ -47,6 +109,7 @@ function setup(data = matrix(), shield = false, initialStat: DetailStat = stat, 
   const select = vi.fn();
   const state = mountWeaponMatrix(section, {
     api, id, build: "b1", version: "1.17.1", title: shield ? "Shield" : "示例剑", initial, initialStat,
+    compare: () => document.createElement("button"),
     signal: controller.signal, select, shield, views,
   });
   const open = async () => {
@@ -84,6 +147,7 @@ describe("shield guard matrices", () => {
     const { section, click, open, select, state, fetcher } = setup(data, true, shieldStat);
     expect(fetcher).not.toHaveBeenCalled();
     await open();
+    expect(section.querySelector(".weapon-matrix summary")?.textContent).toBe("质变矩阵与强化表");
     expect(section.querySelector('select, [data-axis="growth"], .matrix-chart')).toBeNull();
     expect([...section.querySelectorAll("thead th")].map(th => th.textContent))
       .toEqual(["质变", "物理", "魔力", "火焰", "雷电", "圣", "防御强度"]);
@@ -187,7 +251,482 @@ describe("shield guard matrices", () => {
   });
 });
 
+function chooseMeasure(root: Element, value: string) {
+  const select = root.querySelector<HTMLSelectElement>(".matrix-controls select")!;
+  select.focus();
+  select.value = value;
+  expect(select.value).toBe(value);
+  select.dispatchEvent(new Event("change"));
+  return select;
+}
+
+describe("single-stat affinity comparisons", () => {
+  it("distinguishes fire affinities and omits a second copy of the value relative to zero", async () => {
+    const data = matrix();
+    for (const [key, fire, strength, faith] of [["fire", 163.856, .34, 0], ["flame_art", 186.466, .16, .34]] as const) {
+      data.affinities.push(key);
+      const source = data.rows[0]!;
+      data.rows.push({ ...source, affinity: key, fact_id: "matrix:" + (faith ? "c" : "f").repeat(64),
+        attack_power: { ...source.attack_power, fire },
+        scaling_coefficients: { ...source.scaling_coefficients, strength, faith } });
+    }
+    const { section, open, click } = setup(data);
+    await open();
+    chooseMeasure(section, "attack_power.fire");
+    expect(section.querySelector("tbody td")?.textContent).toBe("186.466");
+    expect(section.querySelector("caption")?.textContent).toBe("+0");
+    expect(section.querySelector("caption")?.hidden).toBe(true);
+    expect(section.querySelector("td small")).toBeNull();
+    expect(section.querySelector(".matrix-select[data-key=flame_art]")?.textContent).toBe("焰术（信仰）");
+    expect(section.querySelector(".matrix-select[data-key=fire]")?.textContent).toBe("火焰（力气）");
+    click(".matrix-pin[data-key=fire]");
+    expect(section.querySelector("caption")?.hidden).toBe(false);
+    expect(section.querySelector(".matrix-up")?.textContent).toBe("+22.61");
+    expect(section.querySelector(".matrix-down")?.textContent).toBe("−163.856");
+    click(".matrix-pin[data-key=heavy]");
+    expect(section.querySelector("td small")).toBeNull();
+  });
+
+  it("shows only same-level leaders and real deltas, keeping the confirmed selection until the article changes", async () => {
+    const data = matrix();
+    data.rows[4]!.attack_power.physical = 105.25;
+    data.rows[5]!.attack_power.physical = 99;
+    const { section, open, state, click, select, fetcher } = setup(data);
+    await open();
+    const scroll = section.querySelector<HTMLElement>(".matrix-scroll")!;
+    scroll.scrollTop = 90;
+    scroll.scrollLeft = 10;
+    const measure = chooseMeasure(section, "attack_power.physical");
+    expect(document.activeElement).toBe(measure);
+    expect(section.querySelector(".matrix-scroll")?.scrollTop).toBe(0);
+    expect(section.querySelectorAll("thead th")).toHaveLength(2);
+    expect(section.querySelector("caption")?.textContent).toBe("+0 · 相对 普通 101");
+    const first = () => section.querySelector("tbody tr")!;
+    expect(first().querySelector(".matrix-peak")?.textContent).toBe("已知最高");
+    expect(first().querySelector("td")?.textContent).toBe("105.25+4.25");
+    expect(select).not.toHaveBeenCalled();
+    const peak = first().querySelector<HTMLButtonElement>(".matrix-select")!;
+    expect(peak.getAttribute("aria-label")).toBe("查看厚重 +0 · 已知最高");
+    peak.focus();
+    peak.click();
+    expect(select).toHaveBeenCalledWith(expect.objectContaining({ affinity: "heavy", level: 0 }));
+    expect(section.querySelector(".matrix-selected td")?.textContent).toBe("101");
+    expect(section.querySelector(".matrix-reference")).toBeNull();
+    state.update({ affinity: "heavy", level: 0 }, { ...stat, ...data.rows[4] });
+    expect(document.activeElement).toBe(first().querySelector(".matrix-select"));
+    expect(section.querySelector(".matrix-reference .matrix-select")?.textContent).toBe("普通");
+    expect(first().matches(".matrix-selected")).toBe(true);
+    expect(first().querySelector("td")?.textContent).toBe("105.25+4.25");
+    state.update({ affinity: "heavy", level: 1 }, { ...stat, ...data.rows[5] });
+    expect(first().querySelector(".matrix-select")?.textContent).toBe("普通");
+    expect(section.querySelector("caption")?.textContent).toBe("+1 · 相对 普通 102");
+    expect(section.querySelector(".matrix-selected td")?.textContent).toBe("99−3");
+    chooseMeasure(section, "attack_power");
+    expect(section.querySelector(".matrix-peak")).toBeNull();
+    expect(section.querySelectorAll("thead th")).toHaveLength(6);
+    expect(section.querySelector(".matrix-reference")).not.toBeNull();
+    click(".matrix-pin[data-key=standard]");
+    expect(section.querySelector(".matrix-reference, td small")).toBeNull();
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it("groups tied coefficients and ignores foreign, ambiguous and missing variants", async () => {
+    setLocale("en", false);
+    const data = matrix();
+    data.availability = "partial";
+    const heavy = data.rows[4]!;
+    heavy.scaling_coefficients.strength = 0.4967999999999999;
+    data.affinities.push("keen", "cold", "blood", "fire");
+    data.rows.push(
+      { ...heavy, affinity: "keen", fact_id: "matrix:" + "a".repeat(64),
+        scaling_coefficients: { ...heavy.scaling_coefficients, strength: 0.4968000000000001 } },
+      { ...heavy, affinity: "cold", fact_id: null, applicability: "ambiguous",
+        scaling_coefficients: { ...heavy.scaling_coefficients, strength: 5 } },
+      { ...heavy, affinity: "blood", member_id: "er:weapon:2", fact_id: "matrix:" + "b".repeat(64),
+        scaling_coefficients: { ...heavy.scaling_coefficients, strength: 10 } },
+    );
+    const { section, open, click, select } = setup(data);
+    await open();
+    const measure = chooseMeasure(section, "scaling_coefficients.strength");
+    expect(measure.selectedOptions[0]?.text).toBe("Strength · Scaling");
+    expect(section.querySelectorAll(".matrix-peak")).toHaveLength(2);
+    expect(section.querySelector(".matrix-peak")?.textContent).toContain("Tied");
+    expect([...section.querySelectorAll(".matrix-select")].map(button => button.textContent))
+      .toEqual(["Heavy", "Keen", "Standard"]);
+    expect(section.querySelector("td")?.textContent).toBe("D\u20020.4968+0.1868");
+    expect(section.textContent).toContain("Ambiguous variant");
+    expect(section.textContent).toContain("Not recorded");
+    click(".matrix-pin[data-key=heavy]");
+    expect(section.querySelector("tbody tr:nth-child(2) td small")).toBeNull();
+    click("tbody tr:nth-child(2) .matrix-select");
+    expect(select).toHaveBeenCalledWith(expect.objectContaining({ affinity: "keen", level: 0 }));
+  });
+
+  it("distinguishes zero, a sole measurement, omitted fields and a missing baseline without inventing a peak", async () => {
+    const data = matrix();
+    data.availability = "partial";
+    data.rows[0]!.status_buildup.frost = null;
+    data.rows[4]!.status_buildup.frost = 65;
+    data.rows[0]!.status_buildup.bleed = data.rows[4]!.status_buildup.bleed = null;
+    data.rows[4]!.not_applicable_fields.push("status_buildup.bleed");
+    const { section, open } = setup(data);
+    await open();
+    for (const [field, message, values] of [
+      ["poison", "已知值均为 0", ["0", "0"]],
+      ["frost", "仅一项有记录", ["未收录", "65"]],
+      ["bleed", "暂无已知值", ["未收录", "不适用"]],
+    ] as const) {
+      chooseMeasure(section, "status_buildup." + field);
+      expect(section.querySelector("caption")?.textContent).toContain(message);
+      expect([...section.querySelectorAll("td")].map(td => td.textContent)).toEqual(values);
+      expect(section.querySelector(".matrix-peak, td small")).toBeNull();
+    }
+  });
+
+  it("restores the chosen status only for the same history scope and drops invalid targets", async () => {
+    const url = location.href;
+    const old = history.state;
+    onTestFinished(() => history.replaceState(old, "", url));
+    history.replaceState({}, "", entryHash(id));
+    const views = panelHistory(document.body, "eldenring", "b1", id, history, location);
+    const data = matrix();
+    data.rows[4]!.status_buildup.bleed = 55;
+    const first = setup(data, false, stat, views);
+    await first.open();
+    chooseMeasure(first.section, "status_buildup.bleed");
+    first.click("button[data-axis=level]");
+    expect(first.section.querySelector("optgroup, .matrix-peak")).toBeNull();
+    first.click("button[data-axis=affinity]");
+    expect(first.section.querySelector("tbody td")?.textContent).toBe("55");
+    expect(first.section.querySelector(".matrix-up")).toBeNull();
+    first.section.remove();
+    expect(panelHistory(document.body, "eldenring", "b2", id, history, location).read("matrix")).toBeUndefined();
+    expect(panelHistory(document.body, "convergence", "b1", id, history, location).read("matrix")).toBeUndefined();
+    const back = setup(data, false, stat, views);
+    await vi.waitFor(() => expect(back.section.querySelector(".matrix-peak")).not.toBeNull());
+    expect(back.section.querySelector("select")?.value).toBe("status_buildup.bleed");
+    back.section.remove();
+    views.write("matrix", { ...views.read("matrix")!, target: "physical" });
+    const invalid = setup(data, false, stat, views);
+    await vi.waitFor(() => expect(invalid.section.querySelector("select")?.value).toBe("status_buildup"));
+    expect(invalid.section.querySelectorAll("thead th")).toHaveLength(8);
+  });
+
+  it("lets the confirmed row cancel a pending peak choice, and ignores stale controls after a library change", async () => {
+    const { api, panel, choose, read, complete, onConfiguration } = await pendingArticle();
+    chooseMeasure(panel, "attack_power.physical");
+    choose("heavy").click();
+    choose("standard").click();
+    await complete(4);
+    expect(read.mock.calls[0]?.[2]?.aborted).toBe(true);
+    expect(onConfiguration).not.toHaveBeenCalled();
+    expect(panel.querySelector(".matrix-selected td")?.textContent).toBe("101");
+    api.setDataset("convergence");
+    choose("heavy").click();
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it("commits a peak through the article, keeping its URL, keyboard focus and original value in sync", async () => {
+    const { panel, choose, complete, onConfiguration, root } = await pendingArticle();
+    chooseMeasure(panel, "attack_power.physical");
+    const peak = choose("heavy");
+    peak.focus();
+    peak.click();
+    expect(location.hash).toBe(entryHash(id));
+    expect(panel.querySelector(".matrix-reference")).toBeNull();
+    await complete(4);
+    await vi.waitFor(() => expect(onConfiguration).toHaveBeenCalledOnce());
+    expect(location.hash).toContain("affinity=heavy");
+    expect(location.hash).toContain("upgrade=0");
+    expect(checkedAffinity(root)).toBe("heavy");
+    expect(document.activeElement).toBe(choose("heavy"));
+    expect(panel.querySelector(".matrix-selected td")?.textContent).toBe("105+4");
+    expect(panel.querySelector(".matrix-reference td")?.textContent).toBe("101");
+    expect(panel.querySelector("caption")?.textContent).toContain("相对 普通 101");
+  });
+});
+
 describe("weapon matrices", () => {
+  it("keeps the same upgrade pinned between the table and curve, but never as an affinity", async () => {
+    const { section, click, open, fetcher } = setup();
+    await open();
+    click("[data-axis=level]");
+    click('.matrix-pin[data-key="3"]');
+    const pinned = () => section.querySelector(".matrix-reference .matrix-select")?.textContent;
+    click("button[data-axis=growth]");
+    expect(pinned()).toBe("+3");
+    expect(section.querySelector(".matrix-selected .matrix-down")?.textContent).toBe("−0.03");
+    click("button[data-axis=level]");
+    expect(pinned()).toBe("+3");
+    expect(section.querySelector(".matrix-selected .matrix-down")?.textContent).toBe("−3");
+    click("button[data-axis=affinity]");
+    expect(pinned()).toBeUndefined();
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the last rows in view across measures even when the pinned differences change row heights", async () => {
+    const { section, click, open, state } = setup();
+    await open();
+    click("[data-axis=level]");
+    click('.matrix-pin[data-key="3"]');
+    const scroll = () => section.querySelector<HTMLElement>(".matrix-scroll")!;
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(100);
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.querySelector("td small") ? 300 : 200;
+    });
+    scroll().scrollTop = 200;
+    scroll().scrollLeft = 23;
+    for (const [value, top] of [["requirements", 100], ["attack_power", 200]] as const) {
+      const metric = section.querySelector("select")!;
+      metric.focus();
+      metric.value = value;
+      metric.dispatchEvent(new Event("change"));
+      expect(scroll().scrollTop).toBe(top);
+      expect(scroll().scrollLeft).toBe(23);
+      expect(document.activeElement).toBe(section.querySelector("select"));
+      expect(section.querySelector(".matrix-selected .matrix-select")?.textContent).toBe("+0");
+    }
+    state.update({ affinity: "heavy", level: 0 }, { ...stat, affinity: "heavy", attack_power: { physical: 105 } });
+    expect(scroll().scrollTop).toBe(200);
+    expect(section.querySelector(".matrix-selected td")?.textContent).toBe("105−3");
+    click("button[data-axis=growth]");
+    expect(scroll().scrollTop).toBe(200);
+  });
+
+  it.each(["affinity", "level", "growth"])("cancels a late change when the confirmed %s row is chosen again", async axis => {
+    const { root, panel, choose, read, complete, onConfiguration } = await pendingArticle();
+    panel.querySelector<HTMLButtonElement>(`button[data-axis=${axis}]`)!.click();
+    const original = location.href;
+    const back = choose(axis === "affinity" ? "standard" : "0");
+    back.click();
+    expect(read).not.toHaveBeenCalled();
+    choose(axis === "affinity" ? "heavy" : "1").click();
+    expect(panel.closest('[aria-busy="true"]')).not.toBeNull();
+    back.focus();
+    back.click();
+    await complete(axis === "affinity" ? 4 : 1);
+    expect(panel.querySelector(".matrix-selected td span")?.textContent).toBe(axis === "growth" ? "0.31" : "101");
+    expect(read).toHaveBeenCalledOnce();
+    expect(read.mock.calls[0]?.[2]?.aborted).toBe(true);
+    expect(onConfiguration).not.toHaveBeenCalled();
+    expect(location.href).toBe(original);
+    expect(checkedAffinity(root)).toBe("standard");
+    expect(root.querySelector<HTMLInputElement>(".weapon-upgrade-selector input")?.value).toBe("0");
+    expect(root.querySelector(".stat-refresh-status")?.textContent).toBe("");
+    expect(panel.closest('[aria-busy="true"]')).toBeNull();
+    expect(document.activeElement).toBe(back);
+  });
+
+  it("ignores a late article configuration from a previous dataset", async () => {
+    const { api, choose, complete, onConfiguration, root } = await pendingArticle();
+    choose("heavy").click();
+    api.setDataset("convergence");
+    await complete(4);
+    expect(onConfiguration).not.toHaveBeenCalled();
+    expect(location.hash).toBe(entryHash(id));
+    expect(root.querySelector(".stat-refresh-status")?.textContent).toBe("");
+  });
+
+  it.each(["eldenring", "convergence"])("accepts a newer level after reversing an affinity in %s", async owner => {
+    const { root, panel, choose, read, complete, data, onConfiguration } = await pendingArticle(owner);
+    const search = location.search;
+    choose("heavy").click();
+    choose("standard").click();
+    expect(read.mock.calls[0]?.[2]?.aborted).toBe(true);
+    expect(panel.closest('[aria-busy="true"]')).toBeNull();
+    read.mockResolvedValueOnce(article(data, data.rows[2]!));
+    panel.querySelector<HTMLButtonElement>("button[data-axis=level]")!.click();
+    choose("2").click();
+    await vi.waitFor(() => expect(onConfiguration).toHaveBeenCalledOnce());
+    await complete(4);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(onConfiguration).toHaveBeenCalledOnce();
+    expect(location.search).toBe(search);
+    expect(location.hash).toContain("affinity=standard");
+    expect(location.hash).toContain("upgrade=2");
+    expect(root.querySelector<HTMLInputElement>(".weapon-upgrade-selector input")?.value).toBe("2");
+    expect(panel.querySelector(".matrix-selected td")?.textContent).toBe("103");
+  });
+
+  it.each(["scrollend", "link"])("restores both scroll axes for the same history entry and selected fact after %s", async event => {
+    const url = location.href;
+    const old = history.state;
+    onTestFinished(() => history.replaceState(old, "", url));
+    history.replaceState({}, "", entryHash(id));
+    const views = panelHistory(document.body, "eldenring", "b1", id, history, location);
+    vi.spyOn(HTMLDivElement.prototype, "clientHeight", "get").mockReturnValue(100);
+    const height = vi.spyOn(HTMLDivElement.prototype, "scrollHeight", "get").mockReturnValue(300);
+    const first = setup(matrix(), false, stat, views);
+    await first.open();
+    first.click("[data-axis=level]");
+    first.click('.matrix-pin[data-key="3"]');
+    const scroll = first.section.querySelector<HTMLElement>(".matrix-scroll")!;
+    scroll.scrollTop = 200;
+    scroll.scrollLeft = 44;
+    if (event === "scrollend") scroll.dispatchEvent(new Event("scrollend"));
+    else {
+      const link = document.createElement("a");
+      link.href = "#/compare";
+      document.body.append(link);
+      link.onclick = e => e.preventDefault();
+      link.click();
+    }
+    first.section.remove();
+    expect(panelHistory(document.body, "convergence", "b1", id, history, location).read("matrix")).toBeUndefined();
+    expect(panelHistory(document.body, "eldenring", "b2", id, history, location).read("matrix")).toBeUndefined();
+    height.mockReturnValue(500);
+    const back = setup(matrix(), false, stat, views);
+    await vi.waitFor(() => expect(back.section.querySelector(".matrix-reference")).not.toBeNull());
+    const restored = back.section.querySelector<HTMLElement>(".matrix-scroll")!;
+    expect([restored.scrollTop, restored.scrollLeft]).toEqual([400, 44]);
+    back.section.remove();
+    const changed = matrix();
+    changed.rows[0]!.fact_id = "matrix:" + "a".repeat(64);
+    const other = setup(changed, false, stat, views);
+    await vi.waitFor(() => expect(other.section.querySelector(".matrix-reference")).not.toBeNull());
+    const fresh = other.section.querySelector<HTMLElement>(".matrix-scroll")!;
+    expect([fresh.scrollTop, fresh.scrollLeft]).toEqual([0, 0]);
+  });
+
+  it.each(["button[data-axis=level]", "select", ".matrix-heading button", ".matrix-scroll"])(
+    "keeps focus on %s when a pending affinity selection completes after switching views", async selector => {
+      const data = matrix();
+      const original = location.href;
+      const originalState = history.state;
+      const root = document.createElement("main");
+      document.body.append(root);
+      const api = new ApiClient({ fetcher: async input => {
+        const url = new URL(String(input), location.href);
+        if (url.pathname.endsWith("/matrix")) return Response.json(data);
+        if (url.pathname.endsWith("/detail") && url.searchParams.get("affinity") === "heavy") {
+          return Response.json(article(data, data.rows[4]!));
+        }
+        return new Response(null, { status: 404 });
+      } });
+      const dispose = mountEntryDetailPage(root, {
+        api, entityId: id, initialDetail: article(data, data.rows[0]!), query: new URLSearchParams(),
+        currentUrl: () => location.href, navigate: vi.fn(), matrixAvailable: Promise.resolve(true),
+        compareEntry: () => document.createElement("button"),
+      });
+      try {
+        const panel = await openArticleMatrix(root);
+        panel.querySelector<HTMLButtonElement>(".matrix-select[data-key=heavy]")!.click();
+        panel.querySelector<HTMLButtonElement>("button[data-axis=level]")!.click();
+        panel.querySelector<HTMLElement>(selector)!.focus();
+        expect(panel.querySelector(".matrix-heading")?.textContent).toContain("普通 +0");
+        await vi.waitFor(() => expect(panel.querySelector(".matrix-heading")?.textContent).toContain("厚重 +0"));
+        expect(location.hash).toContain("affinity=heavy");
+        expect(checkedAffinity(root)).toBe("heavy");
+        expect(panel.querySelector(".matrix-selected td")?.textContent).toBe("105");
+        expect(document.activeElement).toBe(panel.querySelector(selector));
+      } finally {
+        dispose();
+        history.replaceState(originalState, "", original);
+      }
+    },
+  );
+
+  it("drops an unavailable reference and hides comparison until the article has a recorded row again", async () => {
+    const data = matrix();
+    data.availability = "partial";
+    data.rows = data.rows.filter(row => row.affinity !== "heavy" || row.upgrade_level !== 3);
+    const { section, click, open, state } = setup(data);
+    await open();
+    click("[data-axis=level]");
+    click('.matrix-pin[data-key="3"]');
+    expect(section.querySelector(".matrix-reference")).not.toBeNull();
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    outside.focus();
+    state.update({ affinity: "heavy", level: 3 }, { ...stat, affinity: "heavy", upgrade_level: 3 });
+    expect(section.querySelector(".matrix-reference, .matrix-heading button, td small")).toBeNull();
+    expect(section.querySelector(".matrix-selected")?.textContent).toContain("未收录此组合");
+    state.update(initial, stat);
+    expect(section.querySelector(".matrix-heading button")).not.toBeNull();
+    expect(section.querySelector(".matrix-reference")).toBeNull();
+    expect(document.activeElement).toBe(outside);
+  });
+
+  it("ignores a cancelled matrix request when the client switches datasets", async () => {
+    const { section, fetcher, api } = setup();
+    fetcher.mockImplementationOnce(async () => {
+      api.setDataset("convergence");
+      return Response.json(matrix());
+    });
+    section.querySelector("details")!.open = true;
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+    expect(section.querySelector("table, .weapon-matrix__status button")).toBeNull();
+    expect(section.textContent).not.toContain("读取失败");
+  });
+
+  it("hides floating-point noise between equal scaling paths without losing small real changes", async () => {
+    const data = matrix();
+    data.rows[0]!.scaling_coefficients.strength = 0.4967999999999999;
+    data.rows[4]!.scaling_coefficients.strength = 0.4968000000000001;
+    data.rows[4]!.scaling_coefficients.dexterity = 0.0101;
+    const { section, open, click } = setup(data);
+    await open();
+    const metric = section.querySelector("select")!;
+    metric.value = "scaling_coefficients";
+    metric.dispatchEvent(new Event("change"));
+    click(".matrix-pin[data-key=standard]");
+    const row = section.querySelector(".matrix-select[data-key=heavy]")!.closest("tr")!;
+    expect(row.querySelectorAll("td")[0]?.querySelector("small")).toBeNull();
+    expect(row.querySelectorAll("td")[1]?.querySelector("small")?.textContent).toBe("+0.0001");
+  });
+
+  it("uses the displayed precision in attack and scaling tooltips while keeping actual fractions", async () => {
+    const data = matrix();
+    data.rows[0]!.attack_power.physical = 100 * 1.13;
+    data.rows[0]!.attack_power.fire = 112.9992;
+    data.rows[0]!.scaling_coefficients.strength = 0.1 + 0.2;
+    const { section, open, click } = setup(data, false, { ...stat, attack_power: { physical: 100 * 1.13 } });
+    await open();
+    const cells = section.querySelectorAll<HTMLTableCellElement>(".matrix-selected td");
+    expect(cells[0]?.title).toBe("113");
+    expect(cells[2]?.title).toBe("112.9992");
+    expect(section.textContent).toContain("向下取整");
+    click("[data-axis=growth]");
+    expect(section.querySelector("circle.is-current title")?.textContent).toBe("+0 · 0.3");
+  });
+
+  it("excludes the whole repainted body from page anchoring without changing the surrounding article", async () => {
+    const style = document.createElement("style");
+    style.textContent = readFileSync(resolve(process.cwd(), "src/entry-detail/weapon-matrix.css"), "utf8");
+    document.body.append(style);
+    const { section, click, open } = setup();
+    await open();
+    click("[data-axis=level]");
+    const body = section.querySelector<HTMLElement>(".weapon-matrix__body")!;
+    expect(getComputedStyle(body).overflowAnchor).toBe("none");
+    expect(getComputedStyle(section).overflowAnchor).not.toBe("none");
+    click('.matrix-pin[data-key="3"]');
+    expect(body.contains(document.activeElement)).toBe(true);
+    expect(getComputedStyle(document.documentElement).overflowAnchor).not.toBe("none");
+  });
+
+  it("keeps the pin in place as comparison rows grow and shrink, even on taps without focus", async () => {
+    const { section, click, open } = setup();
+    await open();
+    click("[data-axis=level]");
+    const pin = '.matrix-pin[data-key="3"]';
+    const frame = () => section.querySelector<HTMLElement>(".matrix-scroll")!;
+    frame().scrollTop = 100;
+    frame().scrollLeft = 32;
+    const geometry = vi.spyOn(HTMLButtonElement.prototype, "getBoundingClientRect").mockImplementation(() => {
+      const extra = frame().querySelectorAll("td small").length * 18;
+      return new DOMRect(0, 200 + extra - frame().scrollTop, 40, 40);
+    });
+    try {
+      for (const top of [154, 100]) {
+        click(pin);
+        expect(frame().scrollTop).toBe(top);
+        expect(frame().scrollLeft).toBe(32);
+        expect(document.activeElement).toBe(section.querySelector(pin));
+      }
+    } finally { geometry.mockRestore(); }
+  });
+
   it("loads only on expansion and shares one batch across both axes, pinning and chart views", async () => {
     const { section, click, state, open, fetcher, select } = setup();
     expect(fetcher).not.toHaveBeenCalled();

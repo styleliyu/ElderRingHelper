@@ -1,3 +1,4 @@
+import { element, textLink } from "../dom";
 import { matchesRecipe, readList, setProduct, setStock, stockFor, writeList, type CheckedRecipe } from "../crafting-list-store";
 import { t } from "../i18n";
 import { batchTotals } from "./guide-recipes-math";
@@ -13,16 +14,12 @@ export function recipeListButton(
   const owned = (index: number) => list ? stockFor(list, build, rows[index]!.link.entity_id) : 0;
   amounts.forEach((input, index) => { input.value = String(owned(index) || ""); });
 
-  const host = document.createElement("div");
-  host.className = "guide-recipe__list";
+  const host = element("div", "guide-recipe__list");
   const add = document.createElement("button");
   add.type = "button";
   add.className = "button button--secondary guide-recipe__add";
-  const view = document.createElement("a");
-  view.className = "text-link";
-  view.href = "#/saved?section=crafting";
-  view.textContent = t("查看清单", "View list");
-  const status = document.createElement("small");
+  const view = textLink("#/saved?section=crafting", t("查看清单", "View list"));
+  const status = element("small");
   status.setAttribute("role", "status");
   host.append(add, view, status);
 

@@ -1,0 +1,61 @@
+.loadout-defense {
+  min-width: 0;
+  border-block-start: 1px solid var(--color-line);
+  font-variant-numeric: tabular-nums;
+}
+.loadout-defense summary {
+  width: fit-content;
+  max-width: 100%;
+  padding-block: .55rem;
+  cursor: pointer;
+  color: var(--color-accent-strong);
+}
+.loadout-defense__hint { font-size: .86rem; margin-inline-start: .8rem; }
+.loadout-defense__hint span { display: inline-block; margin-inline-end: 1.15em; }
+.loadout-defense__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  column-gap: clamp(1.2rem, 3vw, 3rem);
+  row-gap: .8rem;
+}
+.loadout-defense table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .87rem;
+}
+.loadout-defense :is(th, td) {
+  padding: .32rem .18rem;
+  border-block-end: 1px solid var(--color-line);
+  text-align: end;
+}
+.loadout-defense th:first-child { padding-inline-start: 0; text-align: start; }
+.loadout-defense :is(th, td):last-child { padding-inline-end: 0; }
+.loadout-defense thead th { color: var(--color-accent-strong); }
+.loadout-defense tbody th { font-weight: 400; }
+.loadout-defense__grid tbody th small { display: block; font-size: .78rem; }
+.loadout-defense__grid td { width: 20%; white-space: nowrap; }
+.loadout-defense__grid .is-up { color: var(--color-positive); }
+.loadout-defense__grid .is-down { color: var(--color-error); }
+.loadout-defense p { margin: .6rem 0 0; font-size: .82rem; }
+.loadout-defense p:empty { display: none; }
+.loadout-defense__parts { max-width: 40rem; }
+.loadout-defense__parts summary { font-size: .85rem; }
+.loadout-defense__parts th:nth-child(2) { width: 4em; }
+.loadout-defense__parts th:last-child { width: min(11em, 43%); }
+.loadout-defense__parts th small { margin-inline-end: .6em; }
+.loadout-defense__parts select { padding-inline-start: .35rem; font-size: .83rem; }
+@container saved (max-width: 39rem) {
+  .loadout-defense__grid { grid-template-columns: minmax(0, 1fr); }
+}
+@container saved (min-width: 39.01rem) and (max-width: 48rem) {
+  .loadout-defense__grid { column-gap: 1.2rem; }
+  .loadout-defense__grid table { font-size: .83rem; }
+  .loadout-defense__grid tbody th small { font-size: .74rem; }
+}
+@container saved (max-width: 32rem) {
+  .loadout-defense__hint { display: block; margin: .25em 0 0; }
+  .loadout-defense table { font-size: .82rem; }
+  .loadout-defense__parts th small { display: block; }
+  .loadout-defense__parts th:last-child { width: min(9em, 43%); }
+}

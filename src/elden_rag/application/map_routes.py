@@ -20,11 +20,14 @@ from elden_rag.application.catalog import CatalogService
 from elden_rag.application.catalog_builder import REGION_ALIASES
 from elden_rag.application.entry_detail_service import EntryDetailService
 from elden_rag.application.location_disambiguation import _ID_PREFIX4_REGIONS, _REGION_ZH_TO_EN
+from elden_rag.application.map_loot import LootView, matches_loot
+from elden_rag.application.shop_offers import shop_counterparts
 from elden_rag.domain.acquisition import sanitize_acquisition_fields, sanitize_public_location
 from elden_rag.domain.p0 import StrictModel
 from elden_rag.retrieval.pagination import CursorError, decode_cursor, filter_hash, paginate
+from elden_rag.storage.acquisition_labels import localized_clue
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
-from elden_rag.storage.local_repairs import active_repairs, repair_revision
+from elden_rag.storage.local_repairs import active_repairs, dialogue_grant, npc_drop, repair_revision
 from elden_rag.storage.map_grace_snapshot import snapshot_identity
 from elden_rag.storage.map_graces import grace_evidence
 from elden_rag.storage.map_routes import (
@@ -48,6 +51,7 @@ _ITEMS = frozenset(get_args(ItemType))
 ItemScope = Literal["base", "dlc", "unknown"]
 ScopeFilter = Literal["all", "base", "dlc", "unknown"]
 GroupBy = Literal["article"]
+OfferView = Literal["distinct"]
 MAX_REGIONS = 40
 MAX_REGION_LENGTH = 96
 _UNSAFE = re.compile(
@@ -106,10 +110,14 @@ class MapRoute(StrictModel):
     place_id: str | None = None
     source_entity_id: str | None = None
     has_conditions: bool | None = None
+    via_dialogue: bool = Field(default=False, exclude_if=lambda value: not value)
+    via_npc: bool = Field(default=False, exclude_if=lambda value: not value)
     precision: Literal["place", "text", "region", "unknown"]
     grace_refs: tuple[GraceReference, ...] = ()
     guide_source: Literal["in_game_guide", "author_guide"] | None = None
     guide_hint_zh: str | None = None
+    # The located record can cover its counterpart. The bare record remains independent.
+    unlocated_offer: str | None = Field(default=None, exclude=True, repr=False)
 
 
 class MapCounts(StrictModel):
@@ -196,6 +204,7 @@ class MapQuery:
     acquisition_id: str | None = None
     q: str | None = None
     regions: tuple[str, ...] | None = None
+    loot: LootView = "all"
 
     def __post_init__(self) -> None:
         ids = self.regions
@@ -365,8 +374,7 @@ class _RouteDetail(EntryDetailService):
         return bool(fields["requirements"] or fields["prerequisites"])
 
     def clue(self, row: dict) -> _Clue:
-        region = self._safe_text(row.get("region"))
-        location = self._safe_text(row.get("location"))
+        region, location = self._acquisition_place(row)
         return _Clue(
             region=region, region_zh=self._region_zh(region), location=location, location_zh=self._location_zh(location),
             acquisition_type=row["acquisition_type"],
@@ -409,6 +417,7 @@ def _project_rows(
     routes: dict[str, MapRoute] = {}
     eligible: list[dict] = []
     eligible_keys: dict[str, str] = {}
+    offers: list[dict] = []
     binding = ("map-routes-v1", "eldenring", repo.build_id, repo.manifest["database_sha256"])
     acquisition_key = _acquisition_key(binding)
     detail = _RouteDetail(names)
@@ -428,6 +437,8 @@ def _project_rows(
                 or row.get("build_id") != repo.build_id or not isinstance(raw_id, str)
                 or raw_id in excluded or not re.fullmatch(ACQUISITION_PATTERN, raw_id) or _UNSAFE.search(raw_id)):
             continue
+        if method == "merchant":
+            offers.append(row)
         record = detail.clue(row)
         region = _region(clean(record.region, maximum=MAX_REGION_LENGTH))
         region_zh = catalog.region_labels.get(region) or record.region_zh
@@ -435,9 +446,16 @@ def _project_rows(
             # The local place index has the full post-change name, distinct from Royal Capital.
             region_zh = names.unique_label("Leyndell, Ashen Capital", "location")
         location, location_zh = _location(record, names, catalog, clean)
+        reviewed_menu = method == "merchant" and repairs is not None and repairs.merchant_updates.get(raw_id) == row
+        if repairs and location and not location_zh:
+            if method == "merchant" and (seller := repairs.seller_for_label(row)):
+                location_zh = clean(detail._menu_location_zh(seller))
+            else:
+                location_zh = clean(localized_clue(repairs.location_labels, row))
         provider = catalog.article_for_member(record.source_entity_id or "")
         conditions = record.has_conditions
-        if not (region or location or provider or conditions or method in {"crafting", "starting_equipment"}):
+        if not (region or location or provider or conditions or method in {"crafting", "starting_equipment"}
+                or reviewed_menu):
             continue
         derived = row.get("verification_status") == "verified_item_id_with_derived_region"
         key = acquisition_key(raw_id)
@@ -450,6 +468,8 @@ def _project_rows(
             region_status=("derived" if derived else "unconfirmed") if region else "missing",
             location=location, location_zh=location_zh if location else None,
             source_entity_id=provider, has_conditions=conditions or None,
+            via_dialogue=dialogue_grant(repo, row),
+            via_npc=npc_drop(repo, row),
             precision="text" if location else "region" if region else "unknown",
         )
         # A reassigned reward has an area or a text clue only. Its shared flag
@@ -457,10 +477,17 @@ def _project_rows(
         if repairs is not None and raw_id in repairs.by_id:
             continue
         measured_text = str(row.get("location") or "").startswith("距赐福")
+        corrected_drop = method == "enemy_drop" and repairs is not None and repairs.method_updates.get(raw_id) == row
         if ((measured_text and row.get("location") == location)
-                or (not measured_text and method in ("pickup", "chest") and row.get("source_flag_id"))):
+                or (not measured_text and (method in ("pickup", "chest") or corrected_drop) and row.get("source_flag_id"))):
             eligible.append(row)
             eligible_keys[raw_id] = key
+
+    for bare, located in shop_counterparts(offers).items():
+        key = acquisition_key(bare)
+        route = routes.get(acquisition_key(located))
+        if key in routes and route and (route.region or route.location):
+            routes[route.route_id] = route.model_copy(update={"unlocated_offer": key})
 
     def visible_place(member: str) -> str | None:
         article = catalog.article_for_member(member)
@@ -686,6 +713,7 @@ class MapReader:
             if ((regions is not None and row.region not in regions)
                     or (places and not row.place_id) or (query.method and row.method != query.method)
                     or (query.entity_type and row.entity_type != query.entity_type)
+                    or (query.loot != "all" and not matches_loot(query.loot, row.entity_id, row.entity_type))
                     or (query.scope != "all" and row.scope != query.scope)
                     or (place and row.place_id != place) or (query.route_id and query.route_id != row.route_id)
                     or (query.acquisition_id and query.acquisition_id != row.acquisition_id)
@@ -720,8 +748,10 @@ class MapReader:
     def read(self, catalog: CatalogService, repo: DetailReadOnlyRepository, *, dataset_id: str,
              permitted: bool, query: MapQuery, places: bool, limit: int, cursor: str | None,
              graces: bool = False, grace_id: str | None = None, group_by: GroupBy | None = None,
-             within_m: int | None = None,
+             within_m: int | None = None, offers: OfferView | None = None,
              search_repo: ReadOnlyRepository | None = None) -> MapRoutes | MapPlaces | MapGraces:
+        if offers is not None and (offers != "distinct" or places or graces or dataset_id != "eldenring"):
+            raise ValueError("invalid shop offer view")
         if ((places or graces) and (group_by is not None or within_m is not None)
                 or group_by not in (None, "article")
                 or within_m is not None and (not grace_id or type(within_m) is not int or not 1 <= within_m <= 10000)):
@@ -729,6 +759,8 @@ class MapReader:
         response = MapGraces if graces else MapPlaces if places else MapRoutes
         context = dict(dataset_id=dataset_id, build_id=repo.build_id)
         mod = dataset_id != "eldenring"
+        if mod and query.loot != "all":
+            raise ValueError("loot presets require the vanilla map")
         if (not permitted or catalog.repository is not repo or catalog.build_id != repo.build_id
                 or (not mod and not vanilla_routes_available(repo))
                 or (mod and (places or graces or grace_id or query.place_id
@@ -753,6 +785,10 @@ class MapReader:
         )
         if revision:
             binding += (("acquisition_repairs", revision),)
+        if offers:
+            binding += (("shop-offers-v1", offers),)
+        if query.loot != "all":
+            binding += (("map-loot-v1", query.loot),)
         if mod:
             assert search_repo is not None
             binding += (("mod-guides-v1", search_repo.build_id, search_repo.manifest["database_sha256"]),)
@@ -765,6 +801,9 @@ class MapReader:
         mod_rows = self._mod_candidates(catalog, repo, search_repo, dataset_id) if mod else None
         selected = self._matching(catalog, repo, query, places=places, graces=graces, grace_id=grace_id,
                                   within_m=within_m, mod_rows=mod_rows)
+        if offers:
+            covered = {row.unlocated_offer for row in selected if row.unlocated_offer}
+            selected = [row for row in selected if row.route_id not in covered]
         if not mod and repair_revision(repo) != revision:
             raise ValueError("acquisition repairs changed during query")
         if (graces or grace_id) and snapshot_identity(repo) != snapshot:

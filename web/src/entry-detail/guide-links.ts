@@ -1,3 +1,4 @@
+import { button as makeButton, element as makeElement, textLink } from "../dom";
 import type { ApiClient } from "../api/client";
 import type { EntryDetailResponse, GuideLink } from "../api/types";
 import { hydrateEntryThumbnails } from "../components/entry-image";
@@ -14,7 +15,7 @@ const FILTER_AT = 7;
 const typeNames = new Map<string, string>(ENTITY_TYPES);
 const verifiedTargets = new WeakMap<HTMLElement, { dataset: string; ids: Set<string> }>();
 
-function relationLabel(link: GuideLink): string {
+export function relationLabel(link: GuideLink): string {
   const fromEquipment = link.direction === "outgoing";
   switch (link.kind) {
     case "default_skill":
@@ -31,33 +32,23 @@ function relationLabel(link: GuideLink): string {
 function cardFor(
   link: GuideLink, entry: EntryDetailResponse["entry"], showExcerpt: () => void,
 ): HTMLElement {
-  const card = document.createElement("article");
-  card.className = "guide-link";
+  const card = makeElement("article", "guide-link");
   card.dataset.kind = link.kind;
   card.dataset.direction = link.direction;
-  const badge = document.createElement("span");
-  badge.className = "guide-link__kind";
-  badge.textContent = relationLabel(link);
+  const badge = makeElement("span", "guide-link__kind", relationLabel(link));
 
-  const other = document.createElement("a");
-  other.className = "text-link guide-link__target";
-  other.href = entryHash(link.entity_id);
-  other.textContent = t(link.name_zh, link.name_en);
-  const heading = document.createElement("h3");
+  const other = textLink(entryHash(link.entity_id), t(link.name_zh, link.name_en), "text-link guide-link__target");
+  const heading = makeElement("h3");
   heading.append(other, badge);
   card.append(heading);
   if (link.kind === "fixed_skill") {
-    const fixed = document.createElement("p");
-    fixed.className = "guide-link__scope";
-    fixed.textContent = t("此战技无法更换。", "This skill cannot be replaced.");
+    const fixed = makeElement("p", "guide-link__scope", t("此战技无法更换。", "This skill cannot be replaced."));
     card.append(fixed);
   }
 
   const qualifier = link.qualifier_zh && link.qualifier_en && t(link.qualifier_zh, link.qualifier_en);
   if (qualifier && link.kind !== "related") {
-    const scope = document.createElement("p");
-    scope.className = "guide-link__scope";
-    scope.textContent = qualifier;
+    const scope = makeElement("p", "guide-link__scope", qualifier);
     card.append(scope);
   }
   card.append(citation(link, entry, showExcerpt));
@@ -67,13 +58,11 @@ function cardFor(
 function citation(link: GuideLink, entry: EntryDetailResponse["entry"], showExcerpt: () => void): HTMLDetailsElement {
   const current = displayEntryNames(entry.name_zh, entry.name_en).primary;
   const other = t(link.name_zh, link.name_en);
-  const evidence = document.createElement("details");
-  evidence.className = "guide-link__evidence";
-  const summary = document.createElement("summary");
-  summary.textContent = t("引文与出处", "Citation");
+  const evidence = makeElement("details", "guide-link__evidence");
+  const summary = makeElement("summary", undefined, t("引文与出处", "Citation"));
   evidence.append(summary);
   if (link.kind === "related") {
-    const direction = document.createElement("p");
+    const direction = makeElement("p");
     const names = link.direction === "outgoing" ? [current, other] : [other, current];
     direction.textContent = t("延伸阅读", "Further reading") + " · " + names.join(" → ");
     evidence.append(direction);
@@ -81,16 +70,13 @@ function citation(link: GuideLink, entry: EntryDetailResponse["entry"], showExce
 
   const qualifier = link.qualifier_zh && link.qualifier_en && t(link.qualifier_zh, link.qualifier_en);
   if (qualifier && link.kind === "related") {
-    const scope = document.createElement("p");
-    scope.className = "guide-link__scope";
-    scope.textContent = qualifier;
+    const scope = makeElement("p", "guide-link__scope", qualifier);
     evidence.append(scope);
   }
-  const quote = document.createElement("blockquote");
+  const quote = makeElement("blockquote");
   quote.lang = isEn() ? "en" : "zh-CN";
   quote.textContent = t(link.evidence_zh, link.evidence_en);
-  const source = document.createElement("a");
-  source.className = "text-link guide-link__source";
+  const source = makeElement("a", "text-link guide-link__source");
   source.href = entryHash(link.evidence_id) + "?anchor=" + GUIDE_EXCERPT_ANCHOR;
   const local = link.evidence_id === entry.entity_id;
   source.textContent = t("查看原文 · ", "Source entry · ") + (local ? current : other);
@@ -110,36 +96,27 @@ function key(text: string): string {
 }
 
 function relatedCards(rows: GuideLink[], entry: EntryDetailResponse["entry"], showExcerpt: () => void): HTMLElement {
-  const list = document.createElement("div");
-  list.className = "guide-links__cards";
+  const list = makeElement("div", "guide-links__cards");
   const limit = rows.length >= FILTER_AT ? 5 : Math.max(5, rows.filter(link => link.kind !== "related").length);
   const cards = rows.map(link => cardFor(link, entry, showExcerpt));
   list.append(...cards.slice(0, limit));
   if (cards.length <= limit) return list;
-  const more = document.createElement("details");
-  more.className = "guide-links__more";
-  const summary = document.createElement("summary");
-  const moreTitle = (n: number) => t("更多相关词条 · " + n, "More related entries · " + n);
-  summary.textContent = moreTitle(cards.length - limit);
+  const more = makeElement("details", "guide-links__more");
+  const summary = makeElement("summary", undefined, t("更多相关词条", "More related entries"));
   more.append(summary, ...cards.slice(limit));
   list.append(more);
   if (rows.length < FILTER_AT) return list;
 
-  const tools = document.createElement("div");
-  tools.className = "guide-links__tools";
-  const search = document.createElement("input");
+  const tools = makeElement("div", "guide-links__tools");
+  const search = makeElement("input");
   search.type = "search";
   search.className = "guide-links__filter";
   search.placeholder = t("按名称、类型或说明筛选", "Filter by name, type or note");
   search.setAttribute("aria-label", t("筛选相关词条", "Filter related entries"));
   search.autocomplete = "off";
-  const count = document.createElement("small");
-  count.className = "guide-links__count";
+  const count = makeElement("small", "guide-links__count");
   count.setAttribute("role", "status");
-  const clear = document.createElement("button");
-  clear.type = "button";
-  clear.className = "button button--quiet guide-links__clear";
-  clear.textContent = t("清空", "Clear");
+  const clear = makeButton(t("清空", "Clear"), undefined, "button button--quiet guide-links__clear");
   clear.setAttribute("aria-label", t("清空相关词条筛选", "Clear related entry filter"));
   tools.append(search, clear, count);
   list.prepend(tools);
@@ -168,9 +145,7 @@ function relatedCards(rows: GuideLink[], entry: EntryDetailResponse["entry"], sh
       card.hidden = !hit;
       card.querySelector(".guide-link__match")?.remove();
       if (hit && extra.length && card.dataset.kind === "related") {
-        const note = document.createElement("p");
-        note.className = "guide-link__match";
-        note.textContent = text;
+        const note = makeElement("p", "guide-link__match", text);
         card.querySelector("h3")!.after(note);
       }
       if (!hit) more.append(card);
@@ -181,12 +156,9 @@ function relatedCards(rows: GuideLink[], entry: EntryDetailResponse["entry"], sh
     matches.push(...other);
     more.before(...matches.slice(0, limit));
     more.append(...matches.slice(limit));
-    const matched = matches.length;
-    more.hidden = matched <= limit;
-    summary.textContent = more.hidden ? "" : moreTitle(matched - limit);
-    const total = matched + " / " + rows.length;
-    count.textContent = matched ? t("匹配 " + total + " 项", total + " matches")
-      : t("没有匹配的词条 · ", "No matches · ") + total;
+    more.hidden = matches.length <= limit;
+    count.hidden = !!matches.length;
+    count.textContent = matches.length ? "" : t("没有匹配的词条", "No matches");
   }
   function reset() {
     search.value = "";
@@ -215,20 +187,16 @@ export function guideLinks(
   const recipes = guideRecipes(detail.entry, all.filter(isRecipeLink), checkedGuideRecipe(detail, dataset, all),
     link => citation(link, detail.entry, showExcerpt));
 
-  const section = document.createElement("section");
-  section.className = "detail-section guide-links";
+  const section = makeElement("section", "detail-section guide-links");
   section.dataset.sectionKind = "guide_links";
   verifiedTargets.set(section, { dataset, ids: new Set(all.map(link => link.entity_id)) });
-  const title = document.createElement("h2");
-  title.textContent = recipes?.title ?? t("相关词条", "Related entries");
+  const title = makeElement("h2", undefined, recipes?.title ?? t("相关词条", "Related entries"));
   section.append(title);
   if (recipes) {
     section.classList.add("guide-links--recipes");
     section.append(recipes.content);
     if (!rows.length) return section;
-    const other = document.createElement("h3");
-    other.className = "guide-recipes__heading";
-    other.textContent = t("相关词条", "Related entries");
+    const other = makeElement("h3", "guide-recipes__heading", t("相关词条", "Related entries"));
     section.append(other);
   }
   rows.sort((a, b) => Number(a.kind === "related") - Number(b.kind === "related"));

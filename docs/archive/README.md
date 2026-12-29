@@ -8,6 +8,7 @@
 
 | 版本或阶段 | 要找的范围与记录 |
 |---|---|
+| Wiki 本机开发 · 2026-12-29 | [跨库阅读至首页的开发记录](wiki/GRAYSBY-PROGRESS-2026-12-29.md)保留历次资料范围、预览入口和当时的核对结果。当前状态见[本机进度](../project/wiki/PROGRESS.md) |
 | v0.3.2 治理源稿 · 2026-12-24 | [三库全面审查方案](releases/v0.3.2-remediation/THREE-DATASET-AUDIT.md) · [批次 A+B 验收报告](releases/v0.3.2-remediation/BATCH-AB-REPORT.md) · [游戏机制初始规划](releases/v0.3.2-remediation/MECHANICS-PLAN.md)（完整交付总结见 [v0.3.2 交付记录](../releases/v0.3.2/EXECUTION.md)） |
 | v0.3.1 · 2026-12-21 | [初次三库发布清单](releases/v0.3.1/EXECUTION.md) · [数据与叠加复验](releases/v0.3.1/OVERLAY.md) · [输入审计](releases/v0.3.1/AUDIT.md) · [性能复验](releases/v0.3.1/PERFORMANCE-REVIEW.md)（已上线，镜像 `8823a87`） |
 | v0.3.0 · 2026-12-20 | [多数据集架构计划](releases/v0.3.0/PLAN.md) · [三库验证执行](releases/v0.3.0/EXECUTION.md) · [标准库大样例](releases/v0.3.0/STANDARD.md) · [Schema](releases/v0.3.0/SCHEMA.md) · [标准库 Schema](releases/v0.3.0/STANDARD-SCHEMA.md) |

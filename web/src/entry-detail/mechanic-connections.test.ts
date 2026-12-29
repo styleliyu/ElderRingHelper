@@ -6,6 +6,7 @@ import { setLocale } from "../i18n";
 import { entryHash } from "../router";
 import { mechanics } from "./mechanic-evidence";
 import { mountMechanicLinks } from "./mechanic-links";
+import { confirmsDescription } from "./mechanic-load";
 
 const build = "exe 2.7.1.0; Steam build 25080141";
 const version = "1.17.1";
@@ -91,24 +92,46 @@ function mount(detail: EntryDetailResponse, pages: EntryDetailResponse[], from: 
   const query = typeof from === "string" ? new URLSearchParams({ from_entry: from }) : from;
   const actions = mountMechanicLinks(root, { api, detail, query, signal: abort.signal, linksAvailable: Promise.resolve(enabled) });
   const links = () => [...root.querySelectorAll<HTMLAnchorElement>(".mechanic-links--related a")].map(a => a.hash);
-  return { links, root, actions, load, readTopic, abort };
+  return { links, root, actions, load, readTopic, abort, api };
 }
 
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 afterEach(() => setLocale("zh", false));
 
 describe("same-edition mechanic links", () => {
+  it("confirms a sentence cue only in matching, locally sourced overview text", () => {
+    const sample = page("er:goods:123", "spirit_ash");
+    const overview = sample.sections[0]!;
+    const cue = [5, 0xa430d84680aabd0bn] as const; // hello
+    const text = "前文 hel\nlo 后文";
+    sample.entry.description = text;
+    overview.data!.description = text;
+    expect(confirmsDescription(sample, cue)).toBe(false);
+    const ref = { ...parameter, source_id: "local_game_zh_text" };
+    overview.source_refs.push(ref);
+    expect(confirmsDescription(sample, cue)).toBe(true);
+    sample.entry.description = "前文 hello 后文";
+    expect(confirmsDescription(sample, cue)).toBe(false);
+    sample.entry.description = overview.data!.description = "前文 hullo 后文";
+    expect(confirmsDescription(sample, cue)).toBe(false);
+    sample.entry.description = overview.data!.description = text;
+    ref.game_version = "other";
+    expect(confirmsDescription(sample, cue)).toBe(false);
+  });
+
   it("takes a reward or a material back to its own chapter and selects the checked Remembrance", async () => {
     for (const [source, anchor] of [[exchange(), "acquisition"], [remembrance(), "overview"]] as const) {
       const article = rule(exchanges);
       const before = mount(source, [article]);
       await settle();
       const id = source.entry.entity_id;
-      expect(before.links()).toEqual([entryHash(article.entry.entity_id) + "?anchor=section-mechanic&from_entry=" + encodeURIComponent(id)]);
+      expect(before.links()).toEqual([entryHash(article.entry.entity_id) + "?anchor=section-mechanic&from_entry="
+        + encodeURIComponent(id) + "&from_build=build"]);
       expect(before.readTopic).not.toHaveBeenCalled();
-      const after = mount(article, [source], id);
+      const after = mount(article, [source], new URLSearchParams(before.links()[0]!.split("?")[1]));
       await settle();
       expect(after.links()).toEqual([entryHash(id) + "?anchor=section-" + anchor, "#/topic/remembrances?pick=" + encodeURIComponent(material)]);
+      expect(after.root.querySelector('a[href^="#/topic/remembrances"]')?.textContent).toBe("对照追忆的兑换条件");
       expect(after.root.textContent).toContain("正在阅读");
       expect(after.load.mock.calls.filter(([item]) => item === id)).toHaveLength(1);
       expect(after.readTopic).toHaveBeenCalledOnce();
@@ -165,13 +188,20 @@ describe("same-edition mechanic links", () => {
     const detail = page("er:goods:" + number, type, category);
     detail.entry.is_dlc = number > 2000000;
     const article = rule(key);
+    article.entry.name_en = "Rules for " + key;
     const to = mount(detail, [article]);
     const back = mount(article, [detail]);
-    await settle();
-    expect(to.links()).toHaveLength(1);
-    expect(to.root.textContent).toContain("See rules");
-    expect(back.links()).toContain(entryHash(detail.entry.entity_id) + "?anchor=section-overview");
-    expect(back.root.textContent).toContain("Related examples");
+    if (key === "wondrous-physick") {
+      vi.spyOn(back.api, "localReader").mockReturnValue(back.api);
+      vi.spyOn(back.api, "datasets").mockRejectedValue(new Error("Mixing directory unavailable"));
+    }
+    await vi.waitFor(() => expect(back.links()).toContain(entryHash(detail.entry.entity_id) + "?anchor=section-overview"));
+    expect(to.links()).toEqual([entryHash(article.entry.entity_id) + "?anchor=section-mechanic&from_entry="
+      + encodeURIComponent(detail.entry.entity_id) + "&from_build=build"]);
+    expect(to.root.querySelector(".mechanic-links--inline a")?.textContent).toBe(article.entry.name_en);
+    expect(back.root.querySelector(".mechanic-links--related h3")?.textContent).toBe("Related examples");
+    expect(back.root.querySelector(".mechanic-links__example .mechanic-links__reason")?.textContent)
+      .toBe(to.root.querySelector(".mechanic-links--inline .mechanic-links__reason")?.textContent);
   });
 
   it("ignores names, nearby IDs and categories that include unrelated items", async () => {
@@ -188,13 +218,45 @@ describe("same-edition mechanic links", () => {
     for (const view of views) expect(view.load).not.toHaveBeenCalled();
   });
 
-  it("drops a stale shield’s guard and weight evidence when the configuration changes", async () => {
+  function shield() {
     const detail = page("er:weapon:31000000", "shield");
     const ref = { ...parameter, game_version: version };
     const stat: DetailStat = { weight: 4.5, guard_boost: 56, projection_version: "p10-equipment-v1", source_refs: [ref],
       context: "shared", game_version: version };
     detail.sections.push({ kind: "weapon", context: { context: "shared", game_version: version }, availability: "available",
       source_refs: [ref], data: { detail_kind: "shield", equipment_type: "shield", stats: [stat] } });
+    return { detail, stat };
+  }
+
+  it("keeps the same rule order when the first request arrives last", async () => {
+    const { detail } = shield();
+    const pages = [rule("two-hand-and-combat"), rule("equip-load")];
+    const fast = mount(detail, pages);
+    const slow = mount(detail, pages);
+    let release!: () => void;
+    const first = new Promise<void>(resolve => { release = resolve; });
+    let held = false;
+    slow.load.mockImplementation(async id => {
+      const result = pages.find(item => item.entry.entity_id === id);
+      if (!result) throw new Error("not available");
+      if (!held) {
+        held = true;
+        await first;
+      }
+      return result;
+    });
+    await settle();
+    expect(fast.links()).toHaveLength(2);
+    expect(slow.links()).toEqual(fast.links().slice(1));
+    const visible = slow.root.querySelector(".mechanic-links--related a");
+    release();
+    await settle();
+    expect(slow.links()).toEqual(fast.links());
+    expect(slow.root.querySelectorAll(".mechanic-links--related a")[1]).toBe(visible);
+  });
+
+  it("drops a stale shield’s guard and weight evidence when the configuration changes", async () => {
+    const { detail, stat } = shield();
     const combat = rule("two-hand-and-combat");
     const load = rule("equip-load");
     const view = mount(detail, [combat, load]);

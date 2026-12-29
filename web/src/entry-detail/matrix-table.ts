@@ -1,36 +1,50 @@
 import { attributes, guardFields, matrixFields, type Attribute, type MatrixRow, type Measure, type WeaponMatrix } from "../api/weapon-matrix";
+import { button, element as createElement } from "../dom";
 import { isEn, localizeAffinity, MECHANIC_LABELS_EN, t } from "../i18n";
+import { scalingDifference } from "../stat-display";
+import { MECHANIC_LABELS } from "./entry-summary";
 
 export interface Coordinate { affinity: string; level: number }
 export interface MatrixView {
   axis: "affinity" | "level" | "growth";
   metric: Measure;
   attribute: Attribute;
+  target?: string;
   pinned?: string;
+  position?: [fact: string, fraction: number, left: number];
 }
 export type MatrixCell = Coordinate & { row?: MatrixRow; label: string; key: string };
 const labels: Record<string, string> = {
-  strength: "力量", dexterity: "灵巧", intelligence: "智力", faith: "信仰", arcane: "感应",
-  physical: "物理", magic: "魔力", fire: "火焰", lightning: "雷电", holy: "圣",
-  bleed: "出血", frost: "冻伤", poison: "中毒", scarlet_rot: "猩红腐败", sleep: "睡眠", madness: "发狂", death_blight: "死诞",
+  ...MECHANIC_LABELS, strength: "力量", fire: "火焰", lightning: "雷电", sleep: "睡眠", death_blight: "死诞",
 };
 
 export function fieldName(key: string) {
   return (isEn() ? MECHANIC_LABELS_EN[key] : labels[key]) ?? key;
 }
 export function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, cls?: string) {
-  const node = document.createElement(tag);
-  if (text !== undefined) node.textContent = text;
-  if (cls) node.className = cls;
-  return node;
+  return createElement(tag, cls, text);
+}
+
+export function affinityTitle(key: string, scale?: MatrixRow["scaling_coefficients"] | null) {
+  const label = localizeAffinity(key);
+  if (!scale || isEn() || (key !== "flame_art" && key !== "fire")) return label;
+  const best = Math.max(...attributes.map(stat => scale[stat] ?? 0));
+  if (best > 0 && key === "flame_art" && scale.faith === best) return label + "（信仰）";
+  if (best > 0 && key === "fire" && scale.strength === best) return label + "（力气）";
+  return label;
 }
 
 export function matrixCells(data: WeaponMatrix, current: Coordinate, view: MatrixView): MatrixCell[] {
   const cells: MatrixCell[] = [];
   const rows = new Map(data.rows.map(row => [row.affinity + "/" + row.upgrade_level, row]));
   if (view.axis === "affinity") {
+    const selected = rows.get(current.affinity + "/" + current.level);
+    const member = selected?.applicability === "recorded" ? selected.member_id : data.entity_id;
     for (const key of data.affinities) {
-      cells.push({ affinity: key, level: current.level, key, label: localizeAffinity(key), row: rows.get(key + "/" + current.level) });
+      const row = rows.get(key + "/" + current.level);
+      if (view.target && row?.applicability === "recorded" && row.member_id !== member) continue;
+      const label = affinityTitle(key, row?.applicability === "recorded" ? row.scaling_coefficients : null);
+      cells.push({ affinity: key, level: current.level, key, label, row });
     }
   } else {
     for (const level of data.upgrade_levels) {
@@ -59,12 +73,13 @@ function valueCell(row: MatrixRow, group: Measure | "guard_absorption", field: s
     return cell;
   }
   const unit = boost ? t(" 点", " pts") : group === "guard_absorption" ? "%" : "";
-  cell.append(element("span", display(n) + unit));
-  cell.title = unit ? display(n) + unit : String(n);
+  const shown = display(n) + unit;
+  cell.append(element("span", shown));
+  cell.title = shown;
   if (unit === "%") return cell;
   const fixed = read(pinned);
-  if (fixed != null && pinned !== row && pinned?.applicability === "recorded") {
-    const diff = n - fixed;
+  if (fixed && pinned !== row && pinned?.applicability === "recorded") {
+    const diff = scalingDifference(n, fixed);
     if (diff) {
       const delta = element("small", (diff > 0 ? "+" : "−") + display(Math.abs(diff)) + unit);
       delta.className = diff > 0 ? "matrix-up" : "matrix-down";
@@ -72,6 +87,19 @@ function valueCell(row: MatrixRow, group: Measure | "guard_absorption", field: s
     }
   }
   return cell;
+}
+
+function affinityComparison(cells: MatrixCell[], metric: Measure, field: string) {
+  const known = cells.flatMap(cell => {
+    const value = cell.row?.applicability === "recorded" && cell.row[metric][field];
+    return typeof value === "number" ? [{ cell, value }] : [];
+  });
+  const max = Math.max(...known.map(item => item.value));
+  const leaders = known.filter(item => !scalingDifference(item.value, max)).map(item => item.cell);
+  const note = !known.length ? t("暂无已知值", "No known values")
+    : known.length === 1 ? t("仅一项有记录", "Only one known value")
+    : leaders.length === known.length ? t("已知值均为 ", "All known values equal ") + display(max) : "";
+  return { leaders: note ? [] : leaders, note };
 }
 
 interface TableOptions {
@@ -88,9 +116,14 @@ export function matrixTable({ current, view, cells, choose, pin, shield }: Table
   scroll.tabIndex = 0;
   const table = element("table");
   const byAffinity = view.axis === "affinity";
-  const fields = shield ? [...guardFields, "guard_boost"] : view.axis === "growth" ? [view.attribute] : matrixFields[view.metric];
+  const target = byAffinity && !shield && view.target;
+  const fields = shield ? [...guardFields, "guard_boost"] : view.axis === "growth" ? [view.attribute]
+    : target ? [target] : matrixFields[view.metric];
   const group = shield ? "guard_absorption" : view.axis === "growth" ? "scaling_coefficients" : view.metric;
   const fixed = cells.find(cell => cell.key === view.pinned);
+  const reference = fixed ?? (target ? cells.find(cell => cell.key === current.affinity) : undefined);
+  const base = target && reference?.row?.applicability === "recorded" ? reference.row[view.metric][target] : null;
+  const { leaders, note } = target ? affinityComparison(cells, view.metric, target) : { leaders: [], note: "" };
   const title = byAffinity ? t("质变", "Affinity") : t("强化", "Upgrade");
   const heading = table.createTHead().insertRow();
   const columns = fields.map(field => field === "guard_boost" ? t("防御强度", "Guard Boost") : fieldName(field));
@@ -100,7 +133,8 @@ export function matrixTable({ current, view, cells, choose, pin, shield }: Table
     heading.append(head);
   }
   const body = table.createTBody();
-  for (const cell of cells) {
+  const ordered = leaders.length ? [...leaders, ...cells.filter(cell => !leaders.includes(cell))] : cells;
+  for (const cell of ordered) {
     const { row, key, label } = cell;
     const tr = body.insertRow();
     const same = current.level === cell.level && current.affinity === cell.affinity;
@@ -119,30 +153,33 @@ export function matrixTable({ current, view, cells, choose, pin, shield }: Table
     }
     tr.dataset.fact = row.fact_id!;
     tr.dataset.member = row.member_id;
-    const action = element("button", label, "matrix-select");
-    action.type = "button";
+    // The confirmed row can cancel a pending choice.
+    const action = button(label, () => choose(cell), "matrix-select");
     action.dataset.key = key;
     action.setAttribute("aria-pressed", String(same));
-    action.setAttribute("aria-label", t(`查看${localizeAffinity(cell.affinity)} +${cell.level}`,
-      `View ${localizeAffinity(cell.affinity)} +${cell.level}`));
-    action.onclick = () => { if (!same) choose(cell); };
+    const peak = !leaders.includes(cell) ? "" : leaders.length > 1
+      ? t("已知并列最高", "Tied for highest known") : t("已知最高", "Highest known");
+    action.setAttribute("aria-label", t("查看", "View ") + (byAffinity ? label : localizeAffinity(cell.affinity)) + " +" + cell.level
+      + (peak && " · " + peak));
     name.append(action);
     if (cells.length > 1) {
-      const button = element("button", fixed === cell ? t("取消", "Unpin") : t("固定", "Pin"), "matrix-pin");
-      button.type = "button";
-      button.dataset.key = key;
-      button.setAttribute("aria-label", fixed === cell ? t("取消固定" + label, "Unpin " + label) : t("固定" + label, "Pin " + label));
-      button.setAttribute("aria-pressed", String(fixed === cell));
-      button.onclick = () => pin(key);
-      name.append(button);
+      const pinned = fixed === cell;
+      const toggle = button(pinned ? t("取消", "Unpin") : t("固定", "Pin"), () => pin(key), "matrix-pin");
+      toggle.dataset.key = key;
+      toggle.setAttribute("aria-label", pinned ? t("取消固定" + label, "Unpin " + label) : t("固定" + label, "Pin " + label));
+      toggle.setAttribute("aria-pressed", String(pinned));
+      name.append(toggle);
     }
-    for (const field of fields) tr.append(valueCell(row, group, field, fixed?.row));
+    if (peak) name.append(element("small", peak, "matrix-peak"));
+    for (const field of fields) tr.append(valueCell(row, group, field, reference?.row));
   }
   const caption = table.createCaption();
   const scope = byAffinity ? "+" + current.level : localizeAffinity(current.affinity);
   caption.textContent = [shield && t("防御减伤率与防御强度", "Guarded damage negation and Guard Boost"), scope,
-    fixed && t("相对 " + fixed.label, "Relative to " + fixed.label)].filter(Boolean).join(" · ");
+    reference && (!target || !!base) && t("相对 ", "Relative to ") + reference.label
+      + (base != null ? " " + display(base) : ""), note].filter(Boolean).join(" · ");
   scroll.setAttribute("aria-label", caption.textContent);
+  caption.hidden = caption.textContent === scope;
   scroll.setAttribute("role", "region");
   scroll.append(table);
   return scroll;
@@ -194,7 +231,7 @@ export function growthChart(cells: MatrixCell[], field: Attribute, level: number
     path += (previous !== undefined && n === previous + 1 ? "L" : "M") + x(n) + " " + y(value);
     const mark = svgNode("circle", { cx: x(n), cy: y(value), r: n === level ? 6 : 3 });
     const desc = svgNode("title", {});
-    desc.textContent = "+" + n + " · " + value;
+    desc.textContent = "+" + n + " · " + display(value);
     mark.append(desc);
     if (n === level) mark.classList.add("is-current");
     svg.append(mark);

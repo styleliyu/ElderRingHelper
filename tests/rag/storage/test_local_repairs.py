@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import stat
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -17,6 +19,51 @@ from elden_rag.storage.overlay import file_identity
 
 class _Repo(SimpleNamespace):
     acquisition_revision = property(repair_revision)
+
+
+def test_proof_paths_recheck_parents_per_request_and_each_file_per_pass(tmp_path, monkeypatch):
+    from elden_rag.storage import acquisition_labels, acquisition_repairs, chest_proof, dialogue_proof, npc_drop_proof
+    from elden_rag.storage.local_repairs import _method_inputs
+
+    parent = tmp_path.resolve()
+    first, second = parent / "lots.tsv", parent / "names.json"
+    first.write_bytes(b"A")
+    monkeypatch.setattr(acquisition_labels, "LABELS", second)
+    monkeypatch.setattr(chest_proof, "chest_inputs", lambda: (first, second))
+    monkeypatch.setattr(dialogue_proof, "dialogue_inputs", lambda: (first,))
+    monkeypatch.setattr(npc_drop_proof, "drop_inputs", lambda: ())
+    monkeypatch.setattr(acquisition_repairs, "merchant_inputs", lambda: ())
+    resolve = Path.resolve
+    calls = []
+    moved = False
+
+    def resolve_parent(path, strict=False):
+        calls.append((path, strict))
+        return parent.parent if moved else resolve(path, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve_parent)
+    before = dict(_method_inputs())
+    assert before[first] and before[second] is None
+    assert calls == [(parent, True)]
+    second.write_bytes(b"B")
+    first.write_bytes(b"AA")
+    after = dict(_method_inputs())
+    assert calls == [(parent, True)] * 2
+    assert after[first] != before[first] and after[second]
+    moved = True
+    assert dict(_method_inputs()) == {first: None, second: None}
+
+
+@pytest.mark.parametrize("mode,attrs", [(stat.S_IFLNK, 0), (stat.S_IFDIR, 0),
+                                        (stat.S_IFREG, stat.FILE_ATTRIBUTE_REPARSE_POINT)])
+def test_checked_parent_does_not_allow_indirect_or_nonfile_proofs(tmp_path, monkeypatch, mode, attrs):
+    from elden_rag.storage.world_graces import _stamp
+
+    path = tmp_path.resolve() / "proof.tsv"
+    path.write_bytes(b"local")
+    monkeypatch.setattr(Path, "lstat", lambda self: SimpleNamespace(st_mode=mode, st_file_attributes=attrs))
+    with pytest.raises(ValueError):
+        _stamp(path, {path.parent})
 
 
 def _repo(build_id="rag"):
@@ -125,6 +172,20 @@ def test_replacing_either_mount_invalidates_a_cached_pair(tmp_path, monkeypatch)
     assert LocalRepairPair(search, detail).still_mounted()
     search.database_path.unlink()
     assert not LocalRepairPair(search, detail).still_mounted()
+
+
+def test_evidence_change_during_load_invalidates_both_layers_until_next_request(monkeypatch):
+    search, detail = _repo(), _repo("detail")
+    left, right = _plan(), _plan("detail")
+    pair = LocalRepairPair(search, detail)
+    _mock_plans(monkeypatch, left, right, left, right)
+    versions = Mock(side_effect=[("before",)] + [("after",)] * 4)
+    monkeypatch.setattr("elden_rag.storage.local_repairs._method_inputs", versions)
+    assert pair.for_repository(search) is None
+    assert pair.for_repository(detail) is None
+    fresh = pair.for_request()
+    assert fresh is not pair and fresh.for_repository(search) is left
+    assert fresh.for_repository(detail) is right and fresh.revision and not pair.revision
 
 
 def test_search_cursors_and_evidence_cache_partition_revisions():

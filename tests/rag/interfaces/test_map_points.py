@@ -309,6 +309,7 @@ def test_verified_subset_uses_real_member_rows_and_shared_projection(atlas, tmp_
 def test_query_intersects_verified_subset_before_returning_any_sheet(atlas, tmp_path, monkeypatch):
     _pin(tmp_path, monkeypatch, *_bundle())
     for params, expected in [
+        ({"loot": "gear", "entity_type": "weapon"}, {"a", "c"}), ({"loot": "common"}, set()),
         ({"entity_id": ITEM}, {"a", "c"}), ({"entity_id": MEMBER}, {"a"}), ({"scope": "dlc"}, {"b"}),
         ({"method": "chest"}, {"b", "c"}), ({"entity_type": "weapon", "region": "北方"}, {"a", "c"}),
         ({"location": "tower", "q": "Staff"}, {"a", "c"}), ({"q": "合成"}, {"b"}),

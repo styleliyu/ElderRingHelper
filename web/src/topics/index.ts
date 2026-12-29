@@ -1,6 +1,7 @@
 import type { QuestChoiceGroup, QuestChoiceTopic, RemembranceGroup, RemembranceTopic } from "../api/wiki-topics";
 import { aliasKey, entryTypeLabel } from "../entry-detail/entry-controls";
 import { displayEntryNames, localizedName, t } from "../i18n";
+import type { QuestRecord } from "../api/quest-directory";
 
 export type Topic = RemembranceTopic | QuestChoiceTopic;
 type Named = { name: string; name_en: string | null };
@@ -13,6 +14,7 @@ export const kindName = (kind: string) => kind === "failure" ? t("可能错过",
 
 interface Option {
   kind: string;
+  kinds?: string[];
   key: string;
 }
 
@@ -23,7 +25,7 @@ export interface RecordGroup {
   label: string;
   hint: string;
   options: Option[];
-  data: RemembranceGroup | QuestChoiceGroup;
+  data: RemembranceGroup | QuestChoiceGroup | QuestRecord;
 }
 
 export function topicGroups(topic: Topic): RecordGroup[] {
@@ -61,7 +63,7 @@ export function filterGroups(groups: RecordGroup[], query: string, scope: string
   return groups.flatMap(group => {
     if (scope && group.scope !== scope) return [];
     const matches = group.options.map(row =>
-      (!kind || kind === row.kind) && tokens.every(token => row.key.includes(token)));
+      (!kind || row.kind === kind || row.kinds?.includes(kind) === true) && tokens.every(token => row.key.includes(token)));
     if (!matches.some(Boolean)) return [];
     return [{ group, matches: matches.every(Boolean) ? undefined : matches }];
   });

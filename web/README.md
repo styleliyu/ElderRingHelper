@@ -20,7 +20,9 @@ $env:VITE_API_MODE = "fixture"
 npm --prefix web run dev
 ```
 
-打开 `#/search?fixture=states` 可检查加载、空、错误与受限状态矩阵。稳定路由为 `#/search`、`#/entry/{encoded_entity_id}`、`#/integrations` 和 `#/feedback`；旧 `#/entity/{id}` 会原位重定向到新详情路由。
+开发、测试或显式启用 `VITE_API_MODE=fixture` 时，打开 `#/search?fixture=states` 可检查加载、空、错误与受限状态。常规生产构建不打包这些调试示例，访问该地址会显示正常搜索页。
+
+稳定路由为 `#/search`、`#/entry/{encoded_entity_id}`、`#/integrations` 和 `#/feedback`。旧 `#/entity/{id}` 会原位重定向到新详情路由。
 
 ## 接口与调试
 
@@ -34,4 +36,25 @@ npm --prefix web run dev
 npm --prefix web run verify
 ```
 
-该命令运行 TypeScript、单测、生产构建、直接依赖许可证检查、运行时依赖导入检查和 gzip 体积门禁。人物星图使用原生 SVG，发布检查会阻止再次引入 Cytoscape。单个 JS 压缩后上限为 250 kB，整站 HTML、JS 与 CSS 合计上限为 500 kB。`dist/` 与 `node_modules/` 是生成物，不提交。Vite 构建额外生成 `dist/third-party-licenses.json`。
+该命令运行 TypeScript、单测、生产构建、直接依赖许可证检查、运行时依赖导入检查和静态发布审计。人物星图使用原生 SVG，发布检查会阻止再次引入 Cytoscape。`dist/` 与 `node_modules/` 是生成物，不提交。Vite 构建同时生成 `dist/third-party-licenses.json` 和 `dist/.vite/manifest.json`，审计时需保留两者。
+
+### 前端体积预算
+
+自 v0.15.0 起，审计对每个产物单独使用 Node `gzipSync` 压缩，再按文件名去重求和。下列三项须同时通过。
+
+| 范围 | 上限（字节） | 包含内容 |
+| --- | ---: | --- |
+| 单个 JavaScript 文件 | 250,000 | 每个入口和按需脚本分别检查 |
+| 首页自动加载 | 500,000 | 入口 HTML、脚本、预加载项、样式、静态依赖，以及各资料库组合可能自动加载的并读、专题、收集进度和 Mod 机制模块及依赖 |
+| 整站 | 800,000 | 全部 HTML、JavaScript 和 CSS，包括其他路由和交互后才使用的资源 |
+
+审计报告的 `initialGzipBytes` 统计入口和静态依赖，`homeGzipBytes` 还计入可选首页面板的并集。新动态导入默认计入首页，只有经核对的其他页面和交互入口可在 `scripts/audit-release.mjs` 中列为按需加载。静态引用和 HTML 预加载优先计入。清单缺少依赖、存在静态循环或出现未归类的脚本和样式时，审计失败。
+
+`onDemandGzipBytes` 为整站减去首页并集。旧版本的 500,000 字节约束针对整站，跨版本比较时请使用 `totalGzipBytes`。这些统计不含图片、接口响应和地图瓦片，也不能用作网络实测速率。
+
+验证独立输出时，请在 `web/` 中为构建和审计指定同一空目录。
+
+```powershell
+npm run build -- --outDir ../artifacts/rag/web-preview
+npm run audit:release -- --outDir ../artifacts/rag/web-preview
+```

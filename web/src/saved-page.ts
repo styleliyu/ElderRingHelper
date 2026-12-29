@@ -1,10 +1,15 @@
 import type { ApiClient } from "./api/client";
+import { itemTypes } from "./api/map-routes";
 import { datasetIds } from "./dataset-selection";
+import { button, textLink } from "./dom";
 import { t } from "./i18n";
 import type { SavedItem, SavedLibrary } from "./saved";
 import { backupPanel } from "./saved-backup-panel";
 import { mountBatch } from "./saved-batch";
+import { mountSavedReading } from "./saved-reading";
 import { mountChecklist } from "./saved-checklist";
+import { mountLoadout } from "./saved-loadout";
+import { mountQuestJournal } from "./quest-journal";
 import { attachProgress } from "./saved-progress";
 import { renderSavedContext, savedSource, type SavedCompare, type SavedDatasets, type SavedPageOptions } from "./saved-context";
 import { savedTypeLabel } from "./saved-query";
@@ -12,18 +17,16 @@ import { mountRoutes } from "./saved-routes";
 import { element, savedRow, savedText, type SavedRow } from "./saved-row";
 import "./saved.css";
 
-type SummaryApi = Partial<Pick<ApiClient, "entrySummaries" | "entrySummariesWithMissing" | "entryDetail" | "datasetId">>;
+type SummaryApi = Partial<Pick<ApiClient, "entrySummaries" | "entrySummariesWithMissing" | "entryDetail" | "datasetId" | "localReader">>;
 type SavedApi = SummaryApi & { forDataset?: (datasetId: string) => SummaryApi };
 
 function savedSection(kind: "entry" | "search", title: string) {
   const section = element("section", "saved-section");
   section.dataset.kind = kind;
   const heading = element("h2", "saved-section__heading", title);
-  const count = element("span", "saved-section__count");
   const list = element("ul", "saved-items");
-  heading.append(count);
   section.append(heading, list);
-  return { section, count, list, heading, kind };
+  return { section, list, heading };
 }
 
 function reuseKey(owner: string, item: SavedItem): string {
@@ -38,7 +41,7 @@ function option(label: string, value: string): HTMLOptionElement {
 
 function countOptions(select: HTMLSelectElement, counts: Map<string, number>): void {
   for (const item of select.options) {
-    const label = `${item.dataset.label} (${counts.get(item.value) ?? 0})`;
+    const label = item.selected ? item.dataset.label! : `${item.dataset.label} (${counts.get(item.value) ?? 0})`;
     if (item.text !== label) item.text = label;
   }
 }
@@ -47,7 +50,22 @@ function increment(counts: Map<string, number>, key: string): void {
   counts.set(key, (counts.get(key) ?? 0) + 1);
 }
 
-function filters(onChange: () => void, onReset: () => void) {
+interface SavedView {
+  scope: string;
+  key?: string;
+  top: number;
+  keyword: string;
+  notesOnly: boolean;
+  source: string;
+  type: string;
+  progress: string;
+}
+
+// A traversal can leave before the coalesced history write. Keep that edit with its entry.
+const drafts = new WeakMap<object, SavedView>();
+const historyEntry = () => window.navigation?.currentEntry ?? history.state;
+
+function filters(onChange: () => void, onReset: () => void, initial?: SavedView) {
   const form = element("form", "saved-filters");
   form.setAttribute("role", "search");
   form.setAttribute("aria-label", t("筛选收藏", "Filter saved items"));
@@ -56,9 +74,13 @@ function filters(onChange: () => void, onReset: () => void) {
   keyword.type = "search";
   keyword.autocomplete = "off";
   keyword.spellcheck = false;
-  const notes = element("button", "saved-notes-only", t("仅查笔记", "Notes only"));
-  notes.type = "button";
-  notes.setAttribute("aria-label", t("仅查笔记", "Notes only"));
+  const notesLabel = t("仅查笔记", "Notes only");
+  const notes = button(notesLabel, () => {
+    setNotesOnly(!notesOnly);
+    onChange();
+    keyword.focus();
+  }, "saved-notes-only");
+  notes.setAttribute("aria-label", notesLabel);
   notes.title = t("仅查笔记内容，可叠加完成状态和资料库", "Search note text only, within the selected progress and library");
   const annotated = element("span", "saved-notes-count");
   notes.append(annotated);
@@ -70,12 +92,8 @@ function filters(onChange: () => void, onReset: () => void) {
     keyword.placeholder = active ? t("搜索笔记内容", "Search notes") : t("名称、笔记或筛选", "Find saved items");
     keyword.setAttribute("aria-label", active ? t("搜索笔记内容", "Search note text") : t("搜索收藏", "Search saved items"));
   }
-  setNotesOnly(false);
-  notes.onclick = () => {
-    setNotesOnly(!notesOnly);
-    onChange();
-    keyword.focus();
-  };
+  keyword.value = initial?.keyword ?? "";
+  setNotesOnly(initial?.notesOnly === true);
   const source = element("select", "saved-source");
   source.setAttribute("aria-label", t("按资料库筛选", "Filter by library"));
   const type = element("select", "saved-type");
@@ -87,15 +105,13 @@ function filters(onChange: () => void, onReset: () => void) {
     option(t("已完成", "Completed"), "completed"), option(t("有笔记", "With notes"), "notes"),
     option(t("待完成且有笔记", "Pending with notes"), "pending-notes"),
     option(t("已完成且有笔记", "Completed with notes"), "completed-notes"));
-  const reset = element("button", "button button--quiet saved-reset", t("清除筛选", "Clear filters"));
-  reset.type = "button";
   const clear = () => {
     keyword.value = type.value = source.value = progress.value = "";
     setNotesOnly(false);
     onReset();
     keyword.focus();
   };
-  reset.onclick = clear;
+  const reset = button(t("清除筛选", "Clear filters"), clear, "button button--quiet saved-reset");
   form.onsubmit = event => event.preventDefault();
   keyword.oninput = event => {
     event.stopPropagation();
@@ -113,8 +129,12 @@ function filters(onChange: () => void, onReset: () => void) {
   form.append(search, source, type, progress, reset);
 
   function refresh(rows: SavedRow[], selected: string[], choices?: SavedDatasets): void {
-    const previousSource = source.value;
-    const previousType = type.value;
+    const previousSource = initial?.source ?? source.value;
+    const previousType = initial?.type ?? type.value;
+    if (initial) {
+      progress.value = initial.progress;
+      initial = undefined;
+    }
     source.replaceChildren(option(t("所有资料库", "All libraries"), ""));
     const owners = new Set(rows.flatMap(row => row.sources));
     for (const id of selected) {
@@ -180,17 +200,19 @@ function filters(onChange: () => void, onReset: () => void) {
       record.row.toggleAttribute("hidden", !show);
       if (show) {
         visible[item.kind]++;
-        if (item.completed) visible.completed++;
+        if (item.kind === "entry" && item.completed) visible.completed++;
       }
     }
     countOptions(source, sources);
     countOptions(type, types);
     countOptions(progress, states);
     notes.hidden = !hasNotes && !notesOnly;
-    annotated.textContent = String(noteCount);
+    annotated.hidden = notesOnly;
+    annotated.textContent = notesOnly ? "" : String(noteCount);
     return visible;
   }
-  return { form, refresh, apply, clear };
+  const read = () => ({ keyword: keyword.value, notesOnly, source: source.value, type: type.value, progress: progress.value });
+  return { form, refresh, apply, clear, read };
 }
 
 export function renderSavedPage(
@@ -209,13 +231,51 @@ export function renderSavedPage(
     search: savedSection("search", t("已保存的筛选", "Saved filters")),
   };
   grid.append(sections.entry.section, sections.search.section);
-  const count = element("span", "saved-total");
-  count.setAttribute("role", "status");
+  const progress = element("span", "saved-section__count");
+  progress.setAttribute("role", "status");
+  sections.entry.heading.append(progress);
+  const maps = [
+    textLink("#/map?saved=all", t("地图看收藏", "Saved on map")),
+    textLink("#/map?saved=pending", t("地图看待收集", "Wanted on map")),
+  ];
+  for (const map of maps) {
+    map.dataset.saved = map.hash;
+    map.className = "button button--quiet";
+    if (selected.length > 1) map.prepend(t("原版 · ", "Base · "));
+    map.title = t("按原版收藏查看，不沿用列表筛选", "Uses base game saves without list filters");
+  }
   const announcement = element("div", "saved-changes");
   announcement.setAttribute("role", "status");
   const failures = element("div", "saved-failures");
-  const filtersBar = filters(applyFilters, refreshControls);
+  const address = location.hash.split("?")[0] === "#/saved" && location.href;
+  const p10Navigation = history.state?.p10Navigation;
+  const current = () => !signal.aborted && address === location.href && history.state?.p10Navigation === p10Navigation;
+  const saved = drafts.get(historyEntry()) ?? history.state?.savedView;
+  const scope = [p10Navigation, dataset, ...selected].join();
+  const view: SavedView | undefined = address && saved?.scope === scope && Number.isFinite(saved.top)
+    && [saved.keyword, saved.source, saved.type, saved.progress].every(value => typeof value === "string") ? saved : undefined;
+  let restore: (() => void) | undefined;
+  let timer: number;
+  function remember(link?: HTMLAnchorElement): void {
+    restore = undefined;
+    clearTimeout(timer);
+    if (!current()) return;
+    const entry = historyEntry();
+    const savedView: SavedView = { scope, key: link?.dataset.saved, top: link?.getBoundingClientRect().top ?? 0, ...filtersBar.read() };
+    const commit = () => {
+      if (!current()) return;
+      drafts.delete(entry);
+      history.replaceState({ ...history.state, savedView }, "");
+    };
+    if (link || history.state?.savedView?.key || !entry || typeof entry !== "object") commit();
+    else {
+      drafts.set(entry, savedView);
+      timer = window.setTimeout(commit, 200);
+    }
+  }
+  const filtersBar = filters(() => { applyFilters(); remember(); }, () => { refreshControls(); remember(); }, view);
   const empty = element("div", "saved-empty");
+  empty.setAttribute("role", "status");
   const records: SavedRow[] = [];
   const syncProgress = new WeakMap<SavedRow, () => void>();
   let removed: SavedRow | undefined;
@@ -225,26 +285,32 @@ export function renderSavedPage(
 
   function applyFilters(): void {
     const visible = filtersBar.apply(records);
+    const base = choices?.find(choice => choice.id === dataset);
+    const enabled = dataset === "eldenring" && base?.available === true && base.capabilities?.map_routes === true
+      && (!base.release || base.release.dataset === dataset) && (!api?.datasetId || api.datasetId === dataset);
+    for (const [index, map] of maps.entries()) {
+      const available = enabled && records.some(record => record.owner === dataset && record.item.kind === "entry"
+        && !record.row.hidden && !record.row.classList.contains("saved-item--unavailable")
+        && (!index || !record.item.completed) && (record.filterType === "other" || !index && record.filterType === "location"
+          || itemTypes.some(type => type === record.filterType)));
+      if (!available) map.remove();
+      else if (!map.parentElement) sections.entry.heading.append(map);
+    }
     refreshBatch();
     refreshChecklist(visible.entry);
     refreshRoutes(visible.entry);
-    const n = visible.entry + visible.search;
-    count.textContent = t(`${n} / ${records.length} 条`, `${n} of ${records.length} saved`);
-    for (const { section, count, kind } of Object.values(sections)) {
-      section.hidden = !visible[kind];
-      count.textContent = String(visible[kind]);
-      if (kind === "entry" && visible.completed) {
-        count.append(t(` · 已完成 ${visible.completed}`, ` · ${visible.completed} completed`));
-      }
-    }
-    grid.hidden = n === 0;
-    empty.hidden = n > 0;
-    if (n) return;
+    sections.entry.section.hidden = !visible.entry;
+    sections.search.section.hidden = !visible.search;
+    progress.hidden = !visible.completed;
+    progress.textContent = visible.completed ? t(`已完成 ${visible.completed}`, `${visible.completed} completed`) : "";
+    grid.hidden = !visible.entry && !visible.search;
+    empty.hidden = !grid.hidden;
+    empty.classList.toggle("saved-empty--initial", !records.length);
+    reading.refresh();
+    if (empty.hidden) return;
     empty.replaceChildren();
     if (records.length) {
-      const reset = element("button", "button button--secondary", t("显示全部收藏", "Show all saved items"));
-      reset.type = "button";
-      reset.onclick = filtersBar.clear;
+      const reset = button(t("显示全部收藏", "Show all saved items"), filtersBar.clear, "button button--secondary");
       empty.append(element("h2", "", t("没有匹配的收藏", "No matching saved items")), reset);
     } else {
       empty.append(element("h2", "", t("这里还没有收藏", "Nothing saved here yet")));
@@ -259,12 +325,12 @@ export function renderSavedPage(
 
   function refreshControls(): void {
     filtersBar.refresh(records, selected, choices);
+    if (registryReady) refreshLoadout();
     applyFilters();
   }
 
   function refreshContext(): void {
     anyAvailable = renderSavedContext(banner, dataset, library.countsByDataset(), choices, options.onSwitchDataset, selected);
-    banner.querySelector(".saved-context-banner__current")?.append(count);
     refreshControls();
   }
 
@@ -279,8 +345,7 @@ export function renderSavedPage(
     row.remove();
     refreshContext();
     page.dispatchEvent(new CustomEvent("savedchange", { bubbles: true, detail: { kind: item.kind, id: item.id } }));
-    const undo = element("button", "text-link saved-undo", t("撤销", "Undo"));
-    undo.type = "button";
+    const undo = button(t("撤销", "Undo"), undefined, "text-link saved-undo");
     const origin = selected.length > 1 ? ` · ${savedSource(owner, choices).short}` : "";
     announcement.replaceChildren(t(`已移除「${label}」`, `Removed “${label}”`) + origin, undo);
     const warning = t("更改仅在本次使用中生效", "Saved for this session only");
@@ -345,12 +410,53 @@ export function renderSavedPage(
   const tools = element("div", "saved-tools");
   const backup = backupPanel(library, () => choices, reload, signal);
   const refreshBatch = mountBatch(sections.entry.heading, announcement, records, library, () => choices, reload, signal);
+  const reading = mountSavedReading(sections.entry.heading, {
+    api, library, selected, records, choices: () => choices, signal, current, remember,
+  });
   const refreshChecklist = mountChecklist(backup, records, () => choices, signal);
   const refreshRoutes = mountRoutes(backup, records, () => choices, api, signal);
   tools.append(banner, backup);
+  const refreshLoadout = mountLoadout(tools, records, dataset, () => choices, api, signal,
+    options.workshopBuild, options.tryOn, options.openLoadout);
+  options.localTools?.(tools, signal);
   readRecords();
   page.append(tools, element("div", "crafting-list-host"), filtersBar.form, failures, announcement, grid, empty);
   host.replaceChildren(page);
+  const available = (link: HTMLAnchorElement) => link.isConnected && link.href && !link.target && !link.closest("[hidden],[download]");
+  grid.addEventListener("click", event => {
+    if (event.defaultPrevented || event.button || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+    const link = event.target;
+    if (link instanceof HTMLAnchorElement && link.dataset.saved && available(link)) remember(link);
+  }, { signal });
+
+  const link = view?.key && [...maps, ...grid.querySelectorAll<HTMLAnchorElement>("a")].find(a => a.dataset.saved === view.key);
+  if (view && link) {
+    let lastY = scrollY;
+    const stop = (event?: Event) => {
+      if ((event?.type === "focusin" && event.target === link) || (event?.type === "scroll" && scrollY === lastY)) return;
+      restore = undefined;
+    };
+    for (const type of ["pointerdown", "touchstart", "wheel", "keydown", "input", "change", "focusin", "scroll"]) {
+      addEventListener(type, stop, { capture: true, passive: true, signal });
+    }
+    // A saved type or translated name may match only after the summaries arrive.
+    restore = () => {
+      if (!current()) return;
+      if (!available(link)) {
+        if (maps.includes(link) && registryReady && document.activeElement === document.body) {
+          (maps.find(available) ?? page.querySelector<HTMLElement>(records.length ? ".saved-find" : ".saved-empty-cta"))?.focus();
+        }
+        return;
+      }
+      const active = document.activeElement;
+      if (active === document.body) link.focus({ preventScroll: true });
+      else if (active !== link) return stop();
+      const rect = link.getBoundingClientRect();
+      const shift = rect.top - Math.min(view.top, innerHeight - rect.height);
+      if (Math.abs(shift) > 1) scrollTo({ top: Math.max(0, scrollY + shift), behavior: "instant" });
+      lastY = scrollY;
+    };
+  }
 
   async function load(owner: string, added?: SavedRow[]): Promise<void> {
     const targets = added ?? records.filter(record => record.owner === owner && record.item.kind === "entry");
@@ -368,7 +474,10 @@ export function renderSavedPage(
       for (const target of targets) {
         const summary = items.get(target.item.id);
         if (missing.has(target.item.id)) target.unavailable(t("当前版本未收录", "Unavailable in this version"));
-        else if (summary) target.applySummary(summary);
+        else if (summary) {
+          target.applySummary(summary);
+          reading.summary(target, summary);
+        }
       }
       refreshControls();
     } catch {
@@ -380,11 +489,11 @@ export function renderSavedPage(
       ));
       notice.setAttribute("role", "status");
       notice.dataset.dataset = owner;
-      const retry = element("button", "text-link", t("重试", "Retry"));
-      retry.type = "button";
-      retry.onclick = () => { notice.remove(); void load(owner); };
+      const retry = button(t("重试", "Retry"), () => { notice.remove(); void load(owner); }, "text-link");
       notice.append(retry);
       failures.append(notice);
+    } finally {
+      restore?.();
     }
   }
 
@@ -393,16 +502,20 @@ export function renderSavedPage(
     registryReady = true;
     choices = registry;
     if (registry) {
+      const book = registry.find(item => item.id === dataset && item.available);
+      const closeJournal = mountQuestJournal(tools, api, book);
+      signal.addEventListener("abort", closeJournal, { once: true });
       for (const record of records) record.setSources(registry);
       removed?.setSources(registry);
     }
     refreshContext();
     for (const owner of selected) void load(owner);
+    if (restore) queueMicrotask(() => restore?.());
   }
   const registry = options.datasets;
   if (registry && "then" in registry) {
     refreshControls();
     void registry.then(ready, () => ready(null));
   } else ready(registry);
-  return () => controller.abort();
+  return () => { clearTimeout(timer); controller.abort(); };
 }

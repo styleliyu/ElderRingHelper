@@ -1,4 +1,24 @@
 import type { QuestCharacter, QuestChoiceStage } from "./wiki-topics";
+import { count, fields, optional, text as label, type Row } from "./wiki-validation";
+import type { RewardStep } from "./types";
+
+export function validRewardPath(step: RewardStep): boolean {
+  if (step.relation === undefined && step.checks === undefined) return true;
+  if ((step.relation !== "guide_item" && step.relation !== "reward") || !Array.isArray(step.checks)) return false;
+  const seen = new Set([step.stage_id]);
+  for (const row of step.checks) {
+    if (!fields(row, ["stage_id", "display_order", "has_warning", "alternatives"])
+      || !identifier(row.stage_id, /^er:quest:[a-z0-9][a-z0-9._-]*:stage:[a-z0-9][a-z0-9._-]*$/)
+      || !row.stage_id.startsWith(step.quest_id + ":stage:") || seen.has(row.stage_id)
+      || !count(row.display_order) || typeof row.has_warning !== "boolean" || !Array.isArray(row.alternatives)
+      || !row.alternatives.every(choice => fields(choice, ["kind", "label_zh", "label_en", "evidence_level"])
+        && ["optional", "exclusive", "failure"].some(kind => kind === choice.kind)
+        && ["guide", "reviewed_derivation", "game_script", "unknown"].some(level => level === choice.evidence_level)
+        && optional(choice.label_zh) && optional(choice.label_en))) return false;
+    seen.add(row.stage_id);
+  }
+  return true;
+}
 
 interface StepFields extends Pick<QuestChoiceStage,
   "stage_id" | "display_order" | "title_zh" | "title_en" | "script_verification_status"> {
@@ -16,6 +36,7 @@ export type QuestPlaceStep = StepFields & { location_id: string } & (
 );
 
 export interface QuestItemMention extends StepFields {
+  interaction?: "give" | "receive" | "purchase" | "mention" | null;
   item_id: string;
   relation: "text_mention";
   evidence_level: "guide";
@@ -32,14 +53,6 @@ export interface QuestPlaces {
   items: QuestPlaceStep[];
 }
 
-type Row = Record<string, unknown>;
-const fields = (value: unknown, keys: readonly string[]): value is Row =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
-  && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-const label = (value: unknown): value is string =>
-  typeof value === "string" && !!value.trim() && value.length <= 384
-  && !/[\p{C}<>\\]|[a-z]:\/|:\/\/|file:|(?:^|\s)\/\S|(?:api[_-]?key|token|password|secret)\s*[:=]|[0-9a-f]{32,}/iu.test(value);
-const optional = (value: unknown) => value === null || label(value);
 const identifier = (value: unknown, format: RegExp): value is string =>
   typeof value === "string" && value.length <= 192 && format.test(value);
 export const isQuestPlaceId = (value: unknown): value is string =>
@@ -54,6 +67,7 @@ const stepFields = [
 ];
 const locationFields = [...stepFields, "location_id"];
 const itemFields = [...stepFields, "item_id", "mention_fields"];
+const actionFields = [...itemFields, "interaction"];
 
 function validRelation(step: Row) {
   const languages = step.mention_languages;
@@ -92,7 +106,9 @@ export function validItemMentions(value: unknown, itemId: string, rewards: { sta
   if (!Array.isArray(value)) return false;
   const stages = new Set(rewards.map(row => row.stage_id));
   for (const row of value) {
-    if (!fields(row, itemFields) || row.item_id !== itemId || row.relation !== "text_mention" || !validStep(row)
+    if ((!fields(row, itemFields) && !fields(row, actionFields))
+      || (row.interaction != null && !["give", "receive", "purchase", "mention"].some(kind => kind === row.interaction))
+      || row.item_id !== itemId || row.relation !== "text_mention" || !validStep(row)
       || typeof row.stage_id !== "string" || stages.has(row.stage_id)
       || !Array.isArray(row.mention_fields) || !row.mention_fields.length
       || new Set(row.mention_fields).size !== row.mention_fields.length

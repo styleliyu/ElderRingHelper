@@ -59,6 +59,31 @@ function query(ids = selected) {
 }
 
 describe("map region parameters", () => {
+  it("validates the NPC source on vanilla drops without allowing it on other methods", () => {
+    const data = routes();
+    const row = data.items[0]!;
+    const valid = () => validMapPage(data, "routes", new URLSearchParams(), "eldenring");
+    row.via_npc = true;
+    expect(valid()).toBe(false);
+    row.method = "enemy_drop";
+    data.methods = { enemy_drop: 1, pickup: 1 };
+    expect(valid()).toBe(true);
+    Object.assign(row, { via_npc: "true" });
+    expect(valid()).toBe(false);
+  });
+
+  it("accepts a dialogue indication only on an original reward record", () => {
+    const data = routes();
+    const params = new URLSearchParams();
+    data.items[0]!.via_dialogue = true;
+    expect(validMapPage(data, "routes", params, "eldenring")).toBe(false);
+    data.items[0]!.method = "quest_reward";
+    data.methods = { quest_reward: 1, pickup: 1 };
+    expect(validMapPage(data, "routes", params, "eldenring")).toBe(true);
+    Object.assign(data.items[0]!, { via_dialogue: "true" });
+    expect(validMapPage(data, "routes", params, "eldenring")).toBe(false);
+  });
+
   it("changes only the selection and round-trips ids exactly through URLSearchParams", () => {
     const params = new URLSearchParams({ region: "北岸", q: "Stone", method: "pickup" });
     setMapRegions(params, selected, known);

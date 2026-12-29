@@ -36,11 +36,30 @@ describe("representative P6 journeys", () => {
     expect(root.textContent).toContain("这种材料可以制作");
 
     visit("#/entry/er%3Acharacter%3Aranni?relation_depth=2");
-    await vi.waitFor(() => expect(root.textContent).toContain("查看下一页"));
-    root.querySelector<HTMLButtonElement>(".relation-pagination button")?.click();
-    await vi.waitFor(() => expect(root.textContent).toContain("猎犬骑士达瑞威尔"));
-    expect(root.textContent).toContain("剧情推断");
-    expect(root.querySelector("[aria-label='相关人物']")).not.toBeNull();
+    const relations = () => [...root.querySelectorAll(".relation-list-view .relation-card")].map(card => [
+      card.querySelector(".relation-direction")?.textContent,
+      card.querySelector("h3")?.textContent,
+      card.querySelector(".relation-assertion")?.textContent,
+    ]);
+    const page = () => root.querySelector(".relation-pagination span")?.textContent;
+    await vi.waitFor(() => expect(page()).toBe("1 / 2"));
+    expect(relations()).toEqual([
+      ["“月之公主”菈妮 → 半狼布莱泽", "侍奉", "直接事实"],
+      ["军师伊吉 → “月之公主”菈妮", "侍奉", "直接事实"],
+      ["“月之公主”菈妮 → 双指", "敌对", "剧情推断"],
+    ]);
+    const next = root.querySelector<HTMLButtonElement>(".relation-pagination button")!;
+    expect(next.textContent).toBe("查看下一页");
+    next.click();
+    await vi.waitFor(() => expect(page()).toBe("2 / 2"));
+    expect(relations()).toEqual([["半狼布莱泽 → 猎犬骑士达瑞威尔", "敌对", "直接事实"]]);
+    expect(root.querySelector(".relation-card .detail-tag")?.textContent).toBe("二跳关系");
+    const related = root.querySelector("nav[aria-label='相关人物']");
+    expect(related).not.toBeNull();
+    expect([...related!.querySelectorAll("a")].map(link => [link.textContent, link.hash])).toEqual([
+      ["半狼布莱泽", "#/entry/demo%3Acharacter%3Ablaidd"],
+      ["猎犬骑士达瑞威尔", "#/entry/demo%3Acharacter%3Adarriwil"],
+    ]);
 
     visit("#/integrations");
     await vi.waitFor(() => expect(root.textContent).toContain("询问交界地"));

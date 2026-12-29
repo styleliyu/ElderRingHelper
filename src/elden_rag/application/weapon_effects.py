@@ -1,16 +1,24 @@
 """Local weapon actions and the two directions of recorded enchantment conditions."""
 from __future__ import annotations
 
+import sqlite3
 from typing import Any, Literal
 
+from pydantic import Field
+
 from elden_rag.application.catalog import CatalogService
+from elden_rag.application.weapon_coatings import Coating, coating_for
 from elden_rag.domain.entry_detail import MechanicSection
 from elden_rag.domain.p0 import StrictModel
 from elden_rag.retrieval.pagination import filter_hash, paginate
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
 from elden_rag.storage.map_routes import _local_record, _local_source
+from elden_rag.storage.overlay import canonical_json, sha256_text
+from elden_rag.storage.weapon_correction import AttackScaling, SpellScaling, StatusScaling
 from elden_rag.storage.weapon_effects import WeaponEffectPoint, WeaponEffectReader
-from elden_rag.storage.weapon_matrix import AFFINITIES
+from elden_rag.storage.weapon_matrix import AFFINITIES, vanilla_matrix_version
+from elden_rag.storage.weapon_spell_conditions import WEAPON_SPELLS, SpellCost, read_spell_costs
+from elden_rag.storage.weapon_spell_power import SpellBonus
 
 
 class UnknownWeaponEntry(LookupError):
@@ -21,6 +29,14 @@ class EffectLink(StrictModel):
     id: str
     name: str
     name_en: str | None
+    coating: Coating | None = None
+    spell_cost: SpellCost | None = Field(default=None, exclude_if=lambda value: value is None)
+    spell_bonus: SpellBonus | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class AshOption(StrictModel):
+    id: str = Field(strict=True, pattern=r"^er:gem:[1-9][0-9]{0,9}$")
+    skill_id: str = Field(strict=True, pattern=r"^er:skill:[1-9][0-9]{0,9}$")
 
 
 class WeaponConditions(StrictModel):
@@ -34,6 +50,12 @@ class WeaponConditions(StrictModel):
     same_motion: bool
     skill_id: str | None
     links: tuple[EffectLink, ...]
+    ashes: tuple[AshOption, ...] | None = None
+    attack_scaling: AttackScaling | None = None
+    status_scaling: StatusScaling | None = Field(default=None, exclude_if=lambda value: value is None)
+    spell_scaling: SpellScaling | None = Field(default=None, exclude_if=lambda value: value is None)
+    casting_spells: tuple[EffectLink, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
+    two_hand_eligible: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class WeaponEffects(StrictModel):
@@ -75,14 +97,23 @@ class EnchantableWeapons(StrictModel):
     next_cursor: str | None = None
 
 
+# 同版逐项核过武器涂抹说明。庆典油脂归入卢恩，坚盾油脂归入油脂，不能按分类或号段推断。
 _ENCHANTMENTS = {
-    "er:goods:1400": ("consumable", "unspecified"),
-    "er:goods:4460": ("sorcery", "right"),
-    "er:goods:6960": ("incantation", "right"),
-}
+    f"er:goods:{number}": ("consumable", "unspecified")
+    for number in (
+        1400, 1410, 1420, 1430, 1440, 1450, 1460, 1470, 1480, 1490,
+        1500, 1510, 1520, 1530, 1540, 1550, 1560, 1590,
+        2001400, 2001410, 2001420, 2001430, 2001450, 2001480, 2001600,
+        2001500, 2001510, 2001520, 2001530, 2001550,
+    )
+} | {key: (kind, "right") for key, kind in WEAPON_SPELLS.items()}
 _COMBAT = "er:mechanic:vanilla-two-hand-and-combat"
 _TUTORIAL = "vanilla:TutorialBody:201100,301160,302400,302410,302490"
 _GAME_BUILD = "exe 2.7.1.0; Steam build 25080141"
+_GAME_TABLES = {
+    "goods": "Goods", "accessory": "Accessory", "protector": "Protector",
+    "weapon": "Weapon", "skill": "SwordArts", "gem": "Gem",
+}
 _SOURCES = {
     "local_game_zh_text": "sha256:f1e4a3ec1c410f5095eb44ec422f47325074b069f60b10eb7fff469ba3dce9bc",
     "local_game_en_text": "sha256:9e8ce62da854a7f6aef51da5e37c0e9bb26d7a40d88898b7076ce7081d209d96",
@@ -107,14 +138,16 @@ _TWO_HAND_EXAMPLES = frozenset({
 })
 
 
-def _local_text(row: dict[str, Any], key: str, kind: str, build: str) -> bool:
+def _local_text(row: dict[str, Any] | None, key: str, kind: str, build: str) -> bool:
+    if not isinstance(row, dict):
+        return False
     refs = row.get("source_refs")
-    table = {"goods": "Goods", "accessory": "Accessory", "weapon": "Weapon", "skill": "SwordArts"}
     _, family, number = key.split(":")
     return (
         _local_record(row) and row.get("build_id") == build
         and row.get("entity_id") == key and row.get("entity_type") == kind
-        and row.get("verification_status") == "verified_by_game_id" and row.get("game_id") == f"{table[family]}:{number}"
+        and row.get("verification_status") == "verified_by_game_id"
+        and row.get("game_id") == f"{_GAME_TABLES[family]}:{number}"
         and isinstance(row.get("description"), str) and row["description"].strip() != ""
         and isinstance(refs, (list, tuple)) and len(refs) == len(_SOURCES)
         and all(_local_source(ref) and ref.get("game_version") == _GAME_BUILD for ref in refs)
@@ -138,9 +171,13 @@ def _has_combat_rule(repository: DetailReadOnlyRepository) -> bool:
                     and ref.revision == ref.game_version == "1.17.1" for ref in section.source_refs))
 
 
+def _accepts(point: WeaponEffectPoint, hand: str) -> bool:
+    return point.enhance and (hand == "unspecified" or hand == "right" and point.right_hand)
+
+
 def _targets(point: WeaponEffectPoint) -> dict[str, str]:
     targets = {key: kind for key, (kind, hand) in _ENCHANTMENTS.items()
-               if point.enhance and (hand == "unspecified" or point.right_hand)}
+               if _accepts(point, hand)}
     if point.same_motion:
         accessory = _ATTACK_LINKS.get(point.member_id)
         if accessory:
@@ -151,8 +188,10 @@ def _targets(point: WeaponEffectPoint) -> dict[str, str]:
 
 
 def _visible(catalog: CatalogService, key: str, kind: str) -> bool:
+    name = catalog.article_names.get(key)
     return (catalog.article_for_member(key) == key and catalog.article_types.get(key) == [kind]
-            and bool(catalog.article_names.get(key)))
+            and (key not in _ENCHANTMENTS or catalog.member_ids.get(key) == (key,))
+            and isinstance(name, str) and bool(name.strip()))
 
 
 def _can_read(
@@ -162,29 +201,128 @@ def _can_read(
             and catalog.build_id == repository.build_id)
 
 
+def _visible_skill_member(catalog: CatalogService, skill: str) -> bool:
+    article = catalog.article_for_member(skill)
+    if not article or not _visible(catalog, article, "skill"):
+        return False
+    members = catalog.member_ids.get(article, ())
+    return (article in members and skill in members and len(members) == len(set(members))
+            and all(catalog.article_for_member(key) == article for key in members))
+
+
+def _ash_skill_text(row: dict[str, Any] | None, skill: str, build: str) -> bool:
+    # No Skill is both a shield default and an installable Ash. Its additional
+    # ArtsName record is pinned in full, including its local-use restrictions.
+    if skill != "er:skill:10" or not isinstance(row, dict):
+        return _local_text(row, skill, "skill", build)
+    refs = row.get("source_refs")
+    if not isinstance(refs, (list, tuple)) or len(refs) != 4:
+        return False
+    extra = refs[-1]
+    return (
+        isinstance(extra, dict) and extra.get("source_id") == "original-ui-en:ArtsName:10:0"
+        and _local_source(extra) and sha256_text(canonical_json(extra))
+        == "fe894ef1d901f920c149606fcc51e23f7545bc9513039c7c84bcc7c8cb6e52d3"
+        and _local_text({**row, "source_refs": refs[:3]}, skill, "skill", build)
+    )
+
+
+def _ash_options(
+    catalog: CatalogService, repo: DetailReadOnlyRepository, reader: WeaponEffectReader, point: WeaponEffectPoint,
+) -> tuple[AshOption, ...] | None:
+    member = point.member_id
+    try:
+        active = f"er:skill:{point.skill_id}"
+        if (catalog.member_ids.get(member) != (member,) or vanilla_matrix_version(repo) != "1.17.1"
+                or not _visible_skill_member(catalog, active)):
+            return None
+        pairs = reader.compatible_ashes(repo, point)
+        if not isinstance(pairs, tuple) or any(not isinstance(pair, tuple) for pair in pairs):
+            return None
+        if not pairs:
+            return ()
+        options = tuple(AshOption(id=ash, skill_id=skill) for ash, skill in pairs)
+        selected = dict(pairs)
+        if len(selected) != len(options) or active in selected.values():
+            return None
+
+        # 绑定含其他质变的战灰，只核对本次选出的原始成员，不能按战技主条合并。
+        bindings = repo.skill_bindings({member}, incoming=False, compatible=True)
+        seen = set()
+        for row in bindings or ():
+            ash = row.hit.ash_id
+            if ash not in selected:
+                continue
+            if (ash in seen or row.weapon_id != member or row.hit.mode != "compatible"
+                    or row.replaceable is not True or row.replacement_basis != "slot"
+                    or row.hit.skill_id != selected[ash]):
+                return None
+            seen.add(ash)
+        if seen != selected.keys():
+            return None
+
+        rows = repo.get_entities_many((*selected, *selected.values()))
+        for ash, skill in pairs:
+            if (not _visible_skill_member(catalog, skill)
+                    or not _visible(catalog, ash, "ash_of_war") or catalog.member_ids.get(ash) != (ash,)
+                    or not _local_text(rows.get(ash), ash, "ash_of_war", repo.build_id)
+                    or not _ash_skill_text(rows.get(skill), skill, repo.build_id)):
+                return None
+        return options
+    except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
+        return None
+
+
 def _conditions(
-    catalog: CatalogService, repo: DetailReadOnlyRepository, point: WeaponEffectPoint,
+    catalog: CatalogService, repo: DetailReadOnlyRepository, reader: WeaponEffectReader,
+    point: WeaponEffectPoint, affinity: str,
 ) -> WeaponConditions:
     member = point.member_id
     skill = f"er:skill:{point.skill_id}"
     targets = _targets(point)
-    rows = repo.get_entities_many((member, skill, *targets))
-    motion = point.same_motion and _local_text(rows.get(member, {}), member, "weapon", repo.build_id)
+    spells = {
+        key: kind for key, kind in WEAPON_SPELLS.items() if point.spell_scaling is not None
+        and ((point.sorcery and kind == "sorcery") or (point.incantation and kind == "incantation"))
+    }
+    rows = repo.get_entities_many((member, skill, *(targets | spells)))
+    verified_weapon = _local_text(rows.get(member), member, "weapon", repo.build_id)
+    motion = point.same_motion and verified_weapon
     bindings = repo.skill_bindings({member}, incoming=False, compatible=False)
-    bound = (bindings is not None and len(bindings) == 1 and bindings[0].weapon_id == member
-             and bindings[0].hit.mode == "default" and bindings[0].hit.skill_id == skill
-             and bindings[0].hit.ash_id is None and _visible(catalog, skill, "skill")
-             and _local_text(rows.get(skill, {}), skill, "skill", repo.build_id))
+    slot = bindings[0] if bindings and len(bindings) == 1 else None
+    bound = (slot is not None and slot.weapon_id == member and slot.hit.mode == "default"
+             and slot.hit.skill_id == skill and slot.hit.ash_id is None and _visible(catalog, skill, "skill")
+             and _local_text(rows.get(skill), skill, "skill", repo.build_id))
+    ashes = None
+    if (verified_weapon and point.affinity == affinity and bound
+            and slot.replaceable is True and slot.replacement_basis == "slot"):
+        ashes = _ash_options(catalog, repo, reader, point)
     keys = [key for key, kind in targets.items() if (kind != "talisman" or motion)
-            and _visible(catalog, key, kind) and _local_text(rows.get(key, {}), key, kind, repo.build_id)]
+            and _visible(catalog, key, kind) and _local_text(rows.get(key), key, kind, repo.build_id)]
+    verified_point = verified_weapon and point.affinity == affinity
+    casting = [key for key, kind in spells.items() if verified_point
+               and _visible(catalog, key, kind) and _local_text(rows.get(key), key, kind, repo.build_id)]
+    costs = read_spell_costs(repo, list(dict.fromkeys(keys + casting))) if verified_point else {}
+    bonuses = reader.spell_bonuses(repo, tuple(costs)) if costs else {}
+
+    def link(key: str) -> EffectLink:
+        return EffectLink(
+            id=key, name=catalog.article_names[key], name_en=catalog.article_names_en.get(key),
+            coating=coating_for(key) if verified_weapon and key in _ENCHANTMENTS else None,
+            spell_cost=costs.get(key), spell_bonus=bonuses.get(key),
+        )
+
     if point.two_hand and _visible(catalog, _COMBAT, "mechanic") and _has_combat_rule(repo):
         keys.append(_COMBAT)
     return WeaponConditions(
         member_id=member, source_revision=point.revision, can_enchant=point.enhance,
         paired=point.paired, two_hand=point.two_hand, sorcery=point.sorcery, incantation=point.incantation,
-        same_motion=motion, skill_id=skill if bound else None,
-        links=tuple(EffectLink(id=key, name=catalog.article_names[key], name_en=catalog.article_names_en.get(key))
-                    for key in keys),
+        same_motion=motion, skill_id=skill if bound else None, ashes=ashes,
+        attack_scaling=point.attack_scaling if verified_point else None,
+        status_scaling=point.status_scaling if verified_point else None,
+        spell_scaling=point.spell_scaling if verified_point else None,
+        casting_spells=tuple(link(key) for key in casting if key in costs and key in bonuses) or None,
+        two_hand_eligible=True if verified_point and point.two_hand_eligible and _COMBAT in keys else None,
+        links=tuple(link(key) for key in keys),
     )
 
 
@@ -201,16 +339,17 @@ def read_weapon_effects(
         raise UnknownWeaponEntry
     if not _visible(catalog, article, "weapon"):
         return result.model_copy(update={"availability": "not_applicable"})
-    members = catalog.member_ids[article]
+    members = catalog.member_ids.get(article, ())
     if entity_id not in members or any(catalog.article_for_member(key) != article for key in members):
         return result
     # A multi-member article can only use a row belonging to the displayed
     # member. Never substitute the default member when identity is ambiguous.
     point = reader.read(repository, members if article == entity_id else (entity_id,), affinity=affinity, level=level)
-    if point is None or point.member_id != entity_id:
+    if point is None or point.member_id != entity_id or point.revision != reader.weapon_revision:
         return result
     return result.model_copy(update={
-        "availability": "available", "game_version": "1.17.1", "conditions": _conditions(catalog, repository, point),
+        "availability": "available", "game_version": "1.17.1",
+        "conditions": _conditions(catalog, repository, reader, point, affinity),
     })
 
 
@@ -229,7 +368,7 @@ def read_enchantable_weapons(
     kind, hand = _ENCHANTMENTS[entity_id]
     if not _visible(catalog, entity_id, kind):
         return result
-    medium = repository.get_entities_many((entity_id,)).get(entity_id, {})
+    medium = repository.get_entities_many((entity_id,)).get(entity_id)
     if not _local_text(medium, entity_id, kind, repository.build_id):
         return result
 
@@ -249,7 +388,7 @@ def read_enchantable_weapons(
         if (point.member_id not in visible or point.revision != reader.weapon_revision
                 or point.affinity not in AFFINITIES):
             return result
-        if entity_id in _targets(point):
+        if _accepts(point, hand):
             groups.setdefault(point.member_id, set()).add(point.affinity)
 
     categories: dict[str, int | None] = {}

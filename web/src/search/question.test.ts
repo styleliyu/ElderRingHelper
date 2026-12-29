@@ -14,6 +14,22 @@ function response(conditions: PlayerSearchResponse["query_conditions"]): PlayerS
 afterEach(() => setLocale("zh", false));
 
 describe("automatic condition messages", () => {
+  it("only offers direct acquisition reading for an actionable result on this page", () => {
+    const data = response({ question: { kind: "subject", subjects: ["Moonveil"], goals: ["detail", "acquisition"] } });
+    const row = {
+      group_id: "weapon", entity_id: "er:weapon:9060000", entity_type: "weapon", display_name: "Moonveil",
+      intent_section: "acquisition" as const, hit_channels: ["exact"],
+    };
+    data.groups = [{ name: "weapon", total: 1, results: [row] }];
+    expect(prepareSearchPresentation(data).notice).toContain("详情和获取方式");
+    setLocale("en", false);
+    expect(prepareSearchPresentation(data).notice).toContain("details and ways to obtain");
+    row.hit_channels = ["fuzzy"];
+    expect(prepareSearchPresentation(data).notice).toContain("No direct acquisition links");
+    setLocale("zh", false);
+    expect(prepareSearchPresentation(data).notice).toContain("暂无可直达的获取记录");
+  });
+
   it("filters internal diagnostics without changing an applied condition, its undo id or the cached response", () => {
     const data = response({
       applied: [{ id: "stat:strength", label: "requirements.strength ≤ 20", label_en: "requirements.strength ≤ 20" }],

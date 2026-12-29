@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
@@ -62,31 +62,61 @@ def _guide_entity(entity_id: str, kind: str, dataset: str) -> bool:
     return len(slug) <= 80 and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug) is not None
 
 
-def _owned(entity_id: str, refs_json: str, dataset: str) -> bool:
+def _owned_refs(entity_id: str, refs_json: str, dataset: str) -> list[dict[str, Any]]:
     try:
         refs = json.loads(refs_json)
     except (ValueError, TypeError):
-        return False
-    return isinstance(refs, list) and bool(refs) and all(
+        return []
+    if isinstance(refs, list) and all(
         isinstance(ref, dict) and ref.get("dataset") == dataset and ref.get("table") == "mod_guide"
         and ref.get("record_ids") == [entity_id]
         for ref in refs
+    ):
+        return refs
+    return []
+
+
+# Only the public citation check requires a matching release registration.
+# Keep the language reader independent of whether a document may be published.
+_REGISTERED = """
+    AND e.verification_status = 'reviewed'
+    AND (SELECT count(*) FROM main.chunk_entities AS bound
+         WHERE bound.build_id = e.build_id AND bound.entity_id = e.entity_id) = 2
+    AND NOT EXISTS (SELECT 1 FROM main.facts AS f WHERE f.build_id = e.build_id AND f.entity_id = e.entity_id)
+    AND NOT EXISTS (SELECT 1 FROM main.acquisitions AS a WHERE a.build_id = e.build_id AND a.entity_id = e.entity_id)
+    AND NOT EXISTS (
+        SELECT 1 FROM json_each(CASE WHEN json_valid(e.source_refs_json) THEN e.source_refs_json ELSE '[]' END) AS r
+        WHERE r.type <> 'object' OR NOT EXISTS (
+            SELECT 1 FROM main.sources AS s
+            WHERE s.build_id = e.build_id AND s.source_id = json_extract(r.value, '$.source_id')
+              AND s.path = json_extract(r.value, '$.path') AND s.revision = json_extract(r.value, '$.revision')
+              AND s.table_name = 'mod_guide' AND s.url = json_extract(r.value, '$.url')
+              AND s.record_ids_json = json_extract(r.value, '$.record_ids')
+              AND s.dataset = ? AND s.game_version = ? AND s.file = json_extract(r.value, '$.file')
+              AND s.license = json_extract(r.value, '$.license')
+              AND s.kind = json_extract(r.value, '$.kind') AND s.captured_at IS json_extract(r.value, '$.captured_at')
+              AND s.usage_restrictions = json_extract(r.value, '$.usage_restrictions')
+        )
     )
+"""
 
 
-def guide_evidence_languages(
-    db: sqlite3.Connection, build_id: str, dataset: str, entity_id: str,
-    evidence: Sequence[Mapping[str, Any]],
-) -> tuple[str, ...]:
-    """Bind projected guide evidence to its original language in one article-scoped read."""
-    rows = db.execute("""
-        SELECT c.chunk_id, c.evidence_id, c.language, c.title, c.text, c.content_hash,
+def _verified_chunks(
+    db: sqlite3.Connection, build_id: str, dataset: str, entity_ids: Sequence[str],
+    *, release: str | None = None,
+) -> Iterator[tuple[sqlite3.Row, list[dict[str, Any]], list[dict[str, Any]]]]:
+    if not entity_ids:
+        return
+    placeholders = ",".join("?" for _ in entity_ids)
+    registration = (dataset, release) if release else ()
+    rows = db.execute(f"""
+        SELECT ce.entity_id, c.chunk_id, c.evidence_id, c.language, c.title, c.text, c.content_hash,
                c.document_ids_json, c.entity_ids_json, c.sources_json, e.source_refs_json,
-               e.entity_type, e.name_zh, e.name_en
+               e.entity_type, e.name_zh, e.name_en {", e.description" if release else ""}
         FROM main.chunk_entities AS ce
         JOIN main.chunks AS c ON c.build_id = ce.build_id AND c.chunk_id = ce.chunk_id
         JOIN main.entities AS e ON e.build_id = ce.build_id AND e.entity_id = ce.entity_id
-        WHERE ce.build_id = ? AND ce.entity_id = ? AND ce.method = 'direct'
+        WHERE ce.build_id = ? AND ce.entity_id IN ({placeholders}) AND ce.method = 'direct'
           AND ce.matched_value = c.title AND e.subcategory = 'mod_guide'
           AND c.rule_version = 'mod-guide-v1' AND c.language IN ('zh-CN', 'en')
           AND c.content_type = 'item_description' AND c.evidence_strength = 'direct'
@@ -94,19 +124,20 @@ def guide_evidence_languages(
               SELECT 1 FROM main.chunk_entities other
               WHERE other.build_id = ce.build_id AND other.chunk_id = ce.chunk_id AND other.entity_id <> ce.entity_id
           )
-    """, (build_id, entity_id)).fetchall()
-    counts = Counter(row["language"] for row in rows)
-    result = ["unknown"] * len(evidence)
+          {_REGISTERED if release else ""}
+    """, (build_id, *entity_ids, *registration)).fetchall()
+    counts = Counter((row["entity_id"], row["language"]) for row in rows)
     for row in rows:
-        lang = row["language"]
-        if counts[lang] != 1:
+        entity_id, lang = row["entity_id"], row["language"]
+        if counts[entity_id, lang] != 1:
             continue
         title = row["name_en" if lang == "en" else "name_zh"]
         text = row["text"]
-        if (not _guide_entity(entity_id, row["entity_type"], dataset)
-                or not _owned(entity_id, row["sources_json"], dataset)
-                or not _owned(entity_id, row["source_refs_json"], dataset)
-                or not title or title != row["title"] or not text.startswith(title + "\n\n")):
+        sources = _owned_refs(entity_id, row["sources_json"], dataset)
+        refs = _owned_refs(entity_id, row["source_refs_json"], dataset)
+        if (not _guide_entity(entity_id, row["entity_type"], dataset) or not sources or not refs
+                or not title or title != row["title"] or not isinstance(text, str)
+                or not text.startswith(title + "\n\n")):
             continue
         # The guide writer includes the language-specific document ID in the
         # content hash, so changing a language column alone cannot rebind text.
@@ -121,16 +152,58 @@ def guide_evidence_languages(
                 continue
         except (ValueError, TypeError):
             continue
-        sources = json.loads(row["sources_json"])
         fields = ("dataset", "file", "license", "record_ids", "repository_url", "revision", "table", "url")
-        if sources != [{key: ref.get(key) for key in fields} for ref in json.loads(row["source_refs_json"])]:
+        if sources != [{key: ref.get(key) for key in fields} for ref in refs]:
             continue
+        yield row, sources, refs
+
+
+def guide_evidence_languages(
+    db: sqlite3.Connection, build_id: str, dataset: str, entity_id: str,
+    evidence: Sequence[Mapping[str, Any]],
+) -> tuple[str, ...]:
+    """Bind projected guide evidence to its original language in one article-scoped read."""
+    result = ["unknown"] * len(evidence)
+    for row, sources, _ in _verified_chunks(db, build_id, dataset, (entity_id,)):
         for index, item in enumerate(evidence):
             if (item.get("evidence_type") == "chunk" and item.get("entity_id") == entity_id
                     and item.get("chunk_id") == row["chunk_id"] and item.get("evidence_id") == row["evidence_id"]
-                    and item.get("text") == text and item.get("source_refs") == sources):
-                result[index] = "en" if lang == "en" else "zh"
+                    and item.get("text") == row["text"] and item.get("source_refs") == sources):
+                result[index] = "en" if row["language"] == "en" else "zh"
     return tuple(result)
+
+
+@dataclass(frozen=True, slots=True)
+class GuideArticle:
+    """Bound guide texts for checking a citation, before public display restrictions."""
+
+    entity_id: str
+    entity_type: str
+    name_zh: str
+    name_en: str
+    description: str
+    english: str
+    source_refs: list[dict[str, Any]]
+
+
+def guide_articles(
+    db: sqlite3.Connection, build_id: str, dataset: str, release: str, entity_ids: Sequence[str],
+) -> dict[str, GuideArticle]:
+    """A guide has exactly one direct document per language, both owned by this entry."""
+    if not release:
+        return {}
+    chinese = set()
+    english = {}
+    for row, _, refs in _verified_chunks(db, build_id, dataset, entity_ids, release=release):
+        eid = row["entity_id"]
+        if row["language"] == "zh-CN":
+            if row["description"] and row["text"] == row["name_zh"] + "\n\n" + row["description"]:
+                chinese.add(eid)
+        elif row["text"].partition("\n\n")[2].strip():
+            english[eid] = GuideArticle(
+                eid, row["entity_type"], row["name_zh"], row["name_en"], row["description"], row["text"], refs,
+            )
+    return {eid: article for eid, article in english.items() if eid in chinese}
 
 
 _QUERY = """
@@ -162,8 +235,8 @@ def _verified(row: sqlite3.Row, dataset: str) -> GuideLink | None:
     if not (_guide_entity(link.source_id, link.source_type, dataset)
             and _guide_entity(link.target_id, link.target_type, dataset)):
         return None
-    if not (_owned(link.source_id, source_refs, dataset) and _owned(link.target_id, target_refs, dataset)
-            and _owned(link.evidence_id, chunk_refs, dataset)):
+    if not (_owned_refs(link.source_id, source_refs, dataset) and _owned_refs(link.target_id, target_refs, dataset)
+            and _owned_refs(link.evidence_id, chunk_refs, dataset)):
         return None
     if not all(guide_link_text(s) for s in (
         link.source_name_zh, link.source_name_en, link.target_name_zh, link.target_name_en,

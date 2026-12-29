@@ -1,0 +1,32 @@
+.weapon-boss-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .2rem .75rem;
+  margin-block: .4rem;
+  font-size: .9rem;
+}
+
+.weapon-boss-links > select {
+  width: auto;
+  max-width: 100%;
+  min-height: 2.5rem;
+}
+
+.weapon-boss-links > select[hidden],
+[data-section-kind="weapon"][aria-busy="true"] > .weapon-boss-links {
+  display: none;
+}
+
+.weapon-boss-links > a,
+.weapon-boss-return {
+  min-height: 2.5rem;
+  overflow-wrap: anywhere;
+}
+
+.weapon-boss-links > small {
+  color: var(--color-muted);
+  font-size: .83rem;
+}
+
+.weapon-boss-return { margin-inline-end: 1rem; }

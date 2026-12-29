@@ -1,6 +1,7 @@
 """Local topic indexes and a separate, catalogue-only editorial reading list."""
 from __future__ import annotations
 
+import re
 import sqlite3
 
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -8,10 +9,10 @@ from fastapi.responses import JSONResponse
 
 from elden_rag.application import API_SCHEMA_VERSION
 from elden_rag.application.entry_chapters import displayable
-from elden_rag.application.topic_collections import read_listed_collections
+from elden_rag.application.topic_collections import has_collection_candidate, read_listed_collections
 from elden_rag.application.wiki_topics import (
     CollectionAcquisitions, CollectionNotFound, read_collection_acquisitions,
-    QuestChoiceTopic, RemembranceTopic, TopicCollections, TopicReader, TopicRoute, TopicUnavailable, WikiTopics,
+    QuestChoiceTopic, RemembranceTopic, TopicCollections, TopicDirectory, TopicReader, TopicRoute, TopicUnavailable, WikiTopics,
 )
 from elden_rag.config import Profile
 from elden_rag.interfaces.entry_access import check_entry_read
@@ -78,14 +79,30 @@ def _reading_snapshot(app: FastAPI) -> tuple:
     return catalog, site, tuple(identities)
 
 
-def _reading_collections(app: FastAPI) -> TopicCollections | None:
+def _matching_article(request: Request) -> str | None:
+    values = request.query_params.getlist("article")
+    if len(values) == 1 and len(request.query_params) == 1 and len(values[0]) <= 192:
+        if re.fullmatch(r"er:[a-z0-9_]+:[A-Za-z0-9][A-Za-z0-9._:-]*", values[0]):
+            return values[0]
+    return None
+
+
+def _reading_collections(
+    app: FastAPI, *, article: str | None = None, allow_empty: bool = False,
+) -> TopicCollections | None:
     try:
+        if article is not None and not allow_empty and not has_collection_candidate(article):
+            return None
         snapshot = _reading_snapshot(app)
         catalog, site, _ = snapshot
         items = read_listed_collections(catalog, lambda eid, row: (
             listed_identity(catalog, eid, row) == eid and site.can_link(eid)
-        ))
-        if items and snapshot == _reading_snapshot(app):
+        ), article=article)
+        if not items and not allow_empty:
+            return None
+        current = _reading_snapshot(app)
+        # PublicCatalog equality omits the live entry_visible callback.
+        if snapshot == current and current[1] is site:
             return TopicCollections(dataset_id="eldenring", build_id=catalog.build_id, items=items)
     except (TopicUnavailable, AttributeError, LookupError, TypeError, ValueError, OSError, RuntimeError, sqlite3.Error):
         pass
@@ -99,7 +116,8 @@ def reading_collections_available(app: FastAPI) -> bool:
 def install_wiki_topics(app: FastAPI) -> None:
     reader = TopicReader()
 
-    def read(request: Request, response: Response, topic: TopicRoute | None, *, slug: str | None = None):
+    def read(request: Request, response: Response, topic: TopicRoute | None, *,
+             slug: str | None = None, directory: bool = False):
         try:
             access = check_entry_read(request, response)
         except HTTPException:
@@ -112,7 +130,8 @@ def install_wiki_topics(app: FastAPI) -> None:
             access.get("map_routes") is not True or getattr(state, "detail_enabled", None) is not True
         ):
             return _error(404)
-        if request.query_params:
+        article = _matching_article(request) if topic == "collections" and slug is None and not directory else None
+        if request.query_params and not article:
             return _error(422)
         try:
             if slug is not None:
@@ -128,10 +147,15 @@ def install_wiki_topics(app: FastAPI) -> None:
                         or getattr(state, "detail_enabled", None) is not True or public_read(request)):
                     return _error(503)
                 return result
-            return reader.read(
-                state.catalog_service, state.detail_projection_service.repository,
-                dataset_id=state.dataset_id, access=access, topic=topic,
+            catalog, repo = state.catalog_service, state.detail_projection_service.repository
+            result = reader.read(
+                catalog, repo, dataset_id=state.dataset_id, access=access, topic=topic, article=article, directory=directory,
             )
+            if directory and (public_read(request) or state.dataset_id != "eldenring"
+                              or check_entry_read(request, response).get("wiki_topics") is not True
+                              or state.catalog_service is not catalog or state.detail_projection_service.repository is not repo):
+                return _error(503)
+            return result
         except CollectionNotFound:
             return _error(404)
         except (TopicUnavailable, HTTPException):
@@ -140,9 +164,10 @@ def install_wiki_topics(app: FastAPI) -> None:
     @app.get("/v1/reading/collections", response_model=TopicCollections, responses=_RESPONSES)
     def reading_collections(request: Request, response: Response):
         response.headers["Cache-Control"] = "private, no-store"
-        if request.query_params:
+        article = _matching_article(request)
+        if request.query_params and not article:
             return _error(422)
-        return _reading_collections(request.app) or _error(404)
+        return _reading_collections(request.app, article=article, allow_empty=bool(article)) or _error(404)
 
     @app.get("/v1/topics", response_model=WikiTopics, responses=_RESPONSES)
     def wiki_topics(request: Request, response: Response):
@@ -159,6 +184,11 @@ def install_wiki_topics(app: FastAPI) -> None:
     @app.get("/v1/topics/collections", response_model=TopicCollections, responses=_RESPONSES)
     def topic_collections(request: Request, response: Response):
         return read(request, response, "collections")
+
+    @app.get("/v1/topics/collections/directory", response_model=TopicDirectory, responses=_RESPONSES)
+    def topic_directory(request: Request, response: Response):
+        response.headers["Cache-Control"] = "private, no-store"
+        return read(request, response, "collections", directory=True)
 
     @app.get("/v1/topics/collections/{slug}/acquisitions", response_model=CollectionAcquisitions, responses=_RESPONSES)
     def collection_acquisitions(slug: str, request: Request, response: Response):

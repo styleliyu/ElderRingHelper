@@ -5,8 +5,9 @@ No proprietary source is opened beyond the repository selected by the caller.
 """
 from __future__ import annotations
 
-from collections import OrderedDict, defaultdict
-from collections.abc import Collection, Iterable, Mapping
+from bisect import bisect_left
+from collections import Counter, OrderedDict, defaultdict
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import closing, nullcontext
 from itertools import islice, zip_longest
 import hashlib
@@ -15,6 +16,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
 import threading
@@ -24,15 +26,18 @@ from unicodedata import normalize
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from elden_rag.application.catalog_binding import matches_catalog_binding
+from elden_rag.application.catalog_binding import guide_only_locations, matches_catalog_binding
 from elden_rag.application.catalog_builder import CatalogBuilder, PROJECTION_FIELDS, REGION_ALIASES
 from elden_rag.application.catalog_conditions import NumericCondition, STAT_FIELDS, numeric_sql
+from elden_rag.application.entry_chapters import public_use_restricted
 from elden_rag.application.guide_title_search import matches_guide_title
 from elden_rag.application.mod_replacements import verified_replacements
+from elden_rag.domain.acquisition import QUEST_REGION_MEMBERS, quest_reward_region_conflict
 from elden_rag.domain.item_categories import ITEM_CATEGORY_LABELS
 from elden_rag.retrieval.acquisition_language import canonical_catalog_regions
 from elden_rag.retrieval.base import normalize_query
 from elden_rag.retrieval.conditions import FIELD_LABELS, NumericPredicate
+from elden_rag.storage.armor_slots import reviewed_slot_changes
 from elden_rag.storage.local_repairs import active_repairs, repair_revision
 from elden_rag.storage.map_routes import acquisition_evidence
 
@@ -42,6 +47,9 @@ if TYPE_CHECKING:
 
 _FACET_CACHE_MAX = 256
 _NAME_LOOKUP_LIMIT = 256
+_CORRECTED_PICKUP_METHODS = frozenset({"chest", "quest_reward", "enemy_drop"})
+_REPAIRED_METHODS = _CORRECTED_PICKUP_METHODS | {"pickup", "boss_reward"}
+_AcquisitionBuckets = tuple[dict[str, frozenset[str]], dict[str, dict[str, frozenset[str]]]]
 _PROJECTION_VERSION = 3
 _GUIDE_ROLES = {
     "crafting_ingredient": ("craftable", "ingredient"),
@@ -59,8 +67,13 @@ _GUIDE_ROLE_LABELS = {
 }
 
 
+def _literal_name(value: str) -> str:
+    """Fold width and case without joining words or collapsing repeated spaces."""
+    return normalize("NFKC", value).casefold()
+
+
 def _display_name(value: str) -> str:
-    return " ".join(normalize("NFKC", value).casefold().split())
+    return " ".join(_literal_name(value).split())
 
 _WEAPON_BRANCH_TYPES = ('weapon', 'shield', 'ammo')
 _CHARACTER_BRANCH_TYPES = ('character', 'boss', 'creature', 'other_npc', 'npc')
@@ -143,15 +156,34 @@ class CatalogQuery(CatalogFilters):
         return ()
 
 
+def _public_names_only(repository: Any) -> bool:
+    """Determine the public guide boundary without changing the local projection."""
+    if getattr(repository, "is_mod_guide", False) is not True:
+        return False
+    try:
+        if getattr(repository, "public_only", False) is True:
+            return getattr(repository, "verified_public_release", False) is not True
+        found = False
+        for ref in repository.iter_guide_source_notices():
+            if not isinstance(ref, dict) or public_use_restricted(ref):
+                return True
+            found = True
+        return not found
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
+        return True
+
+
 class CatalogService:
     def __init__(self, repository: Any, *, use_prepared: bool = True) -> None:
         self.repository = repository
         self.build_id = repository.build_id
+        self.public_names_only = _public_names_only(repository)
         self.lock = RLock()
         self._cache_lock = RLock()
         self._conn_lock = RLock()
         self._name_lock = RLock()
         self._name_variants: dict[str, tuple[str, ...]] = {}
+        self._name_candidates: dict[str, str] | None = None
         self._facet_cache: OrderedDict[str, dict[str, list[dict[str, Any]]]] = OrderedDict()
         self._numeric_cache: OrderedDict[str, frozenset[str]] = OrderedDict()
         self._thread_local = threading.local()
@@ -195,6 +227,20 @@ class CatalogService:
         inv_facet: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
         for row in self.db.execute('SELECT entity_id, kind, value FROM facet'):
             inv_facet[row[1]][row[2]].add(row[0])
+        # Prepared catalogs can predate the slot review. Only replace an existing
+        # unambiguous membership, and leave the read-only projection untouched.
+        slots = inv_facet.get("armor_slot")
+        changes = reviewed_slot_changes(self.repository) if self.prepared and slots else {}
+        self._corrected_armor_slots = bool(changes)
+        if slots:
+            for member, slot in changes.items():
+                if self.member_ids.get(member) != (member,):
+                    continue
+                previous = {part for part, ids in slots.items() if member in ids}
+                for part in previous:
+                    slots[part].remove(member)
+                if slot and previous in ({"head"}, {slot}):
+                    slots[slot].add(member)
         self._inv_facet = {
             kind: {val: frozenset(eids) for val, eids in sorted(buckets.items())}
             for kind, buckets in inv_facet.items()
@@ -253,6 +299,13 @@ class CatalogService:
             for cid, members in self.member_ids.items()
             for member_id in members
         }
+        self._place_titles = {
+            cid: tuple(normalize_query(title) for title in (self.article_names[cid], self.article_names_en[cid]) if title)
+            for cid in type_buckets.get("location", ())
+        }
+        self._non_place_members = frozenset(
+            mid for mid, cid in self._canonical_by_member.items() if cid not in self._place_titles
+        ) if self._place_titles else None
         offers = getattr(self.repository, "exchange_offers", None)
         self._corrected_exchanges = bool(offers and offers.excluded)
         rows = self.db.execute('SELECT entity_id, region, method FROM acquisition')
@@ -261,6 +314,11 @@ class CatalogService:
             visible = {(self.article_for_member(member), REGION_ALIASES.get(region, region) or '')
                        for member, region in offers.offered}
             rows = (row for row in rows if row[2] != "remembrance_exchange" or (row[0], row[1]) in visible)
+        conflicts = self._unsupported_quest_regions()
+        self._corrected_quest_regions = {region for _, region in conflicts}
+        if conflicts:
+            rows = ((eid, None if method == "quest_reward" and (eid, region) in conflicts else region, method)
+                    for eid, region, method in rows)
         self._index_acquisitions(rows)
         self._member_dlc = {
             row[0]: row[1]
@@ -275,6 +333,30 @@ class CatalogService:
             return article
         return None
 
+    def _unsupported_quest_regions(self) -> set[tuple[str, str]]:
+        """The prepared catalogue folds members and discards acquisition IDs. Check every owner of a pair."""
+        repo = self.repository
+        if (getattr(repo, "public_only", False) or getattr(repo, "is_mod_guide", False)
+                or getattr(repo, "_overlay_mode", False)):
+            return set()
+        articles = {owner for eid in QUEST_REGION_MEMBERS if (owner := self.article_for_member(eid))}
+        if not articles:
+            return set()
+        members = {member for owner in articles for member in self.member_ids[owner]}
+        lookup = getattr(repo, "acquisitions_for_entities", None)
+        if callable(lookup):
+            records = (row for batch in lookup(sorted(members)).values() for row in batch)
+        else:
+            records = (row for row in repo.iter_acquisitions() if row["entity_id"] in members)
+        conflicts, supported = set(), set()
+        for row in records:
+            if row.get("acquisition_type") != "quest_reward" or not (region := row.get("region")):
+                continue
+            owner = self._canonical_by_member[row["entity_id"]]
+            bucket = conflicts if quest_reward_region_conflict(row) else supported
+            bucket.add((owner, REGION_ALIASES.get(region, region)))
+        return conflicts - supported
+
     def replacements_for(self, dataset: str, items: Mapping[str, ModItem]) -> dict[str, str]:
         return verified_replacements(
             dataset, items, self.article_names,
@@ -288,11 +370,21 @@ class CatalogService:
         acq_met: dict[str, set[str]] = defaultdict(set)
         acq_by_reg: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
         acq_by_met: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+        # The projection folds members and geographic links into article rows.
+        # Keep their multiplicity before deduplication. None counts every region, "" only unlocated rows.
+        self._pickup_counts: Counter[tuple[str, str | None]] = Counter()
+        self._untyped_regions: set[tuple[str, str]] = set()
+        self._repaired_acquisitions: dict[bool, tuple[str, _AcquisitionBuckets]] = {}
         for eid, region, method in rows:
+            if method == "pickup":
+                self._pickup_counts[eid, region or ""] += 1
+                self._pickup_counts[eid, None] += 1
             if region:
                 acq_reg[region].add(eid)
                 if method and method != 'unknown':
                     acq_by_reg[region][method].add(eid)
+                else:
+                    self._untyped_regions.add((eid, region))
             if method and method != 'unknown':
                 acq_met[method].add(eid)
                 if region:
@@ -522,14 +614,20 @@ class CatalogService:
             if len(rows) != 1:
                 raise ValueError('expected one catalog projection')
             payload = json.loads(rows[0][0])
-            if not matches_catalog_binding(payload.get('binding'), self._projection_binding()):
+            metadata = payload['metadata']
+            expected = self._projection_binding()
+            binding = payload.get('binding')
+            guide_places_verified = (
+                binding != expected and getattr(self.repository, 'is_mod_guide', False) is True
+                and guide_only_locations(db, metadata, getattr(self.repository, 'guide_dataset_id', None))
+            )
+            if not matches_catalog_binding(binding, expected, guide_places_verified=guide_places_verified):
                 db.close()
                 logging.getLogger(__name__).info('Prepared catalog version changed; rebuilding from the selected repository')
                 return False
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
             if not {'entity', 'facet', 'acquisition', 'numeric_row', 'member'} <= tables:
                 raise ValueError('incomplete catalog projection')
-            metadata = payload['metadata']
             if set(metadata) != set(PROJECTION_FIELDS) or not all(isinstance(v, dict) for v in metadata.values()):
                 raise ValueError('invalid catalog projection metadata')
             for field in PROJECTION_FIELDS:
@@ -687,22 +785,72 @@ class CatalogService:
             for cid, values in variants.items()
         })
 
-    def _name_matches(self, query: str) -> dict[str, str | None]:
-        needle = query.strip().casefold()
-        found: dict[str, str | None] = {}
-        aliases = getattr(self.repository, "aliases_for_entity", None)
-        for eid, title in self.article_names.items():
-            name_en = self.article_names_en[eid]
-            if (needle in title.casefold() or needle in (name_en or "").casefold()
-                    or matches_guide_title(eid, title, name_en, needle, aliases)):
-                found[eid] = None
-        # Old projections fold case and append location hints. Use them to narrow
-        # candidates, then require one real name to contain the entire fragment.
+    def _matching_place_titles(self, query: str, *, all_terms: bool = False) -> set[str]:
+        key = normalize_query(query)
+        terms = key.split() if all_terms else (key,)
+        return {
+            cid for cid, titles in self._place_titles.items()
+            if key and all(any(term in title for title in titles) for term in terms)
+        }
+
+    def public_search_members(
+        self, query: str, *, all_terms: bool = False, released: bool = False,
+    ) -> frozenset[str] | None:
+        """Restrict location hits, including folded members, before ranking and facet relaxation."""
+        if self._non_place_members is None:
+            return None
+        places = self._matching_place_titles(query, all_terms=all_terms)
+        if released and not all_terms:
+            # A verified release can answer a question naming several articles.
+            # Admit only complete, delimited catalogue titles, never aliases or hints.
+            text = f" {normalize_query(query)} "
+            places.update(
+                cid for cid, titles in self._place_titles.items()
+                if any(title and f" {title} " in text for title in titles)
+            )
+        if not places:
+            return self._non_place_members
+        return self._non_place_members.union(member for cid in places for member in self.member_ids[cid])
+
+    def _public_browse_ids(self, query: str) -> frozenset[str]:
+        # Stored entity.names includes local aliases and bilingual geographic hints.
         conn, ctx = self._conn_context()
         with ctx:
-            candidates = {row[0] for row in conn.execute(
-                "SELECT id FROM entity WHERE instr(names, ?) > 0", (needle,),
-            ) if row[0] not in found}
+            others = {row[0] for row in conn.execute(
+                "SELECT id FROM entity WHERE type <> 'location' AND instr(names, ?) > 0", (query.strip().casefold(),)
+            ) if row[0] not in self._place_titles}
+        return frozenset(others | self._matching_place_titles(query))
+
+    def _name_matches(self, query: str, *, public_places: bool = False) -> dict[str, str | None]:
+        needle = _literal_name(query.strip())
+        numbered = re.compile(re.escape(needle) + r"(?!\d)") if re.search(r"\+\s*\d+$", needle) else None
+
+        def matches(name: str) -> bool:
+            key = _literal_name(name)
+            return needle in key and (not numbered or numbered.search(key) is not None)
+
+        found: dict[str, str | None] = {}
+        aliases = getattr(self.repository, "aliases_for_entity", None)
+        # Projected names can contain location hints. Use them only to narrow
+        # candidates, then require one actual title or alias to match in full.
+        if self._name_candidates is None:
+            conn, ctx = self._conn_context()
+            with ctx, self._name_lock:
+                if self._name_candidates is None:
+                    self._name_candidates = {
+                        eid: _literal_name(names) for eid, names in conn.execute("SELECT id,names FROM entity")
+                    }
+        candidates = set()
+        for eid, title in self.article_names.items():
+            name_en = self.article_names_en[eid]
+            if matches(title) or matches(name_en or ""):
+                found[eid] = None
+            elif public_places and eid in self._place_titles:
+                continue
+            elif matches_guide_title(eid, title, name_en, needle, aliases):
+                found[eid] = None
+            elif needle in self._name_candidates[eid]:
+                candidates.add(eid)
         if not candidates:
             return found
         with self._name_lock:
@@ -710,7 +858,7 @@ class CatalogService:
                 self._load_name_variants(missing)
             for eid in candidates:
                 for name in self._name_variants[eid]:
-                    if needle in name.casefold():
+                    if matches(name):
                         found[eid] = name
                         break
         return found
@@ -730,7 +878,8 @@ class CatalogService:
             return column + ' IN (' + ','.join('?' for _ in values) + ')'
 
         def facet_match(kind: str, values: list[str]) -> str:
-            if self.uses_guide_traits and kind in {"weapon_type", "armor_slot"}:
+            if ((kind == "armor_slot" and self._corrected_armor_slots)
+                    or (self.uses_guide_traits and kind in {"weapon_type", "armor_slot"})):
                 buckets = self._inv_facet[kind]
                 ids = set().union(*(buckets.get(value, ()) for value in values))
                 args.append(json.dumps(sorted(ids)))
@@ -834,7 +983,10 @@ class CatalogService:
         methods = request.acquisition_types if skip_dim != "acquisition_types" else []
         if regions or methods:
             if (self._guide_acquisitions or (self._corrected_exchanges and 'remembrance_exchange' in methods)
-                    or ((not methods or "boss_reward" in methods) and active_repairs(self.repository) is not None)):
+                    or (not self._corrected_quest_regions.isdisjoint(regions)
+                        and (not methods or "quest_reward" in methods))
+                    or ((not methods or not _REPAIRED_METHODS.isdisjoint(methods) or (regions and "merchant" in methods))
+                        and active_repairs(self.repository) is not None)):
                 matches = self._acquisition_matches(regions, methods)
                 clauses.append('e.id IN (SELECT value FROM json_each(?))')
                 args.append(json.dumps(sorted(matches)))
@@ -991,23 +1143,103 @@ class CatalogService:
             cur.intersection_update(self._acquisition_matches(regs, mets))
         return cur
 
-    def _acquisition_buckets(
-        self, *, by_region: bool,
-    ) -> tuple[dict[str, frozenset[str]], dict[str, dict[str, frozenset[str]]]]:
+    def _move_pickups(
+        self, updates: Mapping[str, dict[str, Any]], withheld: Collection[tuple[str, str]],
+        flat: dict[str, frozenset[str]],
+        paired: dict[str, dict[str, frozenset[str]]], *, by_region: bool,
+    ) -> None:
+        by_owner: dict[tuple[str, str], list[str | None]] = defaultdict(list)
+        for member, region in withheld:
+            owner = self.article_for_member(member)
+            if owner:
+                by_owner[owner, REGION_ALIASES.get(region, region)].append(None)
+        for key, row in updates.items():
+            method = row.get("acquisition_type")
+            if (row.get("build_id") != self.build_id or row.get("acquisition_id") != key
+                    or method not in _CORRECTED_PICKUP_METHODS or not acquisition_evidence(row)):
+                continue
+            owner = self.article_for_member(row.get("entity_id", ""))
+            if owner:
+                region = row.get("region")
+                by_owner[owner, REGION_ALIASES.get(region, region) or ""].append(method)
+
+        # Batch changes by bucket so many rows of one article still contribute a single hit.
+        changes: dict[tuple[str, str | None], set[str]] = defaultdict(set)
+        moved: Counter[str] = Counter()
+        for (owner, region), methods in by_owner.items():
+            count = self._pickup_counts[owner, region]
+            if len(methods) > count:
+                continue
+            if region:
+                if len(methods) == count:
+                    changes["pickup", region].add(owner)
+                for method in methods:
+                    if method:
+                        changes[method, region].add(owner)
+            if not by_region:
+                moved[owner] += len(methods)
+                for method in methods:
+                    if method:
+                        changes[method, None].add(owner)
+        for owner, count in moved.items():
+            if count == self._pickup_counts[owner, None]:
+                changes["pickup", None].add(owner)
+
+        for (method, region), owners in changes.items():
+            if region is None:
+                index, key = flat, method
+            else:
+                first, key = (region, method) if by_region else (method, region)
+                index = paired[first] = paired.get(first, {}).copy()
+            current = index.get(key, frozenset())
+            index[key] = current - owners if method == "pickup" else current | owners
+
+    def _acquisition_buckets(self, *, by_region: bool) -> _AcquisitionBuckets:
         flat, paired = ((self._inv_acq_region, self._inv_acq_by_region) if by_region
                         else (self._inv_acq_method, self._inv_acq_by_method))
         plan = active_repairs(self.repository)
         if plan is None:
             return flat, paired
+        revision = repair_revision(self.repository)
+        with self._cache_lock:
+            cached = self._repaired_acquisitions.get(by_region)
+            if cached is not None and cached[0] == revision:
+                return cached[1]
 
-        # The catalogue stores distinct article/region/method memberships. Each
-        # displaced owner still has an independent reward in the same region.
-        # Extend only this read's buckets, preserving every original membership.
+        # Each direction keeps one read-only view per current revision.
         flat, paired = flat.copy(), paired.copy()
-        for key, row in plan.by_id.items():
+        if plan.method_updates or plan.withheld_pickups:
+            self._move_pickups(plan.method_updates, plan.withheld_pickups.values(), flat, paired, by_region=by_region)
+        # Withholding a method alone leaves its region intact. Count only fully excluded pickup rows.
+        withdrawn: Counter[tuple[str, str]] = Counter()
+        if by_region:
+            for key in plan.withheld_pickups.keys() & plan.excluded:
+                member, region = plan.withheld_pickups[key]
+                if region and (owner := self.article_for_member(member)):
+                    withdrawn[owner, REGION_ALIASES.get(region, region)] += 1
+        # The reviewed shops retain their method elsewhere. A different method can still support the region.
+        for member, region in plan.removed_merchant_regions:
+            owner = self.article_for_member(member)
+            if owner is None or self.member_ids[owner] != (member,):
+                continue
+            region = REGION_ALIASES.get(region, region)
+            first, second = (region, "merchant") if by_region else ("merchant", region)
+            links = paired.get(first, {})
+            if owner not in links.get(second, ()):
+                continue
+            paired[first] = {**links, second: links[second] - {owner}}
+            if by_region:
+                withdrawn.setdefault((owner, region), 0)
+        for (owner, region), count in withdrawn.items():
+            if (count == self._pickup_counts[owner, region] and (owner, region) not in self._untyped_regions
+                    and not any(owner in members for members in paired[region].values())):
+                flat[region] = flat[region] - {owner}
+        # Add only supported destinations. Unlocated menus still count towards the merchant method.
+        for key, row in (plan.by_id | plan.merchant_updates).items():
             region, method = row.get("region"), row.get("acquisition_type")
+            expected = "merchant" if key in plan.merchant_updates else "boss_reward"
             if (row.get("build_id") != self.build_id or row.get("acquisition_id") != key
-                    or method != "boss_reward" or not region or not acquisition_evidence(row)):
+                    or method != expected or not region or not acquisition_evidence(row)):
                 continue
             owner = self.article_for_member(row.get("entity_id", ""))
             if owner is None:
@@ -1017,7 +1249,10 @@ class CatalogService:
             flat[first] = flat.get(first, frozenset()) | {owner}
             links = paired.get(first, {})
             paired[first] = {**links, second: links.get(second, frozenset()) | {owner}}
-        return flat, paired
+        result = (flat, paired)
+        with self._cache_lock:
+            self._repaired_acquisitions[by_region] = revision, result
+        return result
 
     def _acquisition_matches(self, regions: Collection[str], methods: Collection[str]) -> set[str]:
         index, paired = self._acquisition_buckets(by_region=bool(regions))
@@ -1309,23 +1544,63 @@ class CatalogService:
             rows = conn.execute('SELECT id FROM entity e' + where, args).fetchall()
         return frozenset(member for row in rows for member in self.member_ids[row['id']])
 
-    def browse(self, request: CatalogQuery) -> dict[str, Any]:
+    def names_for_browse(self, sort: str) -> Iterator[dict[str, Any]]:
+        """Read only catalogue identities, without gallery priority or private search fields."""
+        if self._closed:
+            return
+        for row in self._orders["name_asc" if sort == "default" else sort]:
+            eid = row["id"]
+            yield {
+                "id": eid, "name": row["name"], "type": row["type"], "dlc": row["dlc"],
+                "name_en": self.article_names_en[eid], "types": list(self.article_types[eid]),
+            }
+
+    def nearby_articles(self, article: str, request: CatalogQuery) -> Iterator[dict[str, Any]]:
+        """Alternate next and previous matches in name order, independent of gallery paging."""
+        if self._closed or article not in self.article_names:
+            return
+        matches = self._matching_canonical_ids(request)
+        if article not in matches or len(matches) < 2:
+            return
+        rows = self._sorted_rows
+        index = bisect_left(rows, (self.article_names[article], article), key=lambda row: (row["name"], row["id"]))
+        if index == len(rows) or rows[index]["id"] != article:
+            return
+
+        def walk(indices: range) -> Iterator[dict[str, Any]]:
+            for i in indices:
+                row = rows[i]
+                if row["id"] in matches:
+                    yield {**row, "name_en": self.article_names_en.get(row["id"])}
+
+        after = walk(range(index + 1, len(rows)))
+        before = walk(range(index - 1, -1, -1))
+        for pair in zip_longest(after, before):
+            for item in pair:
+                if item is not None:
+                    yield item
+
+    def browse(
+        self, request: CatalogQuery, *, title_ids: frozenset[str] | None = None, public_places: bool = False,
+    ) -> dict[str, Any]:
         numeric_ids = self._numeric_ids(request) if request.numeric_conditions else None
         matches: dict[str, str | None] = {}
         base_ids = None
-        if request.name_only and request.query.strip():
-            matches = self._name_matches(request.query)
-            base_ids = frozenset(matches)
-            request = request.model_copy(update={"query": ""})
-            all_id_set = self._matching_canonical_ids(request, numeric_ids=numeric_ids, base_canonical_ids=base_ids)
-        elif not request.query.strip():
-            eff_base = self._numeric_canonical_ids(request, numeric_ids) if numeric_ids is not None else None
-            all_id_set = self._matching_canonical_ids_mem(request, base_canonical_ids=eff_base)
-        else:
-            where, args = self._predicates(request, numeric_ids=numeric_ids)
-            conn, ctx = self._conn_context()
-            with ctx:
-                all_id_set = {row[0] for row in conn.execute('SELECT id FROM entity e' + where, args)}
+        if public_places and self._place_titles and title_ids is None and request.query.strip() and not request.name_only:
+            if request.require_all_terms:
+                # A separately released reader may search approved non-location text.
+                places = self._matching_place_titles(request.query, all_terms=True)
+                base_ids = self._all_entity_ids.difference(self._place_titles).union(places)
+            else:
+                title_ids = self._public_browse_ids(request.query)
+        if title_ids is not None or (request.name_only and request.query.strip()):
+            if title_ids is None:
+                matches = self._name_matches(request.query, public_places=public_places)
+                base_ids = frozenset(matches)
+            else:
+                base_ids = self._all_entity_ids & title_ids
+            request = request.model_copy(update={"query": "", "require_all_terms": False})
+        all_id_set = self._matching_canonical_ids(request, numeric_ids=numeric_ids, base_canonical_ids=base_ids)
         total = len(all_id_set)
         order = self._orders[request.sort]
         end = request.offset + request.limit
@@ -1375,7 +1650,7 @@ class CatalogService:
                             'disambiguation_hint': self.article_disambiguation[r['id']].get('zh'),
                             'disambiguation_hint_en': self.article_disambiguation[r['id']].get('en'),
                         }
-                        if r['id'] in self.article_disambiguation
+                        if r['id'] in self.article_disambiguation and not (public_places and r['id'] in self._place_titles)
                         else {}
                     ),
                     **({'mod_diff': self.mod_diff_statuses[r['id']]} if r['id'] in self.mod_diff_statuses else {}),

@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CatalogSummary, DatasetChoice } from "./api/types";
 import { datasetCoverageButton } from "./dataset-coverage";
-import { setLocale } from "./i18n";
+import { ACQUISITION_LABELS_EN, setLocale } from "./i18n";
 import { resolveRoute } from "./router";
+import { LABELS } from "./search/catalog";
 import { parseSearchState } from "./search/state";
 
 const summary: CatalogSummary = {
@@ -40,43 +41,95 @@ afterEach(() => {
 });
 
 describe("catalog coverage", () => {
-  it("sums available catalog totals per selected library without adding roles, cards or overlapping categories", () => {
+  it.each(["zh", "en"] as const)("distinguishes quest clues and mixed drops while preserving acquisition links in %s", locale => {
+    setLocale(locale, false);
+    const keys = Object.keys(ACQUISITION_LABELS_EN).filter(key => Object.hasOwn(LABELS, key)
+      && key !== "unknown" && key !== "author_guide");
+    const acquisition_types = keys.map((value, index) => ({ value, count: index + 1 }));
+    const { dialog } = mount([{ ...base, catalog_summary: { ...summary, facets: { acquisition_types } } }]);
+    const links = [...dialog.querySelectorAll<HTMLAnchorElement>(".dataset-coverage__routes a")];
+    expect(links.map(link => link.hash)).toEqual(keys.map(key => `#/search?acquisition_types=${key}`));
+    const labels = locale === "en" ? ACQUISITION_LABELS_EN : LABELS;
+    const clue = locale === "en" ? "Quest clues" : "支线获取线索";
+    const drop = locale === "en" ? "Enemy or NPC drop" : "敌人或 NPC 掉落";
+    expect(keys).toContain("quest_reward");
+    expect(keys).toContain("enemy_drop");
+    for (const [i, { value }] of acquisition_types.entries()) {
+      const label = value === "quest_reward" ? clue : value === "enemy_drop" ? drop : labels[value]!;
+      expect(links[i]!.textContent).toBe(label);
+      expect(links[i]!.getAttribute("aria-label")).toBe(`${locale === "en" ? "Base Game" : "游戏原版"} · ${label}`);
+    }
+  });
+
+  it("deduplicates the selection and offers every available catalog without a rollup or overlapping counts", () => {
     const choices = Array.from({ length: 10 }, (_, i) => ({
       ...mod, id: `lib-${i}`, available: i !== 9, capabilities: { icon_search: i % 3 === 0 },
       catalog_summary: { ...summary, total: 1000, category_counts: { all: 1000, weapons: 750, items: 500 } },
     }));
     const { dialog } = mount([...choices, choices[1]!]);
     expect(dialog.querySelectorAll("section")).toHaveLength(10);
-    const metrics = [...dialog.querySelectorAll(".dataset-coverage__metric")].map(el => el.textContent);
-    expect(metrics).toEqual(["词条9,000", "带图117", "可用库9/10", "已启用搜图3"]);
+    expect(dialog.querySelector(".dataset-coverage__summary, .dataset-coverage__metric, .dataset-coverage__note")).toBeNull();
+    expect(dialog.querySelector(".dataset-coverage__header")?.children).toHaveLength(3);
     expect(dialog.querySelectorAll("section a[href*='illustrated=1']")).toHaveLength(9);
-    expect(dialog.querySelector(".dataset-coverage__note")?.textContent).toContain("同名词条不合并");
+    expect(dialog.querySelectorAll("section a[href*='category=weapons']")).toHaveLength(9);
+    expect(dialog.querySelectorAll("section a[href*='category=items']")).toHaveLength(9);
+    expect([...dialog.querySelectorAll(".dataset-coverage__status")].map(el => el.textContent))
+      .toEqual(choices.map(item => !item.available ? "暂不可用" : item.capabilities.icon_search ? "可搜图" : "可用"));
+    expect(dialog.textContent).not.toMatch(/9,000|1,?000|750|500|已统计|合计|已整理/);
   });
 
-  it("reports coverage for incomplete totals separately and never substitutes card counts or invalid icon totals", () => {
+  it("never substitutes card counts or invalid icon totals for actionable catalog links", () => {
     const missing = { ...mod, catalog_summary: undefined };
     const invalid = { ...base, id: "unknown", catalog_summary: { ...summary, illustrated: 43 } };
     const { dialog } = mount([base, invalid, missing]);
-    const metrics = [...dialog.querySelectorAll(".dataset-coverage__metric")].map(el => el.textContent);
-    expect(metrics).toEqual(["词条84已统计 2 库", "带图13已统计 1 库", "可用库3/3", "已启用搜图未提供"]);
-    expect(dialog.querySelector('[data-dataset="unknown"]')?.textContent).toContain("带图数未提供");
+    expect(dialog.querySelector(".dataset-coverage__summary, .dataset-coverage__partial, .dataset-coverage__cards")).toBeNull();
+    expect(dialog.textContent).not.toMatch(/未提供|已统计|张资料卡|词条数/);
+    expect(dialog.querySelector('[data-dataset="eldenring"] a[href*="illustrated"]')?.textContent).toBe("浏览带图");
     expect(dialog.querySelector('[data-dataset="unknown"] a[href*="illustrated"]')).toBeNull();
-    expect(dialog.querySelector('[data-dataset="clever-guide"]')?.textContent).toContain("12 张资料卡");
+    expect(dialog.querySelector('[data-dataset="unknown"] a')?.textContent).toBe("全部词条");
+    expect(dialog.querySelector('[data-dataset="clever-guide"] a')).toBeNull();
+    expect(dialog.querySelector('[data-dataset="clever-guide"] .dataset-coverage__edition')?.textContent).toContain("精选图鉴");
   });
 
-  it("distinguishes a confirmed zero from unknown counters and omits the rollup in a single catalog", () => {
+  it("shows the available actions for zero or missing icon coverage without leaving an empty row", () => {
     setLocale("en", false);
     const missing = { ...base, capabilities: { icon_search: false }, catalog_summary: undefined };
     const { dialog } = mount([missing, { ...mod, catalog_summary: undefined }]);
-    expect(dialog.querySelector(".dataset-coverage__summary")?.textContent)
-      .toBe("EntriesUnknownWith iconsUnknownAvailable2/2Icon search enabledUnknown");
+    expect(dialog.querySelector(".dataset-coverage__summary, .dataset-coverage__totals, a, details")).toBeNull();
+    expect(dialog.textContent).not.toMatch(/Unknown|unavailable|curated cards/i);
     const empty = mount([missing, { ...mod, capabilities: { icon_search: false } }]);
-    expect(empty.dialog.querySelector(".dataset-coverage__summary")?.textContent)
-      .toContain("With icons0from 1 of 2Available2/2Icon search enabled0");
+    expect(empty.dialog.querySelector(".dataset-coverage__summary, .dataset-coverage__number")).toBeNull();
+    expect(empty.links.map(a => a.textContent)).toContain("All entries");
+    expect(empty.links.every(a => a.closest("section")?.dataset.dataset === mod.id && !a.hash.includes("illustrated"))).toBe(true);
     expect(mount([base]).dialog.querySelector(".dataset-coverage__summary")).toBeNull();
   });
 
-  it("links the registry's distinct acquisition count and each route to exact filters within the same selection", () => {
+  it.each([0, -1, NaN, 0.5])("keeps library identity but no dummy counters or shortcuts for a total of %s", total => {
+    const { dialog } = mount([{ ...base, catalog_summary: { ...summary, total } }]);
+    expect(dialog.querySelector("h3")?.textContent).toBe("游戏原版");
+    expect(dialog.querySelector(".dataset-coverage__edition")?.textContent).toBe("1.17.1 · 部分收录");
+    expect(dialog.querySelector("section")?.childElementCount).toBe(1);
+    expect(dialog.querySelector("a, details, .dataset-coverage__totals")).toBeNull();
+  });
+
+  it.each(["zh", "en"] as const)("keeps the restricted catalog version and category routes despite stale media and sources in %s", locale => {
+    setLocale(locale, false);
+    const en = locale === "en";
+    const { dialog, links } = mount([{ ...mod,
+      capabilities: { catalog_names_only: true, icon_search: true },
+      mod_collection: { ...mod.mod_collection!, items: summary.total },
+      catalog_summary: { ...summary, facets: { ...summary.facets, acquisition_types: [{ value: "pickup", count: 8 }] } },
+    }]);
+    expect(dialog.querySelector(".dataset-coverage__edition")?.textContent).toBe(en
+      ? "26.2 · Catalog 2026-12-26 · Names & categories only" : "26.2 · 目录 2026-12-26 · 仅名称与分类");
+    expect(dialog.querySelector(".dataset-coverage__status")?.textContent).toBe(en ? "Available" : "可用");
+    expect(dialog.querySelector("summary")?.textContent).toBe(en ? "Browse by category" : "按分类浏览");
+    expect(links.map(link => link.hash)).toEqual(["#/search", "#/search?category=weapons", "#/search?category=items"]);
+    expect(links[0]!.textContent).toBe(en ? "All entries" : "全部词条");
+    expect(dialog.querySelector(".dataset-coverage__value, .dataset-coverage__cards, .dataset-coverage__number")).toBeNull();
+  });
+
+  it("links the verified acquisition union and each route to exact filters within the same selection", () => {
     setLocale("en", false);
     history.replaceState({}, "", "/ui/?dataset=eldenring&datasets=eldenring,clever-guide&lang=en#/search?show=clever-guide&q=old");
     const curated: DatasetChoice = { ...mod, mod_collection: { ...mod.mod_collection!, items: summary.total },
@@ -85,9 +138,10 @@ describe("catalog coverage", () => {
       ] } } };
     const { dialog } = mount([base, curated]);
     const row = dialog.querySelector('[data-dataset="clever-guide"]')!;
-    expect(row.textContent).not.toContain("42 curated cards");
+    expect(row.textContent).not.toContain("curated cards");
     const filtered = [...row.querySelectorAll<HTMLAnchorElement>('a[href*="acquisition_types="]')];
-    expect(filtered.map(a => a.textContent)).toEqual(["Acquisition notes8", "Pickup7", "Merchant6"]);
+    expect(filtered.map(a => a.textContent)).toEqual(["Acquisition notes", "Pickup", "Merchant"]);
+    expect(filtered.map(a => a.getAttribute("aria-label"))).toEqual(["Clever · Acquisition notes", "Clever · Pickup", "Clever · Merchant"]);
     expect(filtered.map(link => {
       const url = new URL(link.href);
       expect(url.searchParams.get("datasets")).toBe("eldenring,clever-guide");
@@ -99,7 +153,7 @@ describe("catalog coverage", () => {
     })).toEqual([["merchant", "pickup"], ["pickup"], ["merchant"]]);
   });
 
-  it("keeps a reported note count as text when acquisition facets are incomplete, conflicting or unsupported", () => {
+  it("keeps only verified individual routes when acquisition facets are incomplete, conflicting or unsupported", () => {
     const partial: DatasetChoice = { ...mod, mod_collection: { ...mod.mod_collection!, items: summary.total },
       catalog_summary: { ...summary, facets: { acquisition_types: [
         { value: "pickup", count: 2 }, { value: "pickup", count: 5 }, { value: "chest", count: 3 },
@@ -107,11 +161,24 @@ describe("catalog coverage", () => {
         { value: "enemy_drop", count: 100 }, { value: "pickup&show=elsewhere", count: 1 },
       ] } } };
     const { dialog } = mount([partial]);
-    expect(dialog.querySelector(".dataset-coverage__totals")?.textContent).toContain("含获取说明8");
+    expect(dialog.textContent).not.toContain("含获取说明");
+    expect(dialog.querySelector(".dataset-coverage__number, .dataset-coverage__value")).toBeNull();
     const links = dialog.querySelectorAll<HTMLAnchorElement>('a[href*="acquisition_types="]');
     expect(links).toHaveLength(1);
     expect(links[0]!.hash).toBe("#/search?acquisition_types=chest");
-    expect(links[0]!.textContent).toBe("宝箱3");
+    expect(links[0]!.textContent).toBe("宝箱");
+  });
+
+  it.each([
+    [42, 43, 30], [42, 29, 30], [42, 25, 12], [42, 30.5, 30], [41, 31, 30],
+  ] as const)("retains individual routes but no invalid union for %i cards, %s notes and %i per source", (items, notes, count) => {
+    const { dialog } = mount([{ ...mod, mod_collection: { ...mod.mod_collection!, items, with_acquisition: notes },
+      catalog_summary: { ...summary, facets: { acquisition_types: [{ value: "pickup", count }, { value: "merchant", count }] } },
+    }]);
+    const routes = [...dialog.querySelectorAll<HTMLAnchorElement>('a[href*="acquisition_types="]')];
+    expect(routes.map(a => a.hash)).toEqual(["#/search?acquisition_types=pickup", "#/search?acquisition_types=merchant"]);
+    expect(dialog.textContent).not.toMatch(/含获取说明|张资料卡/);
+    expect(dialog.querySelector(".dataset-coverage__number, .dataset-coverage__value")).toBeNull();
   });
 
   it("jumps to registered datasets without changing selection, filtering or navigation", () => {
@@ -159,8 +226,11 @@ describe("catalog coverage", () => {
       "#/search?guide_roles=recipe_book", "#/search?guide_roles=ingredient",
       "#/search?guide_roles=fixed_art", "#/search?category=weapons", "#/search?category=items",
     ]);
-    expect(links.find(link => link.hash.includes("weapons"))?.textContent).toBe("盾牌9");
-    expect(links.find(link => link.hash.includes("fixed_art"))?.textContent).toBe("固定战技装备4");
+    expect(links.map(link => link.textContent)).toEqual([
+      "全部词条", "浏览带图", "制作配方", "制作笔记", "制作材料", "固定战技装备", "盾牌", "物品",
+    ]);
+    for (const link of links) expect(link.getAttribute("aria-label")).toBe(`游戏原版 · ${link.textContent}`);
+    expect(dialog.querySelector(".dataset-coverage__value, .dataset-coverage__number, .dataset-coverage__note")).toBeNull();
   });
 
   it("retains the original combination, owner and locale and focuses the chosen dataset only", () => {
@@ -178,23 +248,27 @@ describe("catalog coverage", () => {
       expect(link.hash).not.toMatch(/page\.|q=x/);
     }
     expect(links.some(link => link.hash === "#/search?illustrated=1&show=eldenring")).toBe(true);
-    expect(dialog.textContent).toContain("12 curated cards · 8 with acquisition notes");
+    expect(links.some(link => link.hash.includes("illustrated=1&show=clever-guide"))).toBe(false);
+    expect(dialog.querySelector('[data-dataset="clever-guide"] .dataset-coverage__edition')?.textContent)
+      .toBe("26.2 · Guide 2026-12-26 · Curated entries");
+    expect(dialog.textContent).not.toMatch(/curated cards|with acquisition notes|Totals count|may overlap/);
   });
 
-  it("distinguishes catalog counts, card counts, unavailable statistics and verified zeroes", () => {
+  it("preserves version, scope and unavailable guidance without inert statistics or empty controls", () => {
     const missing = { ...base, catalog_summary: undefined };
     const offline = { ...base, id: "offline", label: "离线库", available: false };
     const { dialog } = mount([mod, missing, offline]);
     const [curated, absent, disabled] = dialog.querySelectorAll("section");
-    expect(curated?.textContent).toContain("全部词条42");
-    expect(curated?.textContent).toContain("带图词条0");
-    expect(curated?.textContent).toContain("已整理 12 张资料卡，其中 8 张含获取说明");
-    expect(curated?.querySelector('a[href*="illustrated"]')).toBeNull();
-    expect(absent?.textContent).toContain("暂时无法统计词条数");
+    expect(curated?.querySelector("a")?.textContent).toBe("全部词条");
+    expect(curated?.querySelector(".dataset-coverage__edition")?.textContent).toBe("26.2 · 资料 2026-12-26 · 精选图鉴");
+    expect(curated?.querySelector('a[href*="illustrated"], a[href*="acquisition_types"]')).toBeNull();
+    expect(curated?.textContent).not.toMatch(/带图词条|张资料卡|含获取说明/);
+    expect(absent?.querySelector(".dataset-coverage__edition")?.textContent).toBe("1.17.1 · 部分收录");
+    expect(disabled?.querySelector<HTMLElement>(".is-offline")?.title).toContain("请稍后重试");
     expect(disabled?.textContent).toContain("暂不可用");
     for (const row of [absent, disabled]) {
-      expect(row?.textContent).not.toContain("带图词条0");
-      expect(row?.querySelector("a,details")).toBeNull();
+      expect(row?.childElementCount).toBe(1);
+      expect(row?.querySelector("a, details, .dataset-coverage__totals")).toBeNull();
     }
   });
 
@@ -202,7 +276,8 @@ describe("catalog coverage", () => {
     const { links, dialog } = mount([{ ...mod, capabilities: { catalog: false },
       mod_collection: { items: 12, illustrated: 0, with_facts: 11 } }]);
     expect(links).toHaveLength(0);
-    expect(dialog.textContent).toContain("12 张资料卡");
+    expect(dialog.querySelector(".dataset-coverage__edition")?.textContent).toContain("精选图鉴");
+    expect(dialog.querySelector(".dataset-coverage__totals, .dataset-coverage__cards")).toBeNull();
     expect(dialog.textContent).not.toContain("含获取说明");
     expect(dialog.querySelector("details")).toBeNull();
   });
@@ -222,7 +297,11 @@ describe("catalog coverage", () => {
     trigger.click();
     const follow = vi.fn((event: MouseEvent) => event.preventDefault());
     host.addEventListener("click", follow, { once: true });
-    host.querySelector<HTMLElement>("dialog a strong")!.click();
+    const link = host.querySelector<HTMLAnchorElement>("dialog a")!;
+    const child = document.createElement("span");
+    child.textContent = link.textContent;
+    link.replaceChildren(child);
+    child.click();
     expect(follow).toHaveBeenCalledOnce();
     expect(document.querySelector("dialog")).toBeNull();
     trigger.click();

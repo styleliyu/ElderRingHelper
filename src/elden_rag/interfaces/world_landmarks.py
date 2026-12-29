@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import Field
 
 from elden_rag.application import API_SCHEMA_VERSION
+from elden_rag.application.map_loot import LootView
 from elden_rag.application.map_routes import (
     ACQUISITION_PATTERN, MAX_REGION_LENGTH, MAX_REGIONS, ItemType, MapQuery, Method, ScopeFilter, UnknownMapEntry,
 )
@@ -36,6 +37,7 @@ class _Filters(StrictModel):
     method: Method | None = None
     entity_type: ItemType | Literal["location"] | None = None
     scope: ScopeFilter = "all"
+    loot: LootView = "all"
     route_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     acquisition_id: str | None = Field(default=None, pattern=ACQUISITION_PATTERN)
 
@@ -64,7 +66,7 @@ def _parse(request: Request, schema: type[_Filters]) -> tuple[MapQuery, _Filters
         q=filters.q, entity_id=filters.entity_id, place_id=filters.place_id, region=filters.region,
         regions=tuple(filters.regions.split("|")) if filters.regions else None,
         method=filters.method, scope=filters.scope, entity_type=None if places_only else filters.entity_type,
-        location=filters.location, route_id=filters.route_id, acquisition_id=filters.acquisition_id,
+        location=filters.location, route_id=filters.route_id, acquisition_id=filters.acquisition_id, loot=filters.loot,
     ), filters
 
 
@@ -128,7 +130,7 @@ def install_world_landmarks(app: FastAPI) -> None:
         except _UNAVAILABLE:
             return _error(503)
 
-    @app.get("/v1/map/landmarks", response_model=WorldLandmarks, responses=_RESPONSES,
+    @app.get("/v1/map/landmarks", response_model=WorldLandmarks, response_model_exclude_unset=True, responses=_RESPONSES,
              openapi_extra=_parameters(_Filters))
     def landmarks(request: Request, response: Response):
         """All matching article references, including places without item routes."""

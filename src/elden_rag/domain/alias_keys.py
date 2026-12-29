@@ -1,10 +1,12 @@
-"""Ephemeral mention keys and spans over already normalized alias text."""
+"""Search keys for stored names and mention spans over normalized query text."""
 
 from __future__ import annotations
 
 import re
 from bisect import bisect_left
 from dataclasses import dataclass
+
+from elden_rag.domain.tokenization import normalize_text
 
 
 CJK_CHAR = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002FA1F]")
@@ -70,3 +72,13 @@ def compact_alias_key(text: str) -> str:
     if not CJK_CHAR.search(text):
         return text.replace(" ", "").translate(_APOSTROPHE)
     return alias_text(text).key
+
+
+def alias_lookup_key(value: str) -> str:
+    """Some Mod indexes preserve full-width punctuation in normalized_alias."""
+    return compact_alias_key(normalize_text(value))
+
+
+def name_lookup_key(value: str) -> str:
+    """Partial formal-name matching keeps title marks and ignores whitespace."""
+    return normalize_text(value).replace(" ", "")

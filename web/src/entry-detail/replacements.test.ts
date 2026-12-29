@@ -1,9 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
+import type { ApiClient } from "../api/client";
 import { fixtureEntryDetail } from "../api/fixtures";
 import type { EntryDetailResponse } from "../api/types";
 import { parseCompareSlots } from "../compare-state";
 import { setLocale } from "../i18n";
 import { entryHash, resolveRoute } from "../router";
+import { mountEntryDetailPage } from "./page";
 import { replacementLinks } from "./replacements";
 
 type Replacement = NonNullable<EntryDetailResponse["replacements"]>[number];
@@ -71,6 +73,59 @@ it("offers to add a guide from a single-library base page without changing the c
   expect(nav.querySelector("img, picture, svg")).toBeNull();
   expect(location.href).toBe(before);
   expect(writes).not.toHaveBeenCalled();
+});
+
+it("carries only the confirmed original configuration into a replacement comparison", async () => {
+  const weapon = (level: number) => {
+    const response = detail(base, [mod]);
+    response.sections = [{
+      kind: "weapon", availability: "available", source_refs: [], context: {},
+      data: { available_upgrade_levels: [0, 8, 9],
+        stats: [{ context: "shared", upgrade_level: level, affinity: "standard", weight: 5 }] },
+    }];
+    return response;
+  };
+  const entryDetail = vi.fn().mockResolvedValueOnce(weapon(8)).mockResolvedValueOnce(weapon(9))
+    .mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(weapon(0));
+  const host = document.createElement("main");
+  document.body.append(host);
+  const dispose = mountEntryDetailPage(host, {
+    api: { datasetId: base.dataset, entryDetail } as unknown as ApiClient, entityId: base.entity_id,
+    query: new URLSearchParams("context=shared&upgrade=8&affinity=standard"), navigate: vi.fn(), currentUrl: () => location.href,
+  });
+  try {
+    await vi.waitFor(() => expect(host.querySelector(".entry-replacement__compare")).not.toBeNull());
+    const check = (upgrade: number) => {
+      const route = resolveRoute(host.querySelector<HTMLAnchorElement>(".entry-replacement__compare")!.hash).route;
+      if (route.kind !== "compare") throw new Error("Expected comparison route");
+      expect(parseCompareSlots(route.query, base.dataset)).toEqual([
+        { dataset: base.dataset, id: base.entity_id, context: "shared", affinity: "standard", upgrade },
+        { dataset: mod.dataset, id: mod.entity_id },
+      ]);
+      expect(host.querySelector<HTMLAnchorElement>(".entry-replacement")!.hash).toBe(entryHash(mod.entity_id));
+    };
+    check(8);
+    const workshop = host.querySelector<HTMLDetailsElement>("#section-weapon > details.weapon-workshop")!;
+    if (!workshop.open) workshop.querySelector<HTMLElement>(":scope > summary")!.click();
+    const level = workshop.querySelector<HTMLInputElement>(".weapon-upgrade-selector input")!;
+    const change = (value: string) => {
+      level.value = value;
+      level.dispatchEvent(new Event("change"));
+    };
+    level.focus();
+    level.value = "9";
+    level.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    level.blur();
+    check(8);
+    await vi.waitFor(() => check(9));
+    expect(entryDetail).toHaveBeenCalledTimes(2);
+    change("0");
+    await vi.waitFor(() => expect(level.value).toBe("9"));
+    check(9);
+    change("0");
+    await vi.waitFor(() => check(0));
+    expect(entryDetail).toHaveBeenCalledTimes(4);
+  } finally { dispose(); host.remove(); }
 });
 
 it("attributes the version to the Mod while linking to the base game and preserving all selected libraries", () => {

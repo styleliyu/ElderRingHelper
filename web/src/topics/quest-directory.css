@@ -1,0 +1,27 @@
+.quest-tabs, .quest-directory-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .5rem 1.4rem;
+}
+.quest-tabs > * { padding-block: .35rem; border-bottom: 2px solid transparent; }
+.quest-tabs [aria-current] { color: var(--color-accent-strong); border-color: var(--color-accent); font-weight: 650; }
+.topic-index .topic-move[hidden] { display: none; }
+.quest-directory-title > h2 { flex: auto; }
+.quest-directory-stages { padding: 0; margin: 0; list-style: none; }
+.quest-directory-stages li {
+  --step-number: 4.6rem;
+  border-top: 1px solid var(--color-line);
+  padding-block: .75rem;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.quest-directory-stages a { display: inline-grid; grid-template-columns: var(--step-number) minmax(0,1fr); align-items: baseline; }
+.quest-directory-stages a span { color: var(--color-muted); font-size: .86rem; font-weight: 400; }
+.quest-directory-stages small { margin-inline-start: .75rem; color: var(--color-accent); white-space: nowrap; }
+.quest-directory-stages p { margin: .3rem 0 0 var(--step-number); max-width: 48em; }
+@container (max-width: 36rem) {
+  .quest-tabs { width: 100%; justify-content: space-between; gap: .3rem; }
+  .quest-directory-stages li { --step-number: 4rem; }
+  .quest-directory-stages p { margin-left: 0; }
+}

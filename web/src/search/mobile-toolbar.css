@@ -1,6 +1,7 @@
 /* Phone search only. Keep the controls in their original focus and scroll order. */
 @media (max-width: 36rem) {
   .app-shell--search .atlas-heading {
+    container: search-title / inline-size;
     min-height: 3rem;
     padding-block: .18rem;
     gap: .15rem;
@@ -19,6 +20,14 @@
     grid-template-columns: fit-content(57%) minmax(0, 1fr) auto;
   }
   .app-shell--search .atlas-heading__intro .page-title { min-width: 0; overflow-wrap: anywhere; }
+  @container search-title (max-width: 19rem) {
+    .app-shell--search .atlas-heading:not(.atlas-heading--multiple) .atlas-heading__intro {
+      grid-template-columns: 1fr auto;
+      gap: 0 .35rem;
+    }
+    .atlas-heading__intro .atlas-heading__meta { grid-row: 2; }
+    .atlas-heading__intro .dataset-coverage__trigger { grid-row: 1 / 3; grid-column: 2; }
+  }
   .app-shell--search .search-workspace { row-gap: .22rem; }
   .app-shell--search .search-primary { gap: .08rem; }
   .app-shell--search .search-options { gap: .1rem .25rem; }
@@ -39,6 +48,9 @@
     line-height: 1.28;
   }
   .app-shell--search .search-options .search-all-terms span { text-wrap: balance; }
+  @container search-input (max-width: 20rem) {
+    .app-shell--search .search-options:not(:has(.merchant-button)) .search-all-terms { flex-basis: 0; }
+  }
   @media (23rem < width <= 28rem) {
     .app-shell--search .search-options:has(.merchant-button) .search-actions .button { padding-inline: .2rem; }
   }
@@ -99,7 +111,6 @@
     min-width: 2.3rem;
     min-height: 2.3rem;
   }
-  .app-shell--search .search-results .count-badge { padding-inline: .3rem; }
   .app-shell--search .multi-heading .multi-counts { gap: .08rem .3rem; }
 
   .search-results > .results-header > h2 + .catalog-sort:has(option[value="default"]:checked) {
@@ -123,7 +134,6 @@
   .multi-search .multi-heading .multi-counts { grid-column: 1 / -1; }
   .multi-search .multi-heading :is(.catalog-sort, .multi-size) { width: 100%; }
 
-  /* Stack the progress under the total when the labels fit a single row. */
   @container multi-overview (min-width: 22rem) {
     .multi-search .multi-heading:lang(zh):has(.catalog-sort:not([hidden]) option[value="default"]:checked) {
       grid-template-columns: max-content minmax(0, 1fr) minmax(0, 1.08fr) auto;
@@ -135,24 +145,20 @@
     .multi-search .multi-heading:has(.catalog-sort[hidden] + .multi-size:not([hidden])) .multi-counts {
       display: grid;
       grid-column: auto;
-      grid-template-columns: auto auto;
       gap: 0 .2rem;
       line-height: 1.25;
     }
     .multi-search .multi-heading .multi-progress { grid-column: 1 / -1; line-height: 1.3; }
   }
 
-  /* Keep refresh beside the title and pair the count with the source version.
-     A merchant shortcut or missing caption still uses the flexible layout. */
-  .multi-results .multi-group__heading:has(.multi-group__info:not([hidden]) + .results-refresh) {
+  .multi-group[data-status="ready"] .multi-group__heading:has(.multi-group__info:not([hidden]) + .results-refresh) {
     display: grid;
     grid-template-columns: fit-content(40%) minmax(0, 1fr) auto;
-    grid-template-areas: "library count refresh" "library version refresh";
+    grid-template-areas: "library version refresh";
     column-gap: .48rem;
     line-height: 1.35;
   }
   .multi-group__heading .multi-group__title { grid-area: library; }
-  .multi-group__heading .multi-group__count { grid-area: count; }
   .multi-group__heading .multi-group__info { grid-area: version; line-height: 1.35; }
   .multi-group__heading .results-refresh { grid-area: refresh; min-height: 2.5rem; min-width: 2.5rem; }
 }

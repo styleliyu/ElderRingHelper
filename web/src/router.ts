@@ -5,6 +5,9 @@ export type TopicKey = import("./api/wiki-topics").TopicId | "collections";
 
 export type Route =
   | { kind: "home"; query: URLSearchParams }
+  | { kind: "boss-resistances"; query: URLSearchParams }
+  | { kind: "mod-changes"; query: URLSearchParams }
+  | { kind: "mod-replacements"; query: URLSearchParams }
   | { kind: "topic"; topic: TopicKey; query: URLSearchParams }
   | { kind: "map"; query: URLSearchParams }
   | { kind: "search"; query: URLSearchParams }
@@ -42,12 +45,47 @@ export function entryHash(entityId: string): string {
   return `#/entry/${encodeURIComponent(entityId)}`;
 }
 
+export function setEntryAnchor(query: URLSearchParams, anchor?: string) {
+  if (anchor !== "section-dataset-diff") query.delete("diff_kind");
+  for (const key of ["record", "relation", "skill", "edition", "mention", "enemy", "variant"]) query.delete(key);
+  if (anchor) query.set("anchor", anchor);
+  else query.delete("anchor");
+}
+
+function targetEdition(query: URLSearchParams, anchor: string) {
+  const build = query.get("edition");
+  if (query.get("anchor") !== anchor || query.getAll("anchor").length !== 1 || query.getAll("edition").length !== 1
+    || !build || !/^[A-Za-z0-9._-]{1,96}$/.test(build)) return;
+  return build;
+}
+
+export function bossMember(query: URLSearchParams, build: string) {
+  if (build && targetEdition(query, "section-enemy") === build && query.getAll("enemy").length === 1) {
+    if (query.has("variant") && (query.getAll("variant").length !== 1
+      || !/^(?:npc:\d+|phase:er:npc:\d+)$/.test(query.get("variant")!))) return;
+    return query.get("enemy") || undefined;
+  }
+}
+
+export function skillPairRecord(query: URLSearchParams) {
+  const build = targetEdition(query, "section-skill");
+  const ids = query.getAll("skill");
+  if (!build || ids.length !== 2 || ids[0] === ids[1] || query.has("record") || query.has("relation") || query.has("mention")
+    || !ids.every(id => /^er:skill:[1-9]\d{0,19}$/.test(id))) return;
+  return { ids: ids as [string, string], build };
+}
+
+export function relationRecord(query: URLSearchParams) {
+  const id = query.get("relation");
+  const build = targetEdition(query, "section-relations");
+  if (!build || query.getAll("relation").length !== 1 || !id || !/^rel:[A-Za-z0-9._:-]{1,188}$/.test(id)) return;
+  return { id, build };
+}
+
 export function acquisitionRecord(query: URLSearchParams) {
   const id = query.get("record");
-  const build = query.get("edition");
-  if (query.get("anchor") !== "section-acquisition" || query.getAll("record").length !== 1
-    || query.getAll("edition").length !== 1 || !id || !build
-    || !/^[A-Za-z0-9._:-]{1,192}$/.test(id) || !/^[A-Za-z0-9._-]{1,96}$/.test(build)) return;
+  const build = targetEdition(query, "section-acquisition");
+  if (!build || query.getAll("record").length !== 1 || !id || !/^[A-Za-z0-9._:-]{1,192}$/.test(id)) return;
   return { id, build };
 }
 
@@ -102,6 +140,9 @@ export function resolveRoute(hash: string): RouteResolution {
     }
   }
 
+  if (path === "/boss-resistances") return { route: { kind: "boss-resistances", query } };
+  if (path === "/mod-changes") return { route: { kind: "mod-changes", query } };
+  if (path === "/mod-replacements") return { route: { kind: "mod-replacements", query } };
   if (path === "/home") return { route: { kind: "home", query } };
   if (path === "/topic/remembrances") return { route: { kind: "topic", topic: "remembrances", query } };
   if (path === "/topic/quest-choices") return { route: { kind: "topic", topic: "quest-choices", query } };

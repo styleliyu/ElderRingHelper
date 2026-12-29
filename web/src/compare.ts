@@ -9,15 +9,21 @@ import {
 import { comparisonPicker } from "./compare-picker";
 import { comparisonPlanPanel } from "./compare-plan-panel";
 import { currentComparisonPlan } from "./compare-plans";
-import { attributeChecker } from "./compare-requirements";
-import { compareSlotsHash, type CompareSlot, type Slots } from "./compare-state";
+import { attributeChecker, trialPoints } from "./compare-requirements";
+import { startTrial, takeTrial } from "./trial-return";
+import { compareSlotsHash, setupParams, validSetup, type CompareSlot, type Slots } from "./compare-state";
 import { renderComparisonData, type ComparisonFilterState } from "./compare-table";
+import { wearableComparison } from "./compare-wearables";
+import { weaponOptionPanel } from "./compare-weapon-options";
+import { comparisonHandTrial, comparisonSetupLabel, confirmComparisonSetup, handConfig, shieldAshField } from "./compare-workshop";
 import { entryThumbnail } from "./components/entry-image";
 import { createStatePanel } from "./components/state-panel";
-import { statContext } from "./entry-detail/registry";
+import { statContext } from "./entry-detail/entry-summary";
 import { detailHash, serializeDetailState, toDetailRequestQuery, type DetailPageState } from "./entry-detail/state";
 import { datasetReferenceLabel, datasetVersion } from "./dataset-selection";
+import { readingIntent } from "./entry-reading";
 import { t } from "./i18n";
+import { sendWorkshopStats } from "./player-stats";
 import { entryLabel, readableEntryText } from "./saved-label";
 import { datasetComparisonHash, datasetHref } from "./router";
 import "./compare.css";
@@ -32,21 +38,31 @@ export {
 
 export interface MountComparisonOptions {
   slots: Slots;
+  translation?: ComparisonTranslation;
+  onTranslate?: (capture: () => ComparisonTranslation) => void;
   defaultDataset: string;
   datasets?: CompareDatasetChoice[];
   selectedDatasets?: string[];
   returnSearchHash?: string;
+  returnLink?: HTMLAnchorElement;
   onSlotsChange?: (slots: Slots, hash: string) => void;
   onSlotsRead?: (slots: Slots) => void;
 }
 
 type Side = 0 | 1;
 
+export interface ComparisonTranslation {
+  columns: readonly SlotLoad[];
+  filter: ComparisonFilterState;
+  anchor?: { index: number; key?: string; top: number };
+}
+
 interface SlotLoad {
   key: string;
   request?: AbortController;
   response?: EntryDetailResponse;
   failed?: boolean;
+  setupLost?: string;
 }
 
 const SIDES = [0, 1] as const;
@@ -67,8 +83,19 @@ function detailState(slot: CompareSlot, guide: boolean): DetailPageState {
   };
 }
 
+function comparisonEntryHref(slot: CompareSlot, guide: boolean): string {
+  const hash = detailHash(slot.id, detailState(slot, guide));
+  const setup = !guide && slot.setup && setupParams(slot);
+  return datasetHref(slot.dataset, setup && setup.size ? hash + "&" + setup + "&anchor=section-weapon" : hash);
+}
+
 function entryName(data: EntryDetailResponse): string {
   return entryLabel(data.entry.entity_id, data.entry.name_zh, data.entry.name_en);
+}
+
+function hasBuild(load?: SlotLoad): load is SlotLoad & { response: EntryDetailResponse } {
+  const build = load?.response?.build_id;
+  return typeof build === "string" && !!build.trim();
 }
 
 function confirmedIdentity(slot: CompareSlot, detail: EntryDetailResponse): boolean {
@@ -100,7 +127,8 @@ function displayVersion(choice?: CompareDatasetChoice, response?: EntryDetailRes
 }
 
 function copySlots(slots: Slots): Slots {
-  return [slots[0] ? { ...slots[0] } : null, slots[1] ? { ...slots[1] } : null];
+  const copy = (slot: CompareSlot | null) => slot && { ...slot, ...(slot.setup ? { setup: { ...slot.setup } } : {}) };
+  return [copy(slots[0]), copy(slots[1])];
 }
 
 export function mountComparison(host: HTMLElement, api: ApiClient, input: string[] | MountComparisonOptions): () => void {
@@ -133,6 +161,7 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     delete slot.affinity;
     delete slot.phase;
     delete slot.context;
+    delete slot.setup;
   }
   const datasets: [string, string] = [
     slots[0]?.dataset ?? defaultDataset,
@@ -140,18 +169,54 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
       && selected.includes(choice.id))?.id ?? defaultDataset,
   ];
   const loads: [SlotLoad, SlotLoad] = [{ key: "" }, { key: "" }];
+  const address = !legacy && location.hash.startsWith("#/compare?")
+    ? new URLSearchParams(location.hash.slice("#/compare?".length)) : undefined;
+  let pendingHash = SIDES.some(side => !slots[side]?.setup
+    && ["setup", "ash", "coating"].some(field => address?.has((side ? "r_" : "l_") + field)));
+  const checkingSetup = (side: Side) => {
+    const slot = slots[side];
+    return !!slot?.setup && (!loads[side].response || loads[side].key !== requestFor(slot).key);
+  };
+  function publish(changed = false): void {
+    if (legacy) return;
+    const next = copySlots(slots);
+    // A pending setup belongs to its request until the weapon and its effects agree.
+    for (const side of SIDES) if (checkingSetup(side)) delete next[side]?.setup;
+    const checking = SIDES.some(checkingSetup);
+    if (input.onSlotsChange && (changed || (pendingHash && !checking))) {
+      pendingHash = checking;
+      input.onSlotsChange(next, compareSlotsHash(next));
+    } else input.onSlotsRead?.(next);
+  }
   const requirements = attributeChecker();
+  const wearables = wearableComparison();
+  const workshop = weaponOptionPanel();
   let statFilter: ComparisonFilterState = {};
+  let translatedAnchor: ComparisonTranslation["anchor"];
+  let shieldFields: AbortController | undefined;
   let disposed = false;
   let restoreControl: string | undefined;
   let independent = false;
+  let returning = !legacy && history.state?.compareView;
+  const intent = returning?.side != null ? readingIntent() : undefined;
+  const identity = () => loads.every(hasBuild) && JSON.stringify(
+    loads.map(({ response }, i) => [slots[i]?.dataset, slots[i]?.id, response?.build_id, response?.data_version]),
+  );
+  function remember(side?: Side, link?: HTMLElement) {
+    const pair = !legacy && identity();
+    if (!pair) return;
+    const compareView = { pair, raw: statFilter.raw, independent, side, top: link?.getBoundingClientRect().top,
+      workshop: !workshop.panel.hidden && workshop.panel.open, trial: link?.classList.contains("comparison-trial") };
+    history.replaceState({ ...history.state, compareView }, "");
+  }
   let sharing = 0;
 
   const workbench = node("div", "compare-workbench");
   const nav = node("div", "compare-toolbar");
-  const back = node("a", "text-link", t("← 返回检索", "← Back to search"));
-  back.href = !legacy && input.returnSearchHash?.startsWith("#/search") ? input.returnSearchHash : "#/search";
-  const count = node("span", "compare-count");
+  const back = (!legacy && input.returnLink) || node("a", "text-link", t("← 返回检索", "← Back to search"));
+  if (legacy || !input.returnLink) {
+    back.href = !legacy && input.returnSearchHash?.startsWith("#/search") ? input.returnSearchHash : "#/search";
+  }
   function jumpTo(target: HTMLElement): void {
     target.tabIndex = -1;
     target.focus({ preventScroll: true });
@@ -163,6 +228,7 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
   const shareStatus = node("span", "muted");
   shareStatus.setAttribute("role", "status");
   const share = button(t("复制对比链接", "Copy link"), async () => {
+    if (SIDES.some(checkingSetup)) return;
     const request = ++sharing;
     const path = datasetHref(current, compareSlotsHash(slots));
     try {
@@ -196,14 +262,14 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     update();
     cards[0].select.focus();
   });
-  nav.append(back, count, jump, swap, clear, share, shareStatus);
+  nav.append(back, jump, swap, clear, share, shareStatus);
   const slotBar = node("div", "compare-workbench-slots");
   const controls = node("div", "comparison-controls");
   controls.hidden = true;
   const results = node("section", "compare-results");
   results.setAttribute("aria-live", "polite");
   if (!legacy) workbench.append(nav, slotBar);
-  workbench.append(controls, results);
+  workbench.append(controls, workshop.panel, results);
   host.replaceChildren(workbench);
 
   function groupConstraint(side: Side) {
@@ -211,7 +277,11 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
   }
 
   function choose(side: Side, slot: CompareSlot | null): void {
+    independent = false;
     statFilter = statFilter.baseline === undefined || statFilter.baseline === side ? {} : { baseline: statFilter.baseline };
+    const other = slots[side ? 0 : 1];
+    if (slot?.dataset === "eldenring" && other?.dataset === slot.dataset && !slot.context && other.context
+      && (slot.type === "armor" || slot.type === "talisman") && slot.type === other.type) slot.context = other.context;
     slots[side] = slot;
     cards[side].picker.reset();
     cards[side].picker.input.value = "";
@@ -283,6 +353,7 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     read: (slot, signal) => readDetail(slot, requestFor(slot).query, signal),
     apply: (plan, details) => {
       restoreControl = undefined;
+      independent = false;
       statFilter = {};
       for (const side of SIDES) {
         abort(side);
@@ -303,7 +374,7 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     nav.after(plans.panel);
   }
 
-  function renderCard(side: Side): void {
+  function renderCard(side: Side, settledSide?: Side): void {
     const { card, selectedBox, picker } = cards[side];
     const dataset = datasets[side];
     const choice = choicesById.get(dataset);
@@ -318,9 +389,12 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     picker.input.placeholder = constraint
       ? t("搜索" + compareGroupLabel(constraint), "Search " + compareGroupLabel(constraint))
       : t("输入名称，或点此浏览候选", "Type a name or browse entries");
+    // Keep the focused selection mounted when only the opposite request has settled.
+    if (slot && settledSide != null && side !== settledSide) return;
     card.dataset.source = dataset;
     card.dataset.filled = String(Boolean(slot));
     selectedBox.setAttribute("aria-busy", String(Boolean(request)));
+    const focused = settledSide === side && selectedBox.querySelector(":focus");
     selectedBox.replaceChildren();
     if (!slot) {
       const scope = constraint ? compareGroupLabel(constraint) : t("选择一件词条", "Choose an entry");
@@ -338,9 +412,14 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     if (failed) {
       meta.append(node("strong", "compare-slot-problem", t("无法读取对应词条", "Entry unavailable")));
       if (name) meta.append(node("small", "muted", name));
+    } else if (checkingSetup(side)) {
+      meta.append(node("span", "muted", t("正在核对工坊设置…", "Checking workshop settings…")));
     } else if (name) {
       const link = node("a", "compare-slot-card__title", name);
-      link.href = datasetHref(dataset, detailHash(slot.id, detailState(slot, isGuide(dataset))));
+      link.href = comparisonEntryHref(slot, isGuide(dataset));
+      link.onclick = e => {
+        if (!e.button && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) remember(side, link);
+      };
       meta.append(link);
     } else {
       meta.append(node("span", "muted", t("正在读取词条…", "Loading entry…")));
@@ -362,6 +441,10 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
       const subtitle = stat ? weaponConfiguration(response, slot, !version)
         : enemy ? enemyPhaseLabel(enemy, phase) : "";
       if (subtitle) meta.append(node("span", "compare-slot-context", subtitle));
+      const setupLabel = comparisonSetupLabel(slot, response);
+      if (setupLabel) meta.append(node("small", "muted", setupLabel));
+      if (loads[side].setupLost) meta.append(node("small", "compare-slot-problem",
+        "这档未能确认原" + loads[side].setupLost + "，已撤下。"));
     }
     selectedBox.append(meta);
     const actions = node("div", "compare-slot-actions");
@@ -375,6 +458,9 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     remove.setAttribute("aria-label", t("移除", "Remove ") + card.getAttribute("aria-label") + (name ? " · " + name : ""));
     actions.append(remove);
     selectedBox.append(actions);
+    if (focused && document.activeElement === document.body) {
+      (focused instanceof HTMLAnchorElement ? meta.querySelector("a") : remove)?.focus({ preventScroll: true });
+    }
   }
 
   function resetSettings(only?: Side): void {
@@ -384,9 +470,10 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
         delete slot.affinity;
         delete slot.context;
         delete slot.phase;
+        delete slot.setup;
       }
     }
-    update();
+    update(only === undefined ? "reset" : undefined);
   }
 
   function renderEmpty(): void {
@@ -434,23 +521,38 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     results.append(section);
   }
 
-  function render(): void {
+  function render(settledSide?: Side | "wearables"): void {
     if (disposed) return;
-    const [left, right] = slots;
-    const total = Number(Boolean(left)) + Number(Boolean(right));
-    count.textContent = t("已选 ", "Selected ") + total + " / 2";
-    swap.hidden = clear.hidden = total < 2;
-    jump.hidden = true;
-    share.hidden = !total;
-    plans?.describe();
-    if (!legacy) for (const side of SIDES) renderCard(side);
-    controls.hidden = true;
-    controls.replaceChildren();
-    results.replaceChildren();
     const loading = loads.some(state => state.request);
+    const failed = loads.some(state => state.failed);
+    const refreshing = Boolean(restoreControl && loading && !failed);
+    // Reserve only the results row. Focusing a rebuilt control forces layout before the table is ready.
+    if (refreshing && !results.style.minHeight) results.style.minHeight = results.offsetHeight + "px";
     results.setAttribute("aria-busy", String(loading));
+    controls.inert = refreshing;
+    draw(failed, settledSide);
+    if (!refreshing) results.style.minHeight = "";
+  }
 
-    if (loads.some(state => state.failed)) {
+  function draw(failed: boolean, settledSide?: Side | "wearables"): void {
+    shieldFields?.abort();
+    workshop.suspend(controls.inert);
+    const [left, right] = slots;
+    swap.hidden = clear.hidden = !left || !right;
+    jump.hidden = true;
+    share.hidden = !left && !right;
+    share.disabled = SIDES.some(checkingSetup);
+    plans?.describe();
+    if (!legacy && settledSide !== "wearables") for (const side of SIDES) renderCard(side, settledSide);
+    if (!controls.inert) {
+      controls.hidden = true;
+      controls.replaceChildren();
+    }
+    requirements.suspend();
+    results.replaceChildren();
+
+    if (failed) {
+      restoreControl = undefined;
       const message = node("p", "comparison-scope", t(
         "部分资料读取失败。可在对应一侧重试、替换或移除，另一侧的选择会保留。",
         "Some data could not be read. Retry, replace or remove the affected entry. The other side is preserved.",
@@ -464,6 +566,7 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
       return;
     }
     if (!left || !right) {
+      independent = false;
       const baseline = statFilter.baseline;
       statFilter = baseline !== undefined && slots[baseline] ? { baseline } : {};
       renderEmpty();
@@ -495,20 +598,72 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     }
     const pair: [CompareSlot, CompareSlot] = [left, right];
     const responses: [EntryDetailResponse, EntryDetailResponse] = [l, r];
-    jump.hidden = false;
     const guide = pair.some(slot => isGuide(slot.dataset)) || Boolean(l.mod_item || r.mod_item);
+    const vanilla = choicesById.get("eldenring");
+    const attackApi = group === "weapon" && !guide && pair.every(slot => slot.dataset === "eldenring")
+      && vanilla?.capabilities?.weapon_matrix === true ? client("eldenring") : undefined;
+    const gear = !legacy && !guide && (group === "armor" || group === "talisman")
+      && selected.includes("eldenring") && pair.every(slot => slot.dataset === "eldenring")
+      ? wearables.read(client("eldenring"), vanilla, selected, pair, responses, () => render("wearables"))
+      : undefined;
+    if (gear === "pending") {
+      results.setAttribute("aria-busy", "true");
+      results.append(node("p", "muted", t("正在读取装备效果…", "Loading equipment effects…")));
+      return;
+    }
+    const prior = returning?.pair && returning.pair === identity() ? returning : undefined;
+    returning = undefined;
+    if (prior) {
+      independent = prior.independent === true;
+      statFilter.raw = prior.raw === true;
+    }
+    jump.hidden = false;
     if (!guide) {
-      renderComparisonControls(controls, group, pair, responses, name => {
-        restoreControl = name;
-        update();
-      }, () => resetSettings(), independent, () => {
+      renderComparisonControls(controls, group, pair, responses, update, () => resetSettings(), independent, () => {
         independent = !independent;
+        remember();
         restoreControl = "independent";
         render();
       });
+      if (gear?.selectMode) {
+        controls.append(gear.selectMode(mode => {
+          for (const slot of pair) {
+            if (mode === "shared") delete slot.context;
+            else slot.context = mode;
+          }
+          update("wearable-mode");
+        }));
+        controls.hidden = false;
+      }
+      if (!legacy && attackApi && selected.includes("eldenring") && pair.every(slot => slot.type === "shield")
+        && l.build_id === r.build_id && l.data_version === r.data_version) {
+        const local = attackApi.localReader?.();
+        if (local?.datasetId === "eldenring") {
+          const request = shieldFields = new AbortController();
+          const focus = restoreControl;
+          void Promise.all(SIDES.map(side =>
+            shieldAshField(side, pair[side], responses[side], vanilla, local, request.signal, update).catch(() => undefined),
+          )).then(fields => {
+            if (request.signal.aborted || !controls.isConnected || local.datasetId !== "eldenring") return;
+            for (const field of fields) if (field) {
+              controls.insertBefore(field, controls.querySelector(".comparison-presets"));
+              controls.hidden = false;
+              const select = field.querySelector("select");
+              if (select && focus === select.dataset.compareControl && document.activeElement === document.body) {
+                select.focus({ preventScroll: true });
+              }
+            }
+          });
+        }
+      }
+      if (!legacy && attackApi && selected.includes("eldenring") && pair.every(slot => slot.type === "weapon")) {
+        const local = attackApi.localReader?.();
+        if (local) workshop.show(pair, responses, vanilla, local, update, restoreControl, prior?.workshop === true);
+      }
       if (group === "weapon" && responses.some(weaponStat)) {
         const raw = button(t("原始参数", "Raw parameters"), () => {
           statFilter.raw = !statFilter.raw;
+          remember();
           restoreControl = "raw";
           render();
         });
@@ -539,25 +694,38 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
         const thumb = entryThumbnail(responses[side].image, names[side], "compact", pair[side].dataset);
         if (thumb) row.append(thumb);
         const link = node("a", undefined, names[side]);
-        link.href = datasetHref(pair[side].dataset, detailHash(pair[side].id, detailState(pair[side], guide)));
+        link.dataset.compareSide = side ? "right" : "left";
+        link.href = comparisonEntryHref(pair[side], guide);
         row.append(link);
         headings.append(row);
       }
       results.append(headings);
     }
-    const checker = requirements.render(group, pair, responses, names);
+    const trialSignature = () => {
+      if (legacy || guide || disposed || !selected.includes("eldenring") || api.datasetId !== "eldenring"
+        || api.localReader?.()?.datasetId !== "eldenring" || !vanilla?.available
+        || l.build_id !== r.build_id || l.data_version !== r.data_version
+        || !SIDES.every(i => slots[i] === pair[i] && loads[i].response === responses[i]
+          && pair[i].dataset === "eldenring" && responses[i].profile === "local-full"
+          && responses[i].entry.entity_id === pair[i].id && !checkingSetup(i)
+          && (gear || (attackApi && handConfig(pair[i], responses[i], vanilla))))) return;
+      return JSON.stringify([identity(), compareSlotsHash(pair), pair.map(slot => slot.type), selected]);
+    };
+    const draft = prior?.trial ? takeTrial(api, trialSignature()) : undefined;
+    const checker = requirements.render(group, pair, responses, names, attackApi,
+      draft?.kind === "compare" ? draft.fields : undefined);
     if (checker) results.append(checker);
     renderComparisonData(results, responses, pair, names, group, guide, statFilter, () => {
       resetSettings();
       cards[isGuide(pair[0].dataset) ? 1 : 0].select.focus({ preventScroll: true });
-    });
+    }, gear);
     for (const header of results.querySelectorAll(".comparison-table thead")) {
       const columns = header.querySelectorAll("th");
       for (const side of SIDES) {
         const column = columns[side + 1]!;
         const choice = choicesById.get(pair[side].dataset);
         const version = displayVersion(choice, responses[side]);
-        const source = node("small", "comparison-source", labelFor(pair[side].dataset));
+        const source = node("small", "comparison-source", gear?.parts?.[side] ?? labelFor(pair[side].dataset));
         if (version) source.append(" · ", node("span", "comparison-version", version));
         const title = node("span", "comparison-name", entryName(responses[side]));
         const button = column.querySelector("button");
@@ -566,57 +734,125 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
           const config = weaponConfiguration(responses[side], pair[side]);
           if (config) column.append(node("small", "comparison-configuration", config));
         }
-        if (button) column.append(button);
+        const trial = gear?.trial(side, names[side])
+          ?? (!legacy && attackApi?.localReader?.()?.datasetId === "eldenring"
+            ? comparisonHandTrial(pair[side], responses[side], choice, selected, names[side]) : undefined);
+        if (trial) {
+          if (loads[side].setupLost && !pair[side].setup) {
+            trial.textContent = "试装基础配置";
+            trial.setAttribute("aria-label", names[side] + " · 按当前档位试装，不带战灰或附魔");
+          }
+          const actions = node("span", "comparison-wearable-actions");
+          trial.dataset.trialSide = String(side);
+          const href = trial.href;
+          trial.onclick = e => {
+            if (e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey
+              || trial.target || trial.hasAttribute("download") || trial.href !== href || !trial.isConnected
+              || !results.contains(trial) || trial.origin !== location.origin || trial.pathname !== location.pathname
+              || !trial.hash.startsWith("#/saved?") || !location.hash.startsWith("#/compare")) return;
+            const draft = requirements.capture();
+            const signature = draft && trialSignature();
+            if (!draft || !signature) return remember(side, trial);
+            remember(side, trial);
+            startTrial(api, href, signature, { kind: "compare", fields: draft });
+            const points = trialPoints(draft);
+            if (points) sendWorkshopStats(api, points, trial.hash);
+          };
+          if (button) actions.append(button);
+          actions.append(trial);
+          column.append(actions);
+        } else if (button) column.append(button);
       }
     }
     if (!legacy) results.append(button(t("返回配置 ↑", "Back to settings ↑"), () => jumpTo(nav), "compare-jump"));
+    if ((prior?.side === 0 || prior?.side === 1) && Number.isFinite(prior.top)
+      && !intent?.signal.aborted && document.activeElement === document.body) {
+      const link = (prior.trial && results.querySelector<HTMLAnchorElement>('[data-trial-side="' + prior.side + '"]'))
+        || cards[prior.side as Side].selectedBox.querySelector<HTMLAnchorElement>("a");
+      link?.focus({ preventScroll: true });
+      if (link?.offsetHeight) window.scrollBy({ top: link.getBoundingClientRect().top - prior.top, behavior: "instant" });
+    }
+    if (translatedAnchor) {
+      const row = results.querySelectorAll<HTMLElement>(".comparison-table tbody tr")[translatedAnchor.index];
+      if (row?.offsetHeight && row.dataset.keywords === translatedAnchor.key) {
+        window.scrollBy({ top: row.getBoundingClientRect().top - translatedAnchor.top, behavior: "instant" });
+      }
+      translatedAnchor = undefined;
+    }
+    intent?.abort();
   }
 
-  function update(): void {
+  function update(control?: string): void {
+    restoreControl = control;
+    returning = undefined;
+    translatedAnchor = undefined;
+    intent?.abort();
     plans?.changing();
     sharing++;
     shareStatus.textContent = "";
-    if (!legacy) input.onSlotsChange?.(copySlots(slots), compareSlotsHash(slots));
+    for (const side of SIDES) {
+      const slot = slots[side];
+      if (slot?.setup && loads[side].key && loads[side].key !== requestFor(slot).key
+        && !validSetup(slot)) delete slot.setup;
+    }
+    publish(true);
     load();
   }
 
   function abort(side: Side): void {
+    wearables.reset();
     loads[side].request?.abort();
     loads[side] = { key: "" };
   }
 
-  async function readDetail(slot: CompareSlot, query: URLSearchParams, signal: AbortSignal): Promise<EntryDetailResponse> {
+  async function readDetail(slot: CompareSlot, query: URLSearchParams, signal: AbortSignal,
+    allowPartial = false): Promise<EntryDetailResponse> {
     const source = client(slot.dataset);
     if (source.datasetId && source.datasetId !== slot.dataset) throw new Error("Unexpected comparison dataset");
     const detail = await source.entryDetail<EntryDetailResponse>(slot.id, query, signal);
     if (!confirmedIdentity(slot, detail)) throw new Error("Unexpected comparison entry");
+    if (slot.setup) {
+      const confirmed = await confirmComparisonSetup(slot, detail, choicesById.get(slot.dataset), source, signal, allowPartial)
+        .catch(() => false);
+      // Saved plans need the original selection for the all-or-nothing restore check.
+      if (!signal.aborted && !confirmed && allowPartial) delete slot.setup;
+    }
     return detail;
   }
 
   async function fetchSlot(side: Side, slot: CompareSlot, key: string, query: URLSearchParams): Promise<void> {
     const request = new AbortController();
+    const requested = slot.setup;
     loads[side] = { key, request };
     try {
-      const detail = await readDetail(slot, query, request.signal);
+      const detail = await readDetail(slot, query, request.signal, true);
       if (request.signal.aborted || disposed) return;
       slot.label = entryName(detail);
       slot.type = entryType(detail);
       if (slot.phase && !enemyStats(detail)[slot.phase]) delete slot.phase;
-      loads[side] = { key, response: detail };
+      const setupLost = [requested?.ash && !slot.setup?.ash ? "战灰" : "",
+        requested?.coating && !slot.setup?.coating ? "附魔" : ""].filter(Boolean).join("和");
+      loads[side] = { key: requestFor(slot).key, response: detail, setupLost };
     } catch {
       if (request.signal.aborted || disposed) return;
-      loads[side] = { key, failed: true };
+      delete slot.setup;
+      loads[side] = { key: requestFor(slot).key, failed: true };
     }
-    if (!legacy) input.onSlotsRead?.(copySlots(slots));
-    render();
+    if (requested && (!slot.setup || loads[side].setupLost)) pendingHash = true;
+    publish();
+    render(side);
   }
 
   function requestFor(slot: CompareSlot) {
     const guide = isGuide(slot.dataset);
     const state = detailState(slot, guide);
-    if (!guide && !state.context) state.context = "pve";
+    // The original equipment endpoint echoes an explicit request context even
+    // for shared rows. Leave the default to the same reader as the entry page.
+    const originalEquipment = slot.dataset === "eldenring" && /^er:weapon:[1-9]\d{0,9}$/.test(slot.id);
+    if (!guide && !state.context && !originalEquipment) state.context = "pve";
     const query = toDetailRequestQuery(state);
-    return { query, key: JSON.stringify([slot.dataset, slot.id, query.toString()]) };
+    const setup = slot.setup && setupParams(slot).toString();
+    return { query, key: JSON.stringify([slot.dataset, slot.id, query.toString(), setup]) };
   }
 
   function load(): void {
@@ -640,14 +876,41 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     if (event.key === "Escape" && !event.isComposing) closePickers();
   };
 
-  if (!legacy) input.onSlotsRead?.(copySlots(slots));
+  const translation = legacy ? undefined : input.translation;
+  if (translation) {
+    for (const side of SIDES) {
+      const slot = slots[side], saved = translation.columns[side];
+      if (slot && !slot.setup && hasBuild(saved) && requestFor(slot).key === saved.key && confirmedIdentity(slot, saved.response)) {
+        slot.label = entryName(saved.response);
+        slot.type = entryType(saved.response);
+        loads[side] = saved;
+      }
+    }
+    if (loads.every(load => load.response)) {
+      statFilter = translation.filter;
+      translatedAnchor = translation.anchor;
+    }
+  }
+  publish();
   load();
   if (!legacy) {
+    const rows = () => [...results.querySelectorAll<HTMLElement>(".comparison-table tbody tr")];
+    input.onTranslate?.(() => {
+      const row = window.scrollY > 0 && document.elementFromPoint?.(innerWidth / 2, innerHeight * .42)
+        ?.closest<HTMLElement>(".comparison-table tbody tr");
+      return {
+        columns: loads.slice(), filter: { ...statFilter },
+        anchor: row ? { index: rows().indexOf(row), key: row.dataset.keywords, top: row.getBoundingClientRect().top } : undefined,
+      };
+    });
     document.addEventListener("click", clickAway);
     document.addEventListener("keydown", escape);
   }
   return () => {
     disposed = true;
+    shieldFields?.abort();
+    workshop.suspend();
+    intent?.abort();
     plans?.dispose();
     requirements.reset();
     for (const side of SIDES) {

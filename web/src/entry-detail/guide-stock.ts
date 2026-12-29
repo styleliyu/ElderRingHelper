@@ -1,6 +1,9 @@
+import { componentElement, textLink } from "../dom";
 import type { EntryDetailResponse } from "../api/types";
 import { t } from "../i18n";
+import { entryHash } from "../router";
 import { inventory, type Offer } from "./guide-stock-data";
+import { stockItemLinks } from "./merchant-reading";
 import "./guide-stock.css";
 
 function purchaseCost({ limit, price }: Offer, amount: unknown): number | null {
@@ -55,27 +58,25 @@ function budgetSession(detail: EntryDetailResponse, dataset: string, shop: NonNu
   return { read, save };
 }
 
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, part: string, text?: string): HTMLElementTagNameMap[K] {
-  const el = document.createElement(tag);
-  el.className = "guide-stock__" + part;
-  if (text) el.textContent = text;
-  return el;
-}
+const node = componentElement("guide-stock");
 
 function runes(amount: number): string {
   return amount.toLocaleString("en-US") + t(" 卢恩", " runes");
 }
 
-function offerRow(offer: Offer, index: number) {
+function offerRow(offer: Offer, index: number, itemId?: string) {
   const { name, price, limit, set, condition, discount } = offer;
   const row = node("li", "row");
+  row.dataset.offerIndex = String(index + 1);
   const product = node("div", "product");
   const cap = limit === null ? t("不限量", "Unlimited")
     : set ? t("限购 " + limit + " 组", "Stock " + limit + (limit === 1 ? " set" : " sets"))
       : t("限购 " + limit, "Stock " + limit);
   const unit = set ? t("每组 " + runes(price), runes(price) + " per set")
     : t("单价 " + runes(price), runes(price) + " each");
-  product.append(node("strong", "name", name), node("span", "price", cap + " · " + unit));
+  const title = node("strong", "name");
+  title.append(itemId ? textLink(entryHash(itemId), name, "text-link mod-fact__target") : name);
+  product.append(title, node("span", "price", cap + " · " + unit));
   if (condition) product.append(node("span", "condition", condition));
   if (discount) product.append(node("span", "condition", t(
     "持誓约在咖列处 " + runes(discount), "At Kalé with the pledge · " + runes(discount),
@@ -116,18 +117,12 @@ export function guideStock(
   element.className = "guide-stock";
   const summary = node("summary", "summary");
   const finite = rows.filter(row => row.limit !== null);
-  const unlimited = rows.length - finite.length;
   const preview = node("span", "preview");
   const session = budgetSession(detail, dataset, shop);
   const notice = node("span", "session");
   notice.setAttribute("aria-live", "polite");
-  const stats = [
-    t("库存版本 ", "Inventory ") + version,
-    finite.length && t("限量 " + finite.length + " 档", finite.length + " limited"),
-    unlimited && t("不限量 " + unlimited + " 档", unlimited + " unlimited"),
-  ].filter(Boolean);
   summary.append(node("strong", "title", t("商店库存与预算", "Shop inventory & budget")),
-    node("span", "info", stats.join(" · ")), preview, notice);
+    node("span", "info", t("库存版本 ", "Inventory ") + version), preview, notice);
   element.append(summary);
   if (partial) element.append(node("p", "notice", t(
     "仅列可核对的库存，其他商品见条目原文。",
@@ -144,7 +139,8 @@ export function guideStock(
     "按本店原价合计。咖列折后价仅供持有该商人誓约时参考。",
     "Totals use this shop’s prices. Prices at Kalé require this merchant’s pledge and are shown for reference.",
   )));
-  const controls = rows.map(offerRow);
+  const targets = stockItemLinks(detail, dataset, shop);
+  const controls = rows.map((offer, index) => offerRow(offer, index, targets.get(offer)));
   const actions = node("div", "actions");
   function action(label: string, quantity: (item: Offer) => number | null): HTMLButtonElement {
     const button = node("button", "action", label);

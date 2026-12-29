@@ -1,0 +1,13 @@
+.skill-preview {
+  display: grid;
+  gap: .18rem;
+  min-width: 0;
+  padding-inline-start: .7rem;
+  border-inline-start: .18rem solid var(--color-accent);
+  font-size: .92rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.skill-preview > strong { color: var(--color-accent-strong); }
+.skill-preview > span { color: var(--color-muted); font-size: .86rem; }
+.skill-preview .text-link { display: inline; text-decoration: underline; text-underline-offset: .15em; }

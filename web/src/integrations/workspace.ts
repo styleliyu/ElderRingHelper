@@ -1,18 +1,10 @@
 import type { DatasetChoice } from "../api/types";
 import { datasetIds, datasetScopeLabel, datasetVersion, linkedDatasets } from "../dataset-selection";
+import { element } from "../dom";
 import { datasetDisplayLabel, t } from "../i18n";
 import { selectionHref } from "../router";
 
-export function element<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className?: string,
-  text?: string,
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
+export { element };
 
 export function questionScope(datasetId: string, activeChoice?: DatasetChoice, selected?: readonly string[]) {
   const [owner = "eldenring"] = datasetIds([datasetId]);

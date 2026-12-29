@@ -3,7 +3,8 @@ import {
   canonicalAffinity, compareGroupForType, comparisonDatasetName, enemyStats, entryType, weaponStat,
   type CompareDatasetChoice,
 } from "./compare-fields";
-import { normalizeDatasetParam, type CompareSlot, type Slots } from "./compare-state";
+import { normalizeDatasetParam, validSetup, type CompareSlot, type Slots } from "./compare-state";
+import { comparisonSetup } from "./compare-workshop";
 import { datasetReferenceLabel, isGuideDataset } from "./dataset-selection";
 import { t } from "./i18n";
 import { entryLabel } from "./saved-label";
@@ -49,6 +50,7 @@ function validSlot(slot: CompareSlot): boolean {
   return Boolean(slot && validText(slot.dataset) && normalizeDatasetParam(slot.dataset, "") === slot.dataset
     && validText(slot.id) && validText(slot.label) && validText(slot.type) && compareGroupForType(slot.type)
     && validIndex(slot.upgrade, 25) && validIndex(slot.phase, 999)
+    && (slot.setup === undefined || validSetup(slot)) && !("points" in slot)
     && (slot.affinity === undefined || (validText(slot.affinity) && slot.affinity.length <= 40))
     && (slot.context === undefined || slot.context === "shared" || slot.context === "pve" || slot.context === "pvp"));
 }
@@ -57,15 +59,20 @@ function validPlan(value: ComparisonPlan): boolean {
   return Boolean(value && validText(value.name) && value.name.length <= PLAN_NAME_LIMIT
     && Array.isArray(value.slots) && value.slots.length === 2 && value.slots.every(validSlot)
     && Array.isArray(value.sources) && value.sources.length === 2
-    && value.sources.every(source => source && typeof source.revision === "string" && typeof source.build === "string"
-      && validText(source.canonicalId) && typeof source.guide === "boolean"
-      && (source.variant === undefined || validText(source.variant)))
+    && value.sources.every((source, index) => {
+      const slot = value.slots[index]!;
+      return source && typeof source.revision === "string" && typeof source.build === "string"
+        && validText(source.canonicalId) && typeof source.guide === "boolean"
+        && (!slot.setup || (!source.guide && source.canonicalId === slot.id && source.build === slot.setup.build))
+        && (source.variant === undefined || validText(source.variant));
+    })
     && compareGroupForType(value.slots[0].type) === compareGroupForType(value.slots[1].type));
 }
 
 function slotKey(slot: CompareSlot, source: PlanSource) {
   return [slot.dataset, slot.id, slot.upgrade ?? 0, canonicalAffinity(slot.affinity),
-    source.variant || slot.phase || 0, slot.context ?? "pve"];
+    source.variant || slot.phase || 0, slot.context ?? "pve",
+    ...(slot.setup ? [slot.setup.build, slot.setup.ash, slot.setup.coating] : [])];
 }
 
 export function planKey(plan: ComparisonPlan): string {
@@ -160,6 +167,7 @@ export function currentComparisonPlan(
   }
   const pair: Pair<CompareSlot> = [{ ...slots[0] }, { ...slots[1] }];
   const sources: PlanSource[] = [];
+  const titles: string[] = [];
   for (const side of [0, 1] as const) {
     const slot = pair[side];
     const detail = details[side]!;
@@ -171,8 +179,12 @@ export function currentComparisonPlan(
     const guide = Boolean(choice.mod_collection);
     const phase = enemyStats(detail)[slot.phase ?? 0];
     const stat = weaponStat(detail);
+    const extras = comparisonSetup(slot, detail);
     const hasWeaponSetting = slot.upgrade != null || Boolean(slot.affinity);
     const unsupported = !validSlot(slot)
+      || (slot.setup && (!extras || detail.entry.entity_type !== slot.type || detail.entry.entity_id !== slot.id
+        || detail.build_id !== slot.setup.build || stat?.upgrade_level !== slot.upgrade
+        || stat?.affinity !== slot.affinity || stat?.context !== "shared"))
       || (guide && (hasWeaponSetting || slot.phase || slot.context))
       || (group !== "weapon" && hasWeaponSetting)
       || (group !== "enemy" && slot.phase)
@@ -184,6 +196,7 @@ export function currentComparisonPlan(
     if (unsupported) return {
       issue: t("当前资料不支持此配置，请重置或更换词条。", "These settings are unavailable. Reset them or choose a different entry."),
     };
+    titles.push([slot.label, extras?.ash, extras?.coating].filter(Boolean).join(" · "));
     sources.push({
       revision: revision(choice), build: detail.build_id ?? "", canonicalId: detail.entry.entity_id, guide,
       ...(phase?.variant_id ? { variant: phase.variant_id } : {}),
@@ -193,7 +206,7 @@ export function currentComparisonPlan(
     return { issue: t("两侧为相同词条和配置，请更换其中一侧。", "Both entries and settings are identical. Change one side.") };
   }
   return { plan: {
-    name: pair.map(slot => slot.label!.length > 48 ? slot.label!.slice(0, 47) + "…" : slot.label).join(" ⇄ "),
+    name: titles.map(title => title.length > 48 ? title.slice(0, 47) + "…" : title).join(" ⇄ "),
     slots: pair, sources: [sources[0]!, sources[1]!],
   } };
 }

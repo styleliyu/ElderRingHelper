@@ -39,7 +39,7 @@ export function comparisonPlanPanel(options: PlanOptions) {
   panel.hidden = true;
   panel.id = "comparison-plans-" + ++sequence;
   panel.setAttribute("aria-label", t("本机对比方案", "Local comparison plans"));
-  const toggle = button("comparison-plans", "", () => open(Boolean(panel.hidden)));
+  const toggle = button("comparison-plans", t("本机方案", "Local plans"), () => open(Boolean(panel.hidden)));
   toggle.setAttribute("aria-controls", panel.id);
   toggle.setAttribute("aria-expanded", "false");
   const help = node("p", "muted", t("仅保存在此浏览器。打开时读取当前版本的资料。",
@@ -156,7 +156,11 @@ export function comparisonPlanPanel(options: PlanOptions) {
       return;
     }
     options.apply(result.plan, result.details);
-    announce(result.changed
+    const lostSetup = plan.slots.some((slot, side) => slot.setup && !result.plan.slots[side]?.setup);
+    announce(lostSetup
+      ? t("已按当前资料载入。未能核实的工坊设置已移除。",
+        "Loaded current data. Workshop settings that could not be verified were removed.")
+      : result.changed
       ? t("资料版本已变化，显示的是当前数据。", "The data changed. Showing the current version.")
       : t("已载入 · ", "Loaded · ") + plan.name);
   }
@@ -223,6 +227,8 @@ export function comparisonPlanPanel(options: PlanOptions) {
         slot.label && !plan.name.includes(slot.label) ? readableEntryText(slot.label, slot.id) : "",
         slot.upgrade != null ? "+" + slot.upgrade : "",
         slot.affinity ? affinityName(slot.affinity) : "",
+        slot.setup?.ash ? t("战灰", "Ash of War") : "",
+        slot.setup?.coating ? t("附魔", "Enchantment") : "",
         !guide && group === "enemy" ? t("形态 ", "Variant ") + ((slot.phase ?? 0) + 1) : "",
         !guide && group === "weapon" ? (slot.context === "shared" ? t("通用", "Shared") : slot.context === "pvp" ? "PvP" : "PvE") : "",
         guide ? t("图鉴", "Curated") : "",
@@ -244,16 +250,11 @@ export function comparisonPlanPanel(options: PlanOptions) {
     return row;
   }
 
-  function updateCount() {
-    toggle.textContent = t("本机方案", "Local plans") + (state.plans.size ? " " + state.plans.size : "");
-  }
-
   function refresh() {
     cancel();
     editing = undefined;
     currentKey = undefined;
     state = readComparisonPlans();
-    updateCount();
     if (panel.hidden) return;
     warning.textContent = state.blocked
       ? t("无法读取本机存储。请检查浏览器权限，或复制对比链接。", "Browser storage is blocked. Check permissions or copy the comparison link.")
@@ -273,7 +274,6 @@ export function comparisonPlanPanel(options: PlanOptions) {
       open(false);
     }
   };
-  updateCount();
   window.addEventListener("storage", storageChanged);
   return {
     toggle, panel, describe,

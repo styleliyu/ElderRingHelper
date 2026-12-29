@@ -1,19 +1,23 @@
-import type { MatchedConfiguration, PlayerSearchResult } from "../api/types";
+import { element, textLink } from "../dom";
+import type { MatchedConfiguration, PlayerSearchResponse, PlayerSearchResult } from "../api/types";
+import { attributes, matrixFields } from "../api/weapon-matrix";
 import { detailHash } from "../entry-detail/state";
-import { AFFINITY_LABELS_ZH, isEn, localizeAffinity, MECHANIC_LABELS_EN, STAT_FILTER_LABELS_EN, t } from "../i18n";
+import {
+  AFFINITY_LABELS_ZH, isEn, localizeAffinity, MECHANIC_LABELS_EN, MECHANIC_LABELS_ZH,
+  STAT_FILTER_LABELS_EN, STAT_FILTER_LABELS_ZH, t,
+} from "../i18n";
 import { playerName } from "./player-display";
 
-const namesZh: Record<string, string> = {
-  weight: "重量", fp_cost: "专注值消耗", stamina_cost: "精力消耗",
-  strength: "力量", dexterity: "灵巧", intelligence: "智力", faith: "信仰", arcane: "感应",
-  bleed: "出血", frost: "冻伤", poison: "中毒", scarlet_rot: "猩红腐败", sleep: "催眠", madness: "发狂", death_blight: "死诞",
-};
-const namesEn: Record<string, string> = {
-  weight: "Weight", fp_cost: "FP Cost", stamina_cost: "Stamina Cost", ...MECHANIC_LABELS_EN,
-};
+const configurationFields = new Set([
+  "weight", "fp_cost", "stamina_cost", ...attributes, ...matrixFields.status_buildup,
+]);
 
 function fieldName(key: string): string {
-  return Object.hasOwn(namesZh, key) ? (isEn() ? namesEn[key] : namesZh[key]) ?? "" : "";
+  if (!configurationFields.has(key)) return "";
+  if (isEn()) return STAT_FILTER_LABELS_EN[key] ?? MECHANIC_LABELS_EN[key] ?? "";
+  if (key === "strength") return "力量";
+  if (key === "death_blight") return "死诞";
+  return STAT_FILTER_LABELS_ZH[key] ?? MECHANIC_LABELS_ZH[key] ?? "";
 }
 
 function configurationLabel(row: MatchedConfiguration, displayName: string): string {
@@ -63,30 +67,48 @@ export function configurationHash(result: PlayerSearchResult, row: MatchedConfig
   return detailHash(id, { affinity, upgradeLevel: level, context, gameVersion: "" });
 }
 
-export function matchingConfigurations(result: PlayerSearchResult): HTMLDetailsElement {
+type Conditions = PlayerSearchResponse["query_conditions"];
+
+function matchingEffects(row: MatchedConfiguration, conditions: Conditions): string[] {
+  if (!Array.isArray(row.branches) || !Array.isArray(conditions?.clauses) || conditions.issues?.length) return [];
+  const effects = new Set<string>();
+  for (const index of row.branches) {
+    const clause = conditions.clauses[index];
+    if (!Number.isSafeInteger(index) || index < 0 || !Array.isArray(clause)) continue;
+    for (const part of clause) {
+      if (part?.kind !== "effect" || !part.label) continue;
+      const active = conditions.applied?.find(item => item.id.startsWith("condition:") && item.label === part.label);
+      if (active) effects.add(isEn() && active.label_en ? active.label_en : active.label);
+    }
+  }
+  return [...effects];
+}
+
+export function matchingConfigurations(result: PlayerSearchResult, conditions?: Conditions): HTMLElement {
   const { matching_configurations: rows = [], display_name: displayName } = result;
-  const details = document.createElement("details");
-  details.className = "result-matched-configuration";
-  const summary = document.createElement("summary");
+  const details = element("details", "result-matched-configuration");
+  const summary = element("summary");
   const title = t("符合条件的数值", "Matching stats");
   const first = rows[0];
+  const effects = first ? matchingEffects(first, conditions) : [];
+  if (first && rows.length === 1 && effects.length && result.entity_type === "talisman"
+    && first.context === "shared" && first.upgrade_level == null && !first.affinity && !first.scaling_grades) {
+    return element("p", "result-matched-configuration", [...effects, ...configurationValues(first)].join(" · "));
+  }
   summary.textContent = first && (first.is_max_upgrade || first.scaling_grades || configurationHash(result, first))
     ? `${title} · ${configurationLabel(first, displayName)}`
     : title;
+  if (effects.length) summary.append(" · " + effects.join(" · "));
   details.append(summary);
   for (const row of rows) {
-    const item = document.createElement("p");
-    item.className = "muted";
+    const item = element("p", "muted");
     const href = configurationHash(result, row);
     const label = configurationLabel(row, displayName);
     if (href) {
-      const link = document.createElement("a");
-      link.className = "result-configuration-link";
-      link.href = href;
-      link.textContent = label;
+      const link = textLink(href, label, "result-configuration-link");
       item.append(link);
     } else item.append(label);
-    const values = configurationValues(row).join(" · ");
+    const values = [...configurationValues(row), ...(rows.length > 1 ? matchingEffects(row, conditions) : [])].join(" · ");
     if (values) item.append(t("：", ": "), values);
     details.append(item);
   }

@@ -1,0 +1,83 @@
+.crafting-explorer .explorer-heading { margin-block-end: .8rem; }
+.crafting-explorer :is(.crafting-groups, .crafting-group) { grid-template-columns: minmax(0, 1fr); }
+.crafting-group .crafting-card-list,
+.cookbook-products.recipe-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  align-items: start;
+  gap: 0 1.6rem;
+}
+.recipe-list .crafting-card,
+.cookbook-products.recipe-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .3rem;
+  min-width: 0;
+  padding: .6rem 0;
+  border: 0;
+  border-block-start: 1px solid var(--color-line);
+  border-radius: 0;
+  background: transparent;
+  font-variant-numeric: tabular-nums;
+}
+.detail-section .recipe-list[hidden],
+.detail-section .recipe-list > [hidden],
+.detail-section .recipe-more[hidden] { display: none; }
+.crafting-card .crafting-card__heading, .cookbook-product, .recipe-filter,
+.recipe-ingredients, .cookbook-product .recipe-product {
+  display: flex;
+  align-items: center;
+  gap: .25rem .75rem;
+  min-width: 0;
+}
+.crafting-card__heading h3, .cookbook-product .recipe-product {
+  min-width: 0;
+  gap: .65rem;
+}
+.recipe-list .entry-thumbnail--compact {
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  margin-inline-end: 0;
+}
+.recipe-list a, .recipe-extra summary, .recipe-more {
+  scroll-margin-top: var(--entry-scroll-offset);
+  overflow-wrap: anywhere;
+}
+.cookbook-product { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
+.cookbook-product .recipe-product { font-weight: 650; }
+.cookbook-product .muted { font-size: .88rem; }
+.recipe-ingredients, .recipe-filter {
+  margin: 0;
+  flex-wrap: wrap;
+  font-size: .9rem;
+}
+.recipe-filter input {
+  width: min(100%, 19rem);
+  min-width: 0;
+  min-height: 2.4rem;
+}
+.recipe-more { justify-self: start; }
+.recipe-list .recipe-preview {
+  flex: none;
+  min-height: 2rem;
+  padding: .2rem .45rem;
+  border-color: transparent;
+  color: var(--color-accent-strong);
+  font-size: .86rem;
+}
+.recipe-list .recipe-preview[aria-expanded=true] { border-color: var(--color-accent); }
+.recipe-extra { font-size: .9rem; }
+.recipe-extra summary {
+  display: list-item;
+  width: fit-content;
+  padding-block: .3rem;
+  cursor: pointer;
+}
+.recipe-extra p { margin: .25rem 0; }
+@media (max-width: 640px), (any-pointer: coarse) {
+  .recipe-list .recipe-preview, .recipe-filter input, .recipe-more { min-height: 2.75rem; }
+  .recipe-extra summary { padding-block: .55rem; }
+  .recipe-filter input { font-size: 1rem; }
+  .cookbook-product { column-gap: .45rem; }
+}

@@ -13,7 +13,7 @@ from elden_rag.domain.weapon_scaling import ScalingUnavailable, requires_source_
 from elden_rag.retrieval.base import SearchRequest
 from elden_rag.retrieval.condition_targets import condition_target
 from elden_rag.retrieval.conditions import only_condition_target, parse_conditions
-from elden_rag.retrieval.equipment_language import equipment_terms
+from elden_rag.retrieval.equipment_language import CONFIGURATION_EXCLUSION_KEYS, equipment_terms
 from elden_rag.retrieval.guide_evidence import GuideRequirements
 from elden_rag.retrieval.guide_text import guide_target
 from elden_rag.retrieval.planner import QueryPlan
@@ -138,7 +138,8 @@ def guide_search_request(
             and guide_target(normalize_user_query(request.query), original=request.query)):
         return request
     equipment = equipment_terms(request.query, request.ignored_conditions)
-    if requires_source_rows(equipment.selected):
+    if (equipment.exclusion_issue or requires_source_rows(equipment.selected)
+            or not CONFIGURATION_EXCLUSION_KEYS.isdisjoint(equipment.selected)):
         return request
     if _NUMBER.search(request.query):
         if _LEVEL.search(request.query) or "upgrade_level" in (equipment.selected or {}):
@@ -160,7 +161,7 @@ def guide_configuration_issue(
     request: SearchRequest, conditions: Mapping[str, Any],
 ) -> tuple[str, str] | None:
     selected = conditions.get("equipment") or {}
-    if requires_source_rows(selected) or "upgrade_level" in selected:
+    if requires_source_rows(selected) or "upgrade_level" in selected or not CONFIGURATION_EXCLUSION_KEYS.isdisjoint(selected):
         return configuration_issue(ScalingUnavailable("no_equipment_source"))
     if (any(conditions.get("branches", ())) or request.numeric_conditions or request.condition_branches
             or request.filters.stat_min is not None or request.filters.stat_max is not None):

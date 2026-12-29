@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setLocale } from "../i18n";
@@ -10,6 +12,43 @@ afterEach(() => {
 });
 
 describe("entry section navigation", () => {
+  it.each(["control", "anchor", "no directory"])("reserves space for the sticky directory on Tab (%s)", kind => {
+    const style = document.createElement("style");
+    style.textContent = readFileSync(resolve(import.meta.dirname, "entry-detail.css"), "utf8");
+    const root = document.createElement("div");
+    root.className = "entry-detail-content";
+    root.innerHTML = '<div class="detail-sections"><section class="detail-section"><button>Report</button></section></div>';
+    const button = root.querySelector("button")!;
+    if (kind === "anchor") button.tabIndex = -1;
+    if (kind !== "no directory") root.prepend(entryDirectory(vi.fn()).nav);
+    document.body.append(style, root);
+    button.focus();
+    const margin = getComputedStyle(button).scrollMarginTop;
+    if (kind === "control") expect(margin).toBe("var(--entry-scroll-offset)");
+    else expect(margin).not.toBe("var(--entry-scroll-offset)");
+  });
+
+  it("keeps the mobile top control separate from chapter navigation", () => {
+    const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    const previous = document.documentElement.dataset.reducedMotion;
+    try {
+      document.documentElement.dataset.reducedMotion = "true";
+      const jump = vi.fn();
+      const view = entryDirectory(jump);
+      for (const id of ["weapon", "acquisition", "relations"]) view.add(document.createElement("section"), id, id);
+      const top = view.nav.querySelector<HTMLButtonElement>(".detail-directory__top")!;
+      expect(top.getAttribute("aria-label")).toBe("返回页面顶部");
+      top.click();
+      expect(scroll).toHaveBeenCalledWith({ top: 0, behavior: "auto" });
+      expect(jump).not.toHaveBeenCalled();
+      expect(view.nav.querySelectorAll("option")).toHaveLength(4);
+    } finally {
+      if (previous === undefined) delete document.documentElement.dataset.reducedMotion;
+      else document.documentElement.dataset.reducedMotion = previous;
+      scroll.mockRestore();
+    }
+  });
+
   it("keeps late lists between the article and the evidence on both directory layouts", () => {
     const view = entryDirectory(vi.fn());
     const skill = document.createElement("section");
@@ -22,7 +61,8 @@ describe("entry section navigation", () => {
     evidence.before(links);
     view.add(links, "skill_links", "关联装备");
     const picker = view.nav.querySelector("select")!;
-    expect([...picker.options].map(o => o.textContent)).toEqual(["3 / 3 · 来源", "1 · 战技", "2 · 关联装备", "3 · 来源"]);
+    expect([...picker.options].map(o => o.textContent)).toEqual(["来源", "战技", "关联装备", "来源"]);
+    expect([...picker.options].map(o => o.value)).toEqual(["", "section-skill", "section-skill-links", "section-evidence"]);
     expect(view.nav.querySelector(".detail-directory__links")?.textContent).toBe("战技关联装备来源");
     view.nav.querySelector<HTMLButtonElement>(".detail-directory__step")!.click();
     expect(document.activeElement).toBe(links);
@@ -40,6 +80,7 @@ describe("entry section navigation", () => {
     document.body.append(view.nav, first, second);
     const picker = view.nav.querySelector("select")!;
     expect(picker.value).toBe("");
+    expect(picker.selectedOptions[0]?.textContent).toBe("章节目录");
     const crafting = document.createElement("section");
     document.body.append(crafting);
     view.add(crafting, "crafting", "制作关系");
@@ -49,13 +90,13 @@ describe("entry section navigation", () => {
     expect(document.activeElement).toBe(crafting);
     expect(onJump).toHaveBeenCalledWith("section-crafting");
     expect(view.nav.querySelector("[aria-current]")?.textContent).toBe("制作关系");
-    expect(picker.selectedOptions[0]?.textContent).toBe("3 / 3 · 制作关系");
+    expect(picker.selectedOptions[0]?.textContent).toBe("制作关系");
     first.focus();
     picker.value = "section-crafting";
     picker.dispatchEvent(new Event("change"));
     expect(document.activeElement).toBe(crafting);
     expect(view.reveal("section-weapon")).toBe(true);
-    expect(picker.selectedOptions[0]?.textContent).toBe("1 / 3 · 武器数值");
+    expect(picker.selectedOptions[0]?.textContent).toBe("武器数值");
     expect(onJump).toHaveBeenCalledTimes(2);
     expect(view.reveal("section-missing")).toBe(false);
     expect(document.activeElement).toBe(first);
@@ -69,6 +110,8 @@ describe("entry section navigation", () => {
     sections[1]!.id = "custom-target";
     for (const section of sections) view.add(section, "skill", "Skill");
     document.body.append(view.nav, ...sections);
+    const picker = view.nav.querySelector("select")!;
+    expect([...picker.options].map(o => o.textContent)).toEqual(["Jump to section", "Skill (1)", "Skill (2)", "Skill (3)"]);
     const next = view.nav.querySelector<HTMLButtonElement>('[aria-label="Next section"]')!;
     const prev = view.nav.querySelector<HTMLButtonElement>('[aria-label="Previous section"]')!;
     next.click();
@@ -77,6 +120,7 @@ describe("entry section navigation", () => {
     expect(document.activeElement).toBe(sections[2]);
     prev.click();
     expect(document.activeElement).toBe(sections[1]);
+    expect(picker.selectedOptions[0]?.textContent).toBe("Skill (2)");
     expect(view.nav.querySelector("[aria-current]")?.getAttribute("aria-controls")).toBe("custom-target");
     expect(onJump.mock.calls.map(args => args[0])).toEqual(["section-skill", "section-skill-3", "section-skill-2"]);
   });

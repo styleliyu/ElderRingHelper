@@ -75,6 +75,12 @@ def filter_hash(value: Any) -> str:
                 payload[name] = sorted(selected)
         if getattr(value, "supports_content_scope", True) is False:
             payload["supports_content_scope"] = False
+        if place := getattr(value, "verified_place", None):
+            payload["verified_place"] = place
+        if getattr(value, "allow_local_descriptions", True) is False:
+            payload["allow_local_descriptions"] = False
+        if getattr(value, "allow_original_topics", False) is True:
+            payload["allow_original_topics"] = True
         allowed = getattr(value, "allowed_entity_ids", None)
         if allowed is not None:
             payload["allowed_entity_ids"] = sorted(allowed)

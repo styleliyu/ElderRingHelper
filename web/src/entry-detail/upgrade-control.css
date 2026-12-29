@@ -1,0 +1,12 @@
+.upgrade-control { display: inline-flex; gap: .2rem; }
+.upgrade-control :is(input, .button) { min-width: 2.25rem; min-height: 2.25rem; padding: 0 .32rem; }
+.upgrade-control input {
+  width: 2.8rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-accent-strong);
+}
+.upgrade-control .button:is(:first-child, :last-child) { border-color: transparent; font-size: .82rem; }
+@media (max-width: 48rem) {
+  .upgrade-control :is(input, .button) { min-width: 2.5rem; min-height: 2.5rem; }
+}

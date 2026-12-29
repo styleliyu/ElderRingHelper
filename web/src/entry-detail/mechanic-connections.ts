@@ -3,27 +3,32 @@ import type { DetailStat, EntryDetailResponse } from "../api/types";
 import { displayEntryNames, t } from "../i18n";
 import { entryHash, selectionHref, topicHash } from "../router";
 import { element } from "./matrix-table";
-import { configLabel, currentConfig, fromArticle, weaponHref, type Config } from "./mechanic-configuration";
+import { configLabel, currentConfig, fromArticle, originPlan, ruleQuery, sameOriginBuild, weaponHref, type Config } from "./mechanic-configuration";
 import { confirmsRule, mechanics, type Evidence, type Mechanic } from "./mechanic-evidence";
 import { loadControl } from "./mechanic-load";
+import type { WorkshopPlan } from "./workshop-plans";
+import { strengthRequirement } from "./workshop-attack";
 
 const OWNER = "eldenring";
 const EXCHANGE = "er:mechanic:vanilla-remembrance-and-reinforcement";
 const LOAD = "er:mechanic:vanilla-equip-load";
 const COMBAT = "er:mechanic:vanilla-two-hand-and-combat";
+const PHYSICK = "er:mechanic:vanilla-wondrous-physick";
 
 export interface MechanicOptions {
   api: ApiClient;
   detail: EntryDetailResponse;
   signal: AbortSignal;
   linksAvailable?: Promise<boolean>;
+  matrixAvailable?: Promise<boolean>;
   query?: URLSearchParams;
 }
 
 export function sameEdition(detail: EntryDetailResponse, owner: EntryDetailResponse, id: string) {
   return detail.schema_version === "entry-detail-v1" && detail.status === "found" && detail.profile === "local-full"
-    && detail.entry.entity_id === id && detail.build_id && detail.build_id === owner.build_id
-    && detail.data_version === owner.data_version;
+    && (!("dataset_id" in detail) || detail.dataset_id === OWNER)
+    && !detail.mod_item && detail.entry?.entity_id === id && !!detail.build_id && detail.build_id === owner.build_id
+    && !!detail.data_version && detail.data_version === owner.data_version;
 }
 
 function readable(detail: EntryDetailResponse) {
@@ -45,13 +50,13 @@ function name({ entry }: EntryDetailResponse) {
   return displayEntryNames(entry.name_zh, entry.name_en).primary;
 }
 
-function origin(mechanic: Mechanic, query?: URLSearchParams) {
+function origin(mechanic: Mechanic, { query, detail }: MechanicOptions) {
   const id = query?.get("from_entry");
-  if (!id) return;
-  if ((mechanic.id === LOAD || mechanic.id === COMBAT) && (query?.has("from_affinity") || query?.has("from_upgrade"))
-    && !fromArticle(query, "from_entry")) return;
-  if (mechanic.id === LOAD) return /^er:(?:weapon|protector):\d{1,10}$/.test(id) ? id : undefined;
-  if (mechanic.id === COMBAT) return /^er:weapon:\d{1,10}$/.test(id) ? id : undefined;
+  if (!id || !sameOriginBuild(query, detail.build_id)) return;
+  if (["from_affinity", "from_upgrade", "from_ash", "from_coating"].some(key => query?.has(key))
+    && !fromArticle(query, "from_entry", detail.build_id)) return;
+  if (mechanic.id === LOAD) return /^er:(?:weapon|protector|accessory):\d{1,10}$/.test(id) ? id : undefined;
+  if (mechanic.id === COMBAT) return /^er:(?:weapon|accessory):\d{1,10}$/.test(id) ? id : undefined;
   if (mechanic.id === EXCHANGE) return /^er:(?:goods|weapon|gem|accessory):\d{1,10}$/.test(id) ? id : undefined;
   if (/^er:goods:\d{1,10}$/.test(id)) return id;
 }
@@ -60,16 +65,63 @@ interface Example {
   detail: EntryDetailResponse;
   evidence: Evidence;
   config?: Config;
+  plan?: WorkshopPlan;
+  setup?: string;
 }
 
-function defaultStat(detail: EntryDetailResponse): DetailStat | undefined {
-  const stats = detail.sections.find(section => section.kind === "weapon")?.data?.stats;
-  if (Array.isArray(stats) && stats.length === 1) return stats[0];
+interface WeaponEvidence {
+  plan?: WorkshopPlan;
+  setup?: string;
+  combat?: Evidence;
+  ashes?: ReadonlyArray<{ id: string; skill: string; title: string }>;
 }
 
-async function readExample(options: MechanicOptions, mechanic: Mechanic, id: string): Promise<Example | undefined> {
-  const selected = mechanic.id === LOAD || mechanic.id === COMBAT ? fromArticle(options.query, "from_entry") : undefined;
-  const config = selected?.id === id ? selected : undefined;
+export async function readWeaponEvidence(
+  options: MechanicOptions, detail: EntryDetailResponse, requested?: Config,
+): Promise<WeaponEvidence | undefined> {
+  if (detail.entry.entity_type !== "weapon" || !(await options.matrixAvailable) || !live(options)) return;
+  const local = options.api.localReader?.();
+  if (!local || local.datasetId !== OWNER) return;
+  const { selectedWeapon, weaponConditions, ashChoices, supportsTwoHanded } = await import("./weapon-effects");
+  const selected = selectedWeapon(detail, detail);
+  if (!selected || !live(options)) return;
+  const { config, stat } = selected;
+  const raw = await local.weaponEffects(config.id, config.affinity, config.level, options.signal);
+  if (!live(options)) return;
+  const row = weaponConditions(raw, detail.build_id, config, stat);
+  if (!row) return;
+  const ashes = ashChoices(detail, row)?.choices;
+  const result: WeaponEvidence = { ashes };
+  const plan = requested && originPlan(options.query, detail.build_id, config);
+  if (plan && (plan.ash || plan.coating)) {
+    const ash = ashes?.find(item => item.id === plan.ash);
+    const coating = row.can_enchant && row.links.find(item => item.id === plan.coating);
+    if ((!plan.ash || ash) && (!plan.coating || coating)) {
+      result.plan = plan;
+      result.setup = [ash?.title, coating && displayEntryNames(coating.name, coating.name_en).primary]
+        .filter(Boolean).join(" · ");
+    }
+  }
+  if (row.two_hand && row.links.some(link => link.id === COMBAT)) {
+    const need = !Array.isArray(stat.requirements) && stat.requirements?.strength;
+    let note = row.paired ? "双手共持时改用成对动作。" : "可双手共持。";
+    if (supportsTwoHanded(row) && typeof need === "number" && Number.isSafeInteger(need) && need > 0
+      && !stat.not_applicable_fields?.some(field => field === "requirements" || field === "requirements.strength")) {
+      note = `单手需 ${need} 力气，双手共持需 ${strengthRequirement(need, true)} 力气。其他能力要求不变。`;
+    }
+    result.combat = { note, anchor: "section-weapon" };
+  }
+  return result;
+}
+
+export function defaultStat(detail: EntryDetailResponse): DetailStat | undefined {
+  const [section, duplicate] = detail.sections.filter(item => item.kind === "weapon");
+  const stats = section?.data?.stats;
+  if (!duplicate && Array.isArray(stats) && stats.length === 1) return stats[0];
+}
+
+async function readExample(options: MechanicOptions, mechanic: Mechanic, id: string, from?: string): Promise<Example | undefined> {
+  const config = from === id ? fromArticle(options.query, "from_entry", options.detail.build_id) : undefined;
   const query = new URLSearchParams();
   if (config) {
     query.set("context", "shared");
@@ -82,16 +134,25 @@ async function readExample(options: MechanicOptions, mechanic: Mechanic, id: str
     const returned = currentConfig(id, defaultStat(detail));
     if (returned?.affinity !== config.affinity || returned.level !== config.level) return;
   }
-  const evidence = mechanic.match(detail);
-  if (evidence) return { detail, evidence, config };
+  const needsPlan = config && (options.query?.has("from_ash") || options.query?.has("from_coating"));
+  const extras = needsPlan || mechanic.id === COMBAT
+    ? await readWeaponEvidence(options, detail, config).catch(() => undefined) : undefined;
+  const evidence = mechanic.id === COMBAT && detail.entry.entity_type === "weapon" ? extras?.combat : mechanic.match(detail);
+  if (evidence) return { detail, evidence, config, plan: extras?.plan,
+    setup: extras?.setup ?? (needsPlan ? "仅带回质变和强化等级" : undefined) };
 }
 
-function sampleCard({ detail, evidence, config }: Example, from?: string) {
+function sampleCard({ detail, evidence, config, plan, setup }: Example, from: string | undefined, tryOn: boolean) {
   const card = element("article", undefined, "mechanic-links__example");
   if (from === detail.entry.entity_id) card.append(element("span", t("正在阅读", "From your entry"), "muted"));
   const query = new URLSearchParams({ anchor: evidence.anchor });
-  card.append(link(name(detail), config ? weaponHref(config) : entryHash(detail.entry.entity_id) + "?" + query));
-  if (config) card.append(element("span", configLabel(config), "muted"));
+  card.append(link(name(detail), config ? weaponHref(config, detail.build_id, plan, evidence.anchor)
+    : entryHash(detail.entry.entity_id) + "?" + query));
+  if (config) card.append(element("span", [configLabel(config), setup].filter(Boolean).join(" · "), "muted"));
+  if (tryOn && ["talisman", "armor"].includes(detail.entry.entity_type)) {
+    const trial = new URLSearchParams({ try: detail.entry.entity_id, edition: detail.build_id });
+    card.append(link("试装", "#/saved?" + trial));
+  }
   card.append(element("span", evidence.note, "mechanic-links__reason"));
   return card;
 }
@@ -109,6 +170,7 @@ function categoryLinks(id: string, examples: Example[]) {
     category(t("浏览武器", "Browse weapons"), "weapon");
     category(t("浏览防具", "Browse armor"), "armor");
   }
+  category(t("浏览护符", "Browse talismans"), "talisman");
   category(t("浏览盾牌", "Browse shields"), "shield");
   category(t("浏览骨灰", "Browse Spirit Ashes"), "spirit_ash");
   category(t("浏览制作笔记", "Browse cookbooks"), "item", "items.cookbooks");
@@ -127,27 +189,37 @@ async function topicLink(host: HTMLElement, options: MechanicOptions, from?: Exa
     || group.rewards.some(item => item.acquisitions.some(record => record.member_id === from.detail.entry.entity_id))))) {
     query.set("pick", material);
   }
-  host.append(link(t(`对照 ${data.items.length} 份追忆的兑换条件`, `Compare costs for ${data.items.length} Remembrances`),
+  host.append(link(t("对照追忆的兑换条件", "Compare Remembrance costs"),
     topicHash("remembrances", query)));
 }
 
 async function showExamples(host: HTMLElement, options: MechanicOptions, mechanic: Mechanic) {
-  const from = origin(mechanic, options.query);
+  const from = origin(mechanic, options);
   const ids = new Set(from ? [from, ...mechanic.examples] : mechanic.examples);
-  const results = await Promise.all([...ids].map(id => readExample(options, mechanic, id).catch(() => undefined)));
+  const results = await Promise.all([...ids].map(id => readExample(options, mechanic, id, from).catch(() => undefined)));
+  const loadout = (mechanic.id === LOAD || mechanic.id === COMBAT) && !!options.api.localReader?.()
+    && (await options.matrixAvailable?.catch(() => false)) === true;
   if (!live(options)) return;
   const examples = results.filter((item): item is Example => !!item);
+  const selected = examples.find(item => item.detail.entry.entity_id === from);
+  const mix = mechanic.id === PHYSICK ? await import("./mechanic-physick")
+    .then(({ physickPanel }) => physickPanel(options, selected?.detail)).catch(() => undefined) : undefined;
+  if (!live(options)) return;
   const area = element("section", undefined, "mechanic-links mechanic-links--related");
   const browse = categoryLinks(mechanic.id, examples);
-  if (examples.length) {
+  if (mix) area.append(mix);
+  const cards = mix ? examples.filter(item => item.detail.entry.subcategory !== "items.tears") : examples;
+  if (cards.length) {
     const group = element("div", undefined, "mechanic-links__examples");
-    group.append(...examples.map(item => sampleCard(item, from)));
-    area.append(element("h3", t("相关词条示例", "Related examples")), group);
+    group.append(...cards.map(item => sampleCard(item, from, loadout)));
+    if (!mix) area.append(element("h3", t("相关词条示例", "Related examples")));
+    area.append(group);
   }
   if (mechanic.id === LOAD) {
     const control = loadControl(options.detail, examples.map(item => item.detail));
     if (control) area.append(control);
   }
+  if (loadout) browse.append(link("打开配装", "#/saved?loadout=1"));
   if (browse.childElementCount) area.append(browse);
   function insert() {
     if (!live(options) || !area.childElementCount || area.parentNode) return;
@@ -157,53 +229,73 @@ async function showExamples(host: HTMLElement, options: MechanicOptions, mechani
   }
   insert();
   if (mechanic.id === EXCHANGE) {
-    const selected = examples.find(item => item.detail.entry.entity_id === from);
     await topicLink(browse, options, selected).catch(() => undefined);
     if (browse.childElementCount) area.append(browse);
     insert();
   }
 }
 
-function relatedRule(root: HTMLElement, options: MechanicOptions, mechanic: Mechanic) {
+interface Connection extends Pick<Mechanic, "id" | "match"> {
+  verify: (detail: EntryDetailResponse) => boolean;
+  weapon?: boolean;
+}
+
+function relatedRule(root: HTMLElement, options: MechanicOptions, mechanic: Connection) {
   const evidence = mechanic.match(options.detail);
   if (!evidence) return;
   const kind = evidence.anchor.slice("section-".length);
-  const host = root.querySelector<HTMLElement>(`[data-section-kind="${kind}"]`);
+  const host = root.querySelector<HTMLElement>(`[data-section-kind="${kind}"]:not(.entry-catalog)`);
   if (!host) return;
-  const area = element("div", undefined, "mechanic-links mechanic-links--related");
+  const area = element("div", undefined, "mechanic-links mechanic-links--related mechanic-links--inline");
   const note = element("span", evidence.note, "mechanic-links__reason");
-  const query = new URLSearchParams({ anchor: "section-mechanic", from_entry: options.detail.entry.entity_id });
+  const id = options.detail.entry.entity_id;
   const jump = element("a", undefined, "text-link");
-  function setTarget(stat?: DetailStat) {
-    const config = currentConfig(options.detail.entry.entity_id, stat);
-    if (config) {
-      query.set("from_affinity", config.affinity);
-      query.set("from_upgrade", String(config.level));
-    } else {
-      query.delete("from_affinity");
-      query.delete("from_upgrade");
-    }
-    jump.href = entryHash(mechanic.id) + "?" + query;
+  let stat = defaultStat(options.detail);
+  let plan: WorkshopPlan | undefined;
+  function setTarget() {
+    const config = currentConfig(id, stat);
+    jump.href = entryHash(mechanic.id) + "?" + ruleQuery(id, options.detail.build_id, config, plan,
+      mechanic.weapon ? "from_weapon" : "from_entry");
   }
-  setTarget(kind === "weapon" ? defaultStat(options.detail) : undefined);
+  setTarget();
   void options.linksAvailable?.then(async enabled => {
     if (!enabled || !live(options)) return;
+    if (mechanic.weapon && (!(await options.matrixAvailable) || !live(options))) return;
+    const header = Array.from(root.querySelectorAll<HTMLAnchorElement>(".mechanic-reading a"))
+      .find(link => link.hash === entryHash(mechanic.id));
+    // Reserve DOM order without showing an unverified link or delaying faster rules.
+    const position = document.createComment("");
+    host.append(position);
     const detail = await options.api.entryDetail<EntryDetailResponse>(mechanic.id,
       new URLSearchParams({ include: "mechanic" }), options.signal);
-    if (!live(options) || !sameEdition(detail, options.detail, mechanic.id) || !readable(detail) || !confirmsRule(detail, mechanic)) return;
-    jump.textContent = t("查看规则 · ", "See rules · ") + name(detail);
+    if (!live(options) || !sameEdition(detail, options.detail, mechanic.id) || !readable(detail) || !mechanic.verify(detail)) return;
+    if (header && !stat) {
+      header.href = jump.href;
+      position.remove();
+      return;
+    }
+    jump.textContent = mechanic.weapon ? "补正等级与战灰质变" : name(detail);
     area.append(jump, note);
-    host.append(area);
+    position.replaceWith(area);
   }).catch(() => undefined);
-  if (kind === "weapon") return (stat: DetailStat) => {
-    const current = mechanic.match(options.detail, stat);
-    area.hidden = !current;
-    note.textContent = current?.note ?? "";
-    setTarget(stat);
+  if (stat || kind === "weapon") return {
+    update(next: DetailStat) {
+      stat = next;
+      if (kind === "weapon") {
+        const current = mechanic.match(options.detail, next);
+        area.hidden = !current;
+        note.textContent = current?.note ?? "";
+      }
+      setTarget();
+    },
+    plan(next?: WorkshopPlan) {
+      plan = next;
+      setTarget();
+    },
   };
 }
 
-export function mountConnections(root: HTMLElement, options: MechanicOptions) {
+export function mountConnections(root: HTMLElement, options: MechanicOptions, scaling?: Connection) {
   const { detail } = options;
   if (!readable(detail) || !options.linksAvailable) return;
   if (detail.entry.entity_type === "mechanic") {
@@ -216,8 +308,15 @@ export function mountConnections(root: HTMLElement, options: MechanicOptions) {
     }
     return;
   }
-  const updates = mechanics.map(item => relatedRule(root, options, item)).filter(update => !!update);
-  if (updates.length) return { update(stat: DetailStat) {
-    if (live(options)) updates.forEach(update => update(stat));
-  } };
+  const rules: Connection[] = mechanics.map(item => ({ ...item, verify: detail => confirmsRule(detail, item) }));
+  if (scaling) rules.push(scaling);
+  const updates = rules.map(item => relatedRule(root, options, item)).filter(update => !!update);
+  if (updates.length) return {
+    update(stat: DetailStat) {
+      if (live(options)) updates.forEach(item => item.update(stat));
+    },
+    plan(plan?: WorkshopPlan) {
+      if (live(options)) updates.forEach(item => item.plan(plan));
+    },
+  };
 }

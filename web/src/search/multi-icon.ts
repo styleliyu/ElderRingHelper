@@ -4,7 +4,8 @@ import type { MultiSearchOptions } from "./multi";
 import { displayedIcon, entryIconSource } from "./multi-icon-source";
 import { parseSearchState, type SearchState } from "./state";
 
-export type MultiIconOptions = Pick<MultiSearchOptions, "api" | "choices" | "entryHref" | "resultActions">;
+export type MultiIconOptions = Pick<MultiSearchOptions, "api" | "choices" | "entryHref" | "resultActions">
+  & Partial<Pick<MultiSearchOptions, "library">>;
 
 export function multiIconButton(
   options: MultiIconOptions, state: () => SearchState, pageSignal: AbortSignal,
@@ -39,19 +40,31 @@ function iconTrigger(
     if (pageSignal.aborted || !trigger.isConnected || trigger.hasAttribute("aria-busy") || trigger.getAttribute("aria-expanded") === "true") return;
     trigger.setAttribute("aria-busy", "true");
     failure?.remove();
+    // A second press must finish on the trigger before a dialog can appear under it.
+    const pending = new AbortController();
+    const { signal } = pending;
+    const cancel = () => {
+      pending.abort();
+      trigger.removeAttribute("aria-busy");
+    };
+    for (const type of ["pointerdown", "keydown", "input", "focusin", "pagehide"]) {
+      window.addEventListener(type, cancel, { capture: true, signal });
+    }
+    pageSignal.addEventListener("abort", cancel, { signal });
     try {
       const icon = source ? displayedIcon(trigger, options, source) : undefined;
       const { openMultiIconDialog } = await import("./multi-icon-dialog");
-      if (!pageSignal.aborted && trigger.isConnected) openMultiIconDialog(trigger, options, state(), pageSignal, icon);
+      if (signal.aborted || !trigger.isConnected || document.querySelector("dialog[open]")) return;
+      openMultiIconDialog(trigger, options, state(), pageSignal, icon);
     } catch {
-      if (pageSignal.aborted || !trigger.isConnected) return;
+      if (signal.aborted || !trigger.isConnected) return;
       failure = document.createElement("p");
       failure.setAttribute("role", "alert");
       failure.textContent = source ? t("无法确认当前图标，请刷新词条后重试。", "Refresh the entry to verify this icon.")
         : t("无法打开搜图工具，请重试。", "Could not open image search. Try again.");
       (trigger.closest(".search-primary") ?? trigger.parentElement)?.append(failure);
     } finally {
-      trigger.removeAttribute("aria-busy");
+      if (!signal.aborted) cancel();
     }
   };
   return trigger;

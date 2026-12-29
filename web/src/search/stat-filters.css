@@ -13,12 +13,29 @@
 .numeric-row select { text-overflow: ellipsis; }
 .search-filters .numeric-row [aria-invalid=true] { border-color: var(--color-error); }
 .search-filters .numeric-message { line-height: 1.5; overflow-wrap: anywhere; }
+.player-stat-filters {
+  display: grid;
+  justify-items: start;
+  gap: .2rem;
+}
+.player-stat-filters p:empty { display: none; }
+.player-stat-filters .text-link {
+  min-height: 2rem;
+  padding: .25rem 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font-size: .85rem;
+}
+.player-stat-filters p { line-height: 1.5; }
+.numeric-row[data-player-stat] { border-inline-start: 2px solid var(--color-accent); }
+.numeric-row[data-player-stat=draft] { border-inline-start-style: dashed; }
 
 @media (max-width: 57.999rem) {
   .search-filters .numeric-row {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 2.75rem;
   }
-  .search-filters .numeric-filters :is(.numeric-remove, .filter-chip, input, select) { min-height: 2.75rem; }
+  .search-filters .numeric-filters :is(.numeric-remove, .filter-chip, .player-stat-filters .text-link, input, select) { min-height: 2.75rem; }
   .search-filters .numeric-row :is(input, select) { font-size: 1rem; }
   .search-filters .numeric-row [name=numeric_operator] { padding-inline: 0.25rem; }
 }

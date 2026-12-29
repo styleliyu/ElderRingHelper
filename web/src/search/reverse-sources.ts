@@ -1,8 +1,13 @@
 import type { DropRelationData, EntryDetailResponse, GuideLink, QuestlineData } from "../api/types";
+import { questId, stageOf } from "../api/quest-directory";
 import type { RemembranceAcquisition } from "../api/wiki-topics";
-import { acquisitionLocationLabel, formatRegionAndLocation, isActionableAcquisitionRecord } from "../entry-detail/acquisition-view";
+import {
+  acquisitionLocationLabel, formatRegionAndLocation, isActionableAcquisitionRecord,
+  methodLabel as acquisitionLabel, trackerClue, type MethodEvidence,
+} from "../entry-detail/acquisition-view";
 import { entryTypeLabel } from "../entry-detail/entry-controls";
 import { verifiedGuideLinks } from "../entry-detail/guide-link-data";
+import { rewardLink, trackerItem } from "../entry-detail/quest-reward-index";
 import { questStageAnchor } from "../entry-detail/quest-text";
 import { ACQUISITION_LABELS_EN, displayEntryNames, localizedName, t } from "../i18n";
 import { topicHash } from "../router";
@@ -13,7 +18,10 @@ import type { ReverseContext, ReverseGroup, ReverseRow } from "./reverse-links";
 type RecordData = Record<string, unknown>;
 const string = (v: unknown) => typeof v === "string" && v.trim() ? v.trim() : null;
 
-export function methodLabel(key: unknown) {
+export function methodLabel(key: unknown, row?: MethodEvidence) {
+  if (key === "quest_reward" && row?.via_dialogue === true || key === "enemy_drop" && row?.via_npc === true) {
+    return acquisitionLabel(key, row);
+  }
   return typeof key === "string" && key !== "unknown" && Object.hasOwn(LABELS, key) && Object.hasOwn(ACQUISITION_LABELS_EN, key)
     ? t(LABELS[key]!, ACQUISITION_LABELS_EN[key]!) : t("获取线索", "Acquisition clue");
 }
@@ -55,27 +63,36 @@ export function readDrops(ctx: ReverseContext): ReverseGroup[] {
 export async function questItems(ctx: ReverseContext): Promise<ReverseGroup[]> {
   const { detail, book, href } = ctx;
   const id = detail.entry.entity_id;
-  const rows: ReverseRow[] = [];
+  const rewards: ReverseRow[] = [];
+  const guideItems: ReverseRow[] = [];
   for (const section of visible(detail, "questline")) {
     const quest = section.data as unknown as QuestlineData | undefined;
-    if (!quest?.characters?.some(actor => actor.role === "character" && actor.entity_id === id)) continue;
+    if (!quest || !questId(quest.quest_id) || !quest.characters?.some(actor => actor.role === "character" && actor.entity_id === id)) continue;
     for (const step of quest.stages ?? []) {
-      if (!step.stage_id.startsWith(quest.quest_id + ":stage:")) continue;
+      if (!stageOf(step.stage_id, quest.quest_id)) continue;
       for (const reward of step.rewards ?? []) {
-        const item = reward.entity;
-        if (reward.mapping_status !== "mapped" || item?.role !== "reward" || !ownsEntry(book.id, item.entity_id, "item")) continue;
-        const label = localizedName(item.name_zh, item.name_en, "", "") || localizedName(reward.name_zh, reward.name_en, "", "");
-        if (!label) continue;
+        const item = Array.isArray(reward.field_evidence) && rewardLink(reward);
+        if (!item || !ownsEntry(book.id, item.entity_id, "item")) continue;
+        const label = displayEntryNames(item.name_zh, item.name_en).primary;
+        const guide = trackerItem(reward);
+        const quantity = !guide && reward.amount && Number.isSafeInteger(reward.amount) && reward.amount > 0
+          ? "× " + reward.amount : "";
         const questName = localizedName(quest.name_zh, quest.name_en, "支线", "Quest");
         const index = t(`第 ${step.display_order} 步`, `Step ${step.display_order}`);
         const risk = step.script_verification_status === "conflicted" ? t("资料有分歧", "Sources disagree")
           : step.script_verification_status !== "verified" ? t("条件待核实", "Conditions unverified") : "";
-        rows.push({ label, href: href(item.entity_id), note: [reward.amount ? "× " + reward.amount : "", risk].filter(Boolean).join(" · "),
+        const rows = guide ? guideItems : rewards;
+        const anchor = book.id === "eldenring" && book.capabilities?.quest_rewards ? "section-quest-rewards" : undefined;
+        const basis = guide ? t("攻略关联", "Guide record") : quantity;
+        rows.push({ label, href: href(item.entity_id, anchor), note: [basis, risk].filter(Boolean).join(" · "),
           related: [{ label: questName + " · " + index, href: href(id, questStageAnchor(step.stage_id)) }] });
       }
     }
   }
-  return [{ title: t("相关支线奖励", "Related quest rewards"), rows }];
+  return [
+    { title: t("相关支线奖励", "Related quest rewards"), rows: rewards },
+    { title: t("支线关联物品", "Related quest items"), rows: guideItems },
+  ].filter(group => group.rows.length);
 }
 
 function location(row: RecordData) {
@@ -97,7 +114,7 @@ export async function readAcquisition(ctx: ReverseContext, records: RecordData[]
   for (const row of clues) {
     const source = string(row.source_entity_id);
     if (source && source !== id && ownsEntry(book.id, source, "item")) ids.add(source);
-    if (ids.size === 12) break;
+    if (ids.size === 100) break;
   }
   const summaries = ids.size ? await api.entrySummaries?.([...ids], signal, detail.build_id) : undefined;
   if (!ctx.current()) return [];
@@ -107,18 +124,19 @@ export async function readAcquisition(ctx: ReverseContext, records: RecordData[]
     const actor = source && ids.has(source) ? summaries?.get(source) : null;
     const stage = string(row.earliest_stage);
     const numbered = stage?.match(/^er:quest:[^:]+:stage:s(\d+)$/)?.[1];
-    const method = methodLabel(row.acquisition_type);
-    const place = location(row);
+    const guide = book.id === "eldenring" ? trackerClue(row) : null;
+    const method = guide ? t("支线获取线索", "Quest clues") : methodLabel(row.acquisition_type, row);
+    const place = guide ?? briefClue(location(row));
     let link = chapter;
     let label = method;
-    let note = briefClue(place);
+    let note = place;
     if (source && actor?.entity_id === source && ownsEntry(book.id, source, actor.entity_type)) {
       const step = numbered && stage && ["character", "npc"].includes(actor.entity_type);
       label = displayEntryNames(actor.name_zh, actor.name_en).primary;
       link = href(source, step ? questStageAnchor(stage!) : undefined);
-      note = [method, step ? t(`第 ${numbered} 阶段`, `Stage ${numbered}`) : "", briefClue(place)].filter(Boolean).join(" · ");
+      note = [method, step && !guide ? t(`第 ${numbered} 阶段`, `Stage ${numbered}`) : "", place].filter(Boolean).join(" · ");
     } else if (!place && row.acquisition_type === "unknown") continue;
-    else if (book.capabilities?.map_routes && api.mapPage) note = "";
+    else if (!guide && book.capabilities?.map_routes && api.mapPage) note = "";
     rows.set(JSON.stringify([link, label, note]), { label, href: link, note });
   }
   return [{ title: t("获取方式与来源", "Acquisition sources"), rows: [...rows.values()],

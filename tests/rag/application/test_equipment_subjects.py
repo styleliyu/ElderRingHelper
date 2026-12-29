@@ -76,6 +76,16 @@ def _prepare(query, *, detail=None, **kwargs):
     ("寒铁大剑与玄武战锤重量小于5", {SWORD}),
     ("霜鸣+12", {OTHER}),
     ("Black Hammer at +12", {HAMMER}),
+    ("查看寒铁大剑+12面板", {SWORD}),
+    ("请问霜鸣＋１２的攻击力是多少？", {OTHER}),
+    ("What are Black Hammer +12 stats?", {HAMMER}),
+    ("What is the weight of Cold Iron Blade at +12?", {SWORD}),
+    ("How much does Black Hammer +12 weigh?", {HAMMER}),
+    ("寒铁大剑+12有多重？", {SWORD}),
+    ("霜鸣+12的力量需求是多少", {OTHER}),
+    ("寒铁大剑+12的魔力伤害", {SWORD}),
+    ("Cold Iron Blade +12 magic damage", {SWORD}),
+    ("Cold Iron Blade +12 fire attack power", {SWORD}),
 ])
 def test_named_equipment_only_lists_verified_configurations_of_those_subjects(query, ids):
     result = _prepare(query)
@@ -96,6 +106,49 @@ def test_a_failed_condition_on_named_equipment_never_substitutes_another_item(qu
     assert not result.plan.request.allowed_entity_ids
     assert "可核实" in result.conditions["notices"][0]
     assert "verified configuration" in result.conditions["notices_en"][0]
+
+
+@pytest.mark.parametrize("query", [
+    "玄武战锤+12的属性", "玄武战锤+12面板", "玄武战锤+12怎么获得", "Black Hammer +12 stats",
+    "Where can I find Black Hammer +12?", "Black Hammer +12.", "怎么获得玄武战锤+12",
+])
+def test_a_recorded_level_on_another_weapon_is_not_evidence_for_the_named_one(query):
+    detail = _detail()
+    item, = detail.detail_records_for_entities([HAMMER])[HAMMER]
+    rows = item["computed"]["equipment"]["rows"]
+    rows[:] = [dict(rows[0], upgrade_level=n) for n in (0, 10, 13)]
+    result = _prepare(query, detail=detail)
+    assert result.stopped == "configurations" and not result.plan.request.allowed_entity_ids
+    assert result.conditions["equipment"] == {"upgrade_level": 12}
+    assert {chip["id"] for chip in result.conditions["applied"]} >= {"equipment:subject", "equipment:level"}
+    assert len(result.conditions["notices"]) == 1
+    assert "+12" in result.conditions["notices"][-1] and "+12" in result.conditions["notices_en"][-1]
+    retry = _prepare(query, detail=detail, ignored_conditions=("equipment:subject",))
+    assert retry.plan.request.allowed_entity_ids == {SWORD, OTHER}
+    rows.append(dict(rows[0], upgrade_level=12))
+    hit = _prepare(query, detail=detail)
+    assert hit.condition_only and hit.plan.request.allowed_entity_ids == {HAMMER}
+    config, = hit.configurations.rows[HAMMER]
+    assert config["upgrade_level"] == 12
+    if "获得" in query or "find" in query:
+        assert "获取时" in hit.conditions["notices"][0] and "acquisition" in hit.conditions["notices_en"][0]
+
+
+@pytest.mark.parametrize("query", ["普通 寒铁大剑 +12面板", "Standard Cold Iron Blade at +12 stats"])
+def test_panel_request_cannot_drop_an_affinity_or_manual_weight_limit(query):
+    for bound, expected in ((3, frozenset()), (4, {SWORD})):
+        result = _prepare(query, numeric_conditions=(NumericPredicate("weight", "between", 0, bound),))
+        assert result.plan.request.allowed_entity_ids == expected
+        assert result.conditions["equipment"] == {"upgrade_level": 12, "affinity": "standard"}
+
+
+@pytest.mark.parametrize("query", ["玄武战锤+12能用什么战灰", "Black Hammer +12 with an unknown skill"])
+def test_unresolved_question_about_a_specific_upgrade_cannot_match_other_weapons(query):
+    result = _prepare(query)
+    assert result.stopped == "conditions" and not result.configurations
+    assert "分开查询" in result.conditions["issues"][0] and "separately" in result.conditions["issues_en"][0]
+    retry = _prepare(query, ignored_conditions=("equipment:level",))
+    assert not retry.conditions["issues"] and "equipment" not in retry.conditions
 
 
 @pytest.mark.parametrize("kwargs", [

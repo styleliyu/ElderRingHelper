@@ -1,3 +1,4 @@
+import { componentElement } from "../dom";
 import type { EntryDetailResponse, GuideLink } from "../api/types";
 import { isEn, t } from "../i18n";
 import { entryHash } from "../router";
@@ -46,12 +47,7 @@ export function withoutGuideLore(detail: EntryDetailResponse, dataset: string): 
   return { ...detail, guide_links: detail.guide_links?.filter(link => !rendered.has(link)) };
 }
 
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, part: string, label?: string): HTMLElementTagNameMap[K] {
-  const result = document.createElement(tag);
-  result.className = "guide-lore__" + part;
-  if (label) result.textContent = label;
-  return result;
-}
+const node = componentElement("guide-lore");
 
 function scrollLink(links: TopicLink[], current: ScrollEntry): HTMLLIElement {
   const target = links[0]!;

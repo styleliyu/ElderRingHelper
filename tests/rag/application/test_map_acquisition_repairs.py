@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from copy import deepcopy
+from dataclasses import replace
 import os
 from pathlib import Path
 
@@ -15,10 +16,12 @@ from elden_rag.application.map_routes import MapQuery, MapReader
 from elden_rag.retrieval.pagination import CursorError
 from elden_rag.storage import DetailReadOnlyRepository, ReadOnlyRepository
 from elden_rag.storage.acquisition_repairs import AcquisitionRepairs, acquisition_repairs
+from tests.rag.storage.test_acquisition_quarantine import HIDDEN as WITHDRAWN_PICKUPS
 from elden_rag.storage.local_repairs import use_repairs
 from elden_rag.storage.map_graces import GraceEvidence
 from tests.rag.interfaces.test_map_points import _bundle, _load, atlas
 from tests.rag.interfaces.test_map_routes import ENEMY, ITEM, OTHER, VARIANT, _source, mounted
+from tests.rag.storage.merchant_cases import MISPLACED_SHOPS
 
 
 def _read(reader, catalog, *, limit=50, cursor=None, places=False, graces=False, permitted=True, **filters):
@@ -203,7 +206,8 @@ def test_current_reward_slots_are_bidirectional_and_preserve_independent_awards(
             for record, old_lot, old_member, lot, member in _SLOTS
         }
         assert {key: row["acquisition_id"] for key, row in plan.replacements.items()} == expected
-        assert plan.excluded == expected.keys() and plan.by_id.keys() == set(expected.values())
+        assert plan.excluded == expected.keys() | MISPLACED_SHOPS | WITHDRAWN_PICKUPS
+        assert plan.by_id.keys() == set(expected.values())
         assert {row["source_record_id"] for row in plan.by_id.values() if row["location"]} == {
             "7773802", "7770691", "7773785", "7900114", "7900115",
         }
@@ -217,7 +221,7 @@ def test_current_reward_slots_are_bidirectional_and_preserve_independent_awards(
 
         before = awards()
         assert (len(before), len({row.entity_id for row in before.values()})) == (283, 197)
-        assert plan.excluded <= before.keys() and not plan.by_id.keys() & before.keys()
+        assert plan.excluded & before.keys() == expected.keys() and not plan.by_id.keys() & before.keys()
         sword = "er:weapon:3060000"
         place, = _read(reader, catalog, entity_id=sword).items
         assert (place.source_kind, place.region, place.acquisition_id) == ("place_link", "Capital Outskirts", None)
@@ -226,8 +230,9 @@ def test_current_reward_slots_are_bidirectional_and_preserve_independent_awards(
         assert {row.acquisition_id for row in pickups} == {
             f"er-ap:{key}:12030303:er:protector:570300" for key in (7771274, 7900182, 7900183, 7900184)
         }
-        old_routes = frozenset(before[key].route_id for key in plan.excluded)
-        with use_repairs((repo, plan)):
+        old_routes = frozenset(before[key].route_id for key in expected)
+        # Isolate the reward reassignment. The label audit compares every route with wording on and off.
+        with use_repairs((repo, replace(plan, location_labels={}))):
             after = awards()
             assert (len(after), len({row.entity_id for row in after.values()})) == (283, 207)
             reward = after[f"er-ap:7773810:20100:{sword}"]

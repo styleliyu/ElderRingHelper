@@ -46,6 +46,10 @@ def numeric_sql(conditions: list[NumericCondition]) -> tuple[str, list[Any]]:
     checks, args = [], []
     for condition in conditions:
         path = '$."' + condition.field + '"'
+        # json_extract maps false to 0 and SQLite orders text above numbers.
+        # Neither is evidence for a zero requirement or a numeric lower bound.
+        checks.append("json_type(n.payload,?) IN ('integer','real')")
+        args.append(path)
         if condition.operator == 'between':
             checks.append('json_extract(n.payload,?) BETWEEN ? AND ?')
             args.extend((path, condition.value, condition.upper))

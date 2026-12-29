@@ -1,5 +1,6 @@
+import { element } from "../dom";
 import { entrySigil } from "../components/sigil";
-import { CATEGORY_LABELS_EN, ENTITY_TYPE_LABELS_EN, isEn, t } from "../i18n";
+import { CATEGORY_LABELS_EN, ENTITY_TYPE_LABELS_EN, SEARCH_TYPE_LABELS_ZH, isEn, t } from "../i18n";
 import type { CatalogResponse } from "./catalog";
 
 export const CATEGORIES = [
@@ -15,19 +16,15 @@ export function categoryLabel(id: string, zh: string): string {
   return isEn() ? (CATEGORY_LABELS_EN[id] ?? zh) : zh;
 }
 
-const SINGLE_TYPE_LABELS: Record<string, string> = {
-  shield: "盾牌", ammo: "箭与弩箭", ash_of_war: "战灰", skill: "战技", sorcery: "魔法",
-  incantation: "祷告", other_npc: "其他 NPC", creature: "生物", boss: "首领", material: "材料", consumable: "消耗品",
-};
-
 export function coveredCategoryLabel(
   [id, label, members]: typeof CATEGORIES[number], typeCounts?: Record<string, number>,
 ): string {
   if (typeCounts && members.length > 1) {
     const supported = members.filter(type => (typeCounts[type] ?? 0) > 0);
     const single = supported.length === 1 ? supported[0] : undefined;
-    if (single && SINGLE_TYPE_LABELS[single]) {
-      return (isEn() ? ENTITY_TYPE_LABELS_EN[single] : SINGLE_TYPE_LABELS[single]) ?? categoryLabel(id, label);
+    // These three categories retain the broader heading even with one matching type.
+    if (single && single !== "weapon" && single !== "character" && single !== "item") {
+      return (isEn() ? ENTITY_TYPE_LABELS_EN[single] : SEARCH_TYPE_LABELS_ZH[single]) ?? categoryLabel(id, label);
     }
   }
   return categoryLabel(id, label);
@@ -51,11 +48,10 @@ export function categoryCoverage(data: CatalogResponse): Record<string, number> 
 let nextQuickId = 0;
 
 function categoryRail(strip: HTMLElement) {
-  const rail = document.createElement("div");
-  rail.className = "category-rail";
+  const rail = element("div", "category-rail");
   strip.id = `category-quick-${++nextQuickId}`;
   function arrow(direction: -1 | 1): HTMLButtonElement {
-    const button = document.createElement("button");
+    const button = element("button");
     button.type = "button";
     button.className = "category-quick__arrow";
     button.dataset.direction = direction < 0 ? "left" : "right";
@@ -116,49 +112,38 @@ function categoryRail(strip: HTMLElement) {
     });
     observer.observe(rail);
   } else queueMicrotask(layout);
-  return { rail, layout, center };
+  // ResizeObserver will measure an unpainted or previously hidden rail.
+  return { rail, layout: () => { if (lastLayout || typeof ResizeObserver === "undefined") layout(); }, center };
 }
 
-export function createCategories(active: string, multi = false) {
-  const field = document.createElement("fieldset");
-  field.className = "filter-fieldset category-fieldset";
-  const legend = document.createElement("legend");
-  legend.textContent = t("分类", "Categories");
-  const scope = document.createElement("small");
-  scope.textContent = multi ? t("已选库收录", "Selected datasets") : t("本库收录", "In dataset");
-  legend.append(scope);
-  const grid = document.createElement("div");
-  grid.className = "category-grid";
-  field.append(legend, grid);
-  const quick = document.createElement("div");
-  quick.className = "category-quick";
+export function createCategories(active: string, _multi?: boolean) {
+  const field = element("fieldset", "filter-fieldset category-fieldset");
+  const grid = element("div", "category-grid");
+  field.append(element("legend", undefined, t("分类", "Categories")), grid);
+  const quick = element("div", "category-quick");
   quick.setAttribute("role", "group");
   quick.setAttribute("aria-label", t("快速分类", "Quick categories"));
   const { rail, layout, center } = categoryRail(quick);
   const choices = CATEGORIES.map(category => {
     const [id, label, types] = category;
     const title = document.createTextNode(categoryLabel(id, label));
-    const row = document.createElement("label");
-    row.className = "category-chip";
-    const input = document.createElement("input");
+    const row = element("label", "category-chip");
+    const input = element("input");
     input.type = "radio";
     input.name = "category";
     input.value = id;
     input.checked = id === active;
-    const caption = document.createElement("span");
-    caption.className = "category-choice";
-    const count = document.createElement("small");
-    count.className = "category-count";
-    caption.append(entrySigil(types[0] ?? "all"), title, count);
+    const caption = element("span", "category-choice");
+    caption.append(entrySigil(types[0] ?? "all"), title);
     row.append(input, caption);
     grid.append(row);
-    const shortcut = document.createElement("button");
+    const shortcut = element("button");
     shortcut.type = "button";
     shortcut.textContent = title.data;
     shortcut.dataset.category = id;
     shortcut.onclick = () => { input.click(); center(shortcut); };
     quick.append(shortcut);
-    return { id, category, title, row, input, count, shortcut };
+    return { id, category, title, row, input, shortcut };
   });
 
   quick.addEventListener("keydown", event => {
@@ -176,18 +161,12 @@ export function createCategories(active: string, multi = false) {
   });
 
   function sync(counts?: Record<string, number>, typeCounts?: Record<string, number>): void {
-    scope.hidden = !counts;
     const focused = document.activeElement;
     for (const choice of choices) {
-      const { id, row, input, count, shortcut, category, title } = choice;
+      const { id, row, input, shortcut, category, title } = choice;
       title.data = shortcut.textContent = coveredCategoryLabel(category, typeCounts);
-      const recorded = counts?.[id];
       const absent = typeCounts && category[2].length && category[2].every(type => !typeCounts[type]);
-      const total = recorded ?? (absent ? 0 : undefined);
-      const known = total !== undefined && Number.isSafeInteger(total) && total >= 0;
-      count.textContent = known ? String(total) : "";
-      input.setAttribute("aria-label", known ? `${title.data} (${total})` : title.data);
-      shortcut.setAttribute("aria-label", input.getAttribute("aria-label")!);
+      const total = counts?.[id] ?? (absent ? 0 : undefined);
       // A bookmarked category remains visible until the player leaves it.
       row.hidden = input.disabled = shortcut.hidden = id !== "all" && total === 0 && !input.checked;
       shortcut.setAttribute("aria-pressed", String(input.checked));

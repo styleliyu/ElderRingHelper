@@ -184,7 +184,40 @@ def test_mod_form_proves_only_its_own_null_axis_and_preserves_the_evidence_looku
         assert row["affinity"] is None and row["form_affinity"] == "heavy" and row["upgrade_level"] == 12
         assert "form_affinity" not in records["variant"][1]
     else:
-        assert "variant" not in matches.rows
+        # Even the aggregate copy under the primary is from the wrong release.
+        assert not matches.rows
+
+
+@pytest.mark.parametrize("change", ["build", "database", "manifest", "detail_build", "unbound", "public", "shared"])
+def test_upgrade_selection_never_reads_a_foreign_or_private_configuration_projection(change):
+    def forbidden(**_):
+        pytest.fail("a restricted or mismatched projection must not be consulted")
+
+    with ReadOnlyRepository.open_manifest(FIXTURE) as repo:
+        baseline = {"build_id": repo.build_id, "database_sha256": repo.manifest["database_sha256"]}
+        manifest = {"active_build_id": "detail", "rag_baseline": baseline}
+        if change == "build":
+            baseline["build_id"] = "other"
+        elif change == "database":
+            baseline["database_sha256"] = "unrelated"
+        elif change == "manifest":
+            baseline["manifest_sha256"] = "stale"
+        elif change == "detail_build":
+            manifest["active_build_id"] = "previous"
+        elif change == "unbound":
+            del manifest["rag_baseline"]
+        detail = SimpleNamespace(build_id="detail", public_only=change == "public", manifest=manifest,
+                                 matching_equipment_configurations=forbidden, get_entities_many=lambda _: {})
+        service = SearchService(repo)
+        service.quest_projection_repository = detail
+        result = service.search(SearchRequest("焰星短刃+12面板", allow_local_descriptions=change != "shared"))
+        assert not result.groups and not result.weak_results
+        assert result.query_conditions["equipment_subjects"] == ["焰星短刃"]
+        if change == "shared":
+            assert "公开" in result.query_conditions["issues"][0]
+            assert "public" in result.query_conditions["issues_en"][0]
+        else:
+            assert "+12" in result.query_conditions["notices_en"][-1]
 
 
 def test_status_build_has_a_measurable_meaning_and_innate_does_not_use_infused_rows():

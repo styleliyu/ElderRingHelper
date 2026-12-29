@@ -98,11 +98,21 @@ def _stage(stage: QuestStage) -> QuestChoiceStage | None:
 def _character(catalog: CatalogService, member: str) -> QuestCharacter | None:
     # Quest sections are attached to the exact member. Its main article can have no quest at all.
     actor = catalog.article_for_member(member)
-    if (not actor or catalog.article_for_member(actor) != actor or catalog.article_types.get(actor) != ["character"]
+    if (not actor or catalog.article_for_member(actor) != actor
             or member not in catalog.member_ids.get(actor, ())
             or any(len(key) > 192 or not re.fullmatch(_ACTOR_ID, key)
                    or not _label(key) for key in (member, actor))):
         return None
+    types = catalog.article_types.get(actor)
+    if types != ["character"]:
+        # Gurranq shares his article with two combat records. Only the speaking
+        # character itself can own a quest, even when a boss has the same name.
+        if types != ["boss", "character"] or actor != member or catalog.repository.public_only:
+            return None
+        record = catalog.repository.get_entities_many([member]).get(member)
+        if (not record or record.get("entity_id") != member or record.get("entity_type") != "character"
+                or record.get("build_id") != catalog.build_id):
+            return None
     english = _label(catalog.article_names_en.get(actor))
     name = _label(catalog.article_names.get(actor)) or english
     return QuestCharacter(entity_id=actor, member_id=member, name=name, name_en=english) if name else None

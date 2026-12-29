@@ -104,9 +104,15 @@ def test_manual_and_text_conditions_must_hold_on_the_same_row(monkeypatch):
         request = SearchRequest('重量小于5的武器', numeric_conditions=(NumericPredicate('requirements.strength','lt',15),))
         assert service.search(request).total == 0
         assert service.search(SearchRequest('重量大于7并且不带出血的武器')).total == 0
-        loose = service.search(SearchRequest('重量大于7并且不要带出血的武器'))
+        for phrase in ('不要带出血', '排除出血'):
+            strict = service.search(SearchRequest(f'重量大于7并且{phrase}的武器'))
+            assert strict.total == strict.weak_total == 0
+            assert not strict.query_conditions['issues']
+            assert '包含数值未知的配置。' not in strict.query_conditions['notices']
+        loose = service.search(SearchRequest('重量大于7并且排除已知带出血的武器'))
         assert loose.ordered_result_ids == [WEAPON]
         assert '包含数值未知的配置。' in loose.query_conditions['notices']
+        assert loose.groups[0].results[0].matching_configurations[0]['stat_id'] == 'b'
         response = service.search(SearchRequest('重量小于5并且不带出血的武器'))
         assert response.ordered_result_ids == [WEAPON]
         configuration = response.groups[0].results[0].matching_configurations[0]

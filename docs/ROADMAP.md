@@ -1,6 +1,6 @@
 # ElderRingHelper 版本路线
 
-**[v0.9.0 Wiki 阅读版](releases/v0.9.0/EXECUTION.md)** 沿用 [v0.8.0 十库](project/CURRENT-STATE.md)。应用版本与数据版本分开记录。下方里程碑用于核对功能，发布范围以相应发布记录和服务登记为准。
+**[v0.15.0 Wiki 应用](releases/v0.15.0/EXECUTION.md)** 沿用 [v0.8.0 十库](project/CURRENT-STATE.md)。应用版本与数据版本分开记录。下方里程碑用于核对功能，发布范围以相应发布记录和服务登记为准。
 
 - [Wiki 设计总纲](project/wiki/README.md)记录产品取舍，[版本和验收任务](project/wiki/DELIVERY.md)列出建议顺序、依赖和完成条件。当前工作树见[本地开发进度](project/wiki/PROGRESS.md)。
 - [当前状态](project/CURRENT-STATE.md)和[交接](HANDOFF.md)记录开发分支、主线和生产的区别。

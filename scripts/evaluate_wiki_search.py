@@ -3,21 +3,26 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from contextlib import closing
+from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
 import re
 import sqlite3
+from statistics import fmean
 from time import perf_counter
 from typing import Any
 
 from elden_rag.application import SearchResponse, SearchService
 from elden_rag.application.article_intents import confirmed_relation, verified_quest_step
+from elden_rag.application.catalog import CatalogService
 from elden_rag.domain.search import ResultView
 from elden_rag.evaluation import atlas_release, p21_benchmark
 from elden_rag.evaluation.acceptance import request_from_record
 from elden_rag.evaluation.catalog_release import expectations
+from elden_rag.evaluation.metrics import evaluate_query
 from elden_rag.evaluation.search_sources import SEARCH_CODE_PATHS
 from elden_rag.evaluation.vector_benchmark import _load_dev
 from elden_rag.retrieval import SearchRequest
@@ -65,6 +70,8 @@ def game_root(registry: Path) -> Path:
 def fingerprint() -> str:
     files = (
         *SEARCH_CODE_PATHS, "scripts/evaluate_wiki_search.py", "config/rag/lexical.toml",
+        "src/elden_rag/application/catalog.py", "src/elden_rag/application/catalog_builder.py",
+        "src/elden_rag/application/catalog_binding.py", "src/elden_rag/storage/repository.py",
         "src/elden_rag/evaluation/acceptance.py", "src/elden_rag/evaluation/p21_benchmark.py",
         "src/elden_rag/evaluation/metrics.py", "src/elden_rag/evaluation/vector_benchmark.py",
     )
@@ -161,11 +168,66 @@ def evidence_diagnostics(repository: ReadOnlyRepository, row: Json) -> Json:
     }
 
 
-def replay(service: SearchService, records: tuple[Json, ...]) -> Json:
+def display_ranking(row: Json, catalog: CatalogService | None) -> Json:
+    # Match the first card per article in web/src/search/page.ts. A different
+    # member of the same article cannot satisfy an exact entity requirement.
+    order: list[str] = []
+    unlisted: list[str] = []
+    seen: set[str] = set()
+    for hit in row["display"]:
+        entity = hit["id"]
+        article = hit["article_id"]
+        if catalog is not None:
+            if not catalog.article_for_member(entity):
+                unlisted.append(entity)
+                continue
+            article = catalog.article_links.get(entity) or article
+        if article not in seen:
+            order.append(entity)
+            seen.add(article)
+    required = set(row["required_entity_ids"])
+    relevant = required.union(row["acceptable_entity_ids"])
+    at_5, at_20 = (
+        evaluate_query(query_id=row["query_id"], ranked_entity_ids=order, required_entity_ids=required,
+                       acceptable_entity_ids=row["acceptable_entity_ids"], k=k)
+        for k in (5, 20)
+    )
+    return {
+        "ranked_entity_ids": order, "unlisted_ids": unlisted,
+        "first_relevant_rank": next((i for i, eid in enumerate(order, 1) if eid in relevant), None),
+        "reciprocal_rank": at_20.reciprocal_rank,
+        "recall_at_5": at_5.recall_at_k, "recall_at_20": at_20.recall_at_k,
+        "missing_required_at_20": sorted(required.difference(order[:20])),
+        "folded_required": sorted(required.intersection(row["expanded_order"]).difference(order, unlisted)),
+        "forbidden_at_20": sorted(set(row["forbidden_entity_ids"]).intersection(order[:20])),
+    }
+
+
+def display_metrics(rows: list[Json]) -> Json:
+    ranks = [row["display_ranking"] for row in rows]
+    positives = [rank for rank in ranks if rank["reciprocal_rank"] is not None]
+    required = [rank for rank in positives if rank["recall_at_20"] is not None]
+    top = sum(rank["first_relevant_rank"] == 1 for rank in positives)
+    return {
+        "retrieval_queries": len(positives), "recall_queries": len(required),
+        "top_1_hits": top, "top_1_rate": top / len(positives) if positives else None,
+        "mrr": fmean(rank["reciprocal_rank"] for rank in positives) if positives else None,
+        "recall_at_5": fmean(rank["recall_at_5"] for rank in required) if required else None,
+        "recall_at_20": fmean(rank["recall_at_20"] for rank in required) if required else None,
+        "queries_with_folded_required": sum(bool(rank["folded_required"]) for rank in ranks),
+        "unlisted_hits": sum(len(rank["unlisted_ids"]) for rank in ranks),
+        "forbidden_hits": sum(len(rank["forbidden_at_20"]) for rank in ranks),
+    }
+
+
+def replay(
+    service: SearchService, records: tuple[Json, ...], *, catalog: CatalogService | None = None,
+    allow_original_topics: bool = False,
+) -> Json:
     inputs, traces = {}, {}
     for record in records:
         key = record["query_id"]
-        request = request_from_record(record)
+        request = replace(request_from_record(record), allow_original_topics=allow_original_topics)
         started = perf_counter()
         response = service.search(request)
         elapsed = (perf_counter() - started) * 1000
@@ -190,6 +252,7 @@ def replay(service: SearchService, records: tuple[Json, ...]) -> Json:
             forbidden_at_20=sorted(set(row["forbidden_entity_ids"]) & set(row["ranked_entity_ids"])),
             absent_in_build=[eid for eid in row["required_entity_ids"] if not service.repository.get_entity(eid)],
         )
+        row["display_ranking"] = display_ranking(row, catalog)
         row["issues"] = issues(row)
         if row["issues"]:
             row["evidence_diagnostics"] = evidence_diagnostics(service.repository, row)
@@ -197,6 +260,8 @@ def replay(service: SearchService, records: tuple[Json, ...]) -> Json:
     return {
         "metrics": graded["metrics"], "counts": counts(rows),
         "categories": {group: counts(items) for group, items in groups.items()},
+        "display_metrics": display_metrics(rows),
+        "display_categories": {group: display_metrics(items) for group, items in groups.items()},
         "flagged_queries": [r["query_id"] for r in rows if r["issues"]], "rows": rows,
     }
 
@@ -238,8 +303,8 @@ def supported_configuration(kind: str, row: ResultView, config: Json) -> bool:
     return False
 
 
-def probe(service: SearchService, kind: str, query: str) -> Json:
-    request = SearchRequest(query, limit=20, limit_per_group=20)
+def probe(service: SearchService, kind: str, query: str, *, allow_original_topics: bool = False) -> Json:
+    request = SearchRequest(query, limit=20, limit_per_group=20, allow_original_topics=allow_original_topics)
     response = service.search(request)
     rows = display_rows(response)
     ids = [r.entity_id for r in rows]
@@ -299,10 +364,16 @@ def evaluate(registry: Path) -> Json:
     inputs = {suite: load_questions(suite) for suite in SUITES}
     with ReadOnlyRepository.open_current(base / "rag") as rag, (
         DetailReadOnlyRepository.open_current(base / "detail")
-    ) as detail:
+    ) as detail, closing(CatalogService(detail)) as catalog:
         binding = detail.manifest["rag_baseline"]
         if binding["build_id"] != rag.build_id or binding["database_sha256"] != rag.manifest["database_sha256"]:
             raise ValueError("inconsistent_detail_binding")
+        membership = sorted((member, catalog.article_for_member(member), catalog.article_links.get(member))
+                            for members in catalog.member_ids.values() for member in members)
+        display_catalog = {
+            "build_id": catalog.build_id, "prepared": catalog.prepared, "articles": len(catalog.article_names),
+            "membership_sha256": hashlib.sha256(json.dumps(membership).encode()).hexdigest(),
+        }
         layers = {
             name: {"build_id": repo.build_id, "database_sha256": repo.manifest["database_sha256"]}
             for name, repo in (("rag", rag), ("detail", detail))
@@ -310,13 +381,15 @@ def evaluate(registry: Path) -> Json:
         with SearchService(
             rag, quest_enabled=True, quest_search_enabled=True, quest_projection_repository=detail
         ) as service:
-            suites = {name: dict(replay(service, records), source=spec) for name, (spec, records) in inputs.items()}
-            probes = [probe(service, kind, query) for kind, queries in PROBES.items() for query in queries]
+            suites = {name: dict(replay(service, records, catalog=catalog, allow_original_topics=True), source=spec)
+                      for name, (spec, records) in inputs.items()}
+            probes = [probe(service, kind, query, allow_original_topics=True)
+                      for kind, queries in PROBES.items() for query in queries]
     if code != fingerprint():
         raise ValueError("search_code_changed_during_replay")
     return {
         "schema": "wiki-search-dev-v1", "completed_utc": datetime.now(timezone.utc).isoformat(),
-        "dataset": "eldenring", "layers": layers, "search_and_scorer_sha256": code,
+        "dataset": "eldenring", "layers": layers, "display_catalog": display_catalog, "search_and_scorer_sha256": code,
         "profile": "local-full", "retrieval_profile": "p1", "quest_search": True, "models": False,
         "independent_evaluation": "incomplete", "suites": suites, "product_checks": probes,
     }

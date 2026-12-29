@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { ApiClient } from "../api/client";
 import { fixtureEntryDetail, fixtureSearchResponse } from "../api/fixtures";
 import { createApp } from "../app";
@@ -7,6 +7,7 @@ import { mountSearchPage } from "./page";
 import { renderVisualResults, type VisualResponse } from "./visual";
 
 const thumb = "/media/entry-images/ei-0ba187785621cc83/thumb/11210.webp";
+afterEach(() => setLocale("zh", false));
 const response = {
   dataset_id: "eldenring", build_id: "detail",
   cards: [{ thumbnail: thumb, match: "possible", entries: [
@@ -34,9 +35,14 @@ it("uses filtered icon cards with expandable siblings and an accessible mode swi
   const view = mount(true);
   try {
     await vi.waitFor(() => expect(view.container.querySelectorAll(".visual-grid img")).toHaveLength(1));
+    expect(view.container.querySelector(".search-results h2")?.textContent).toBe("相似图标");
     expect(view.search).not.toHaveBeenCalled();
     expect(view.visualSearch.mock.calls[0]![0]).toMatchObject({ query: "石像鬼", types: ["weapon"], offset: 0 });
-    expect(view.container.querySelector("details a")?.getAttribute("href")).toBe("#/entry/two");
+    const shared = view.container.querySelector<HTMLDetailsElement>(".visual-grid .visual-shared")!;
+    expect(shared.open).toBe(false);
+    expect([...shared.querySelectorAll(".result-link")].map(link => link.getAttribute("href")))
+      .toEqual(["#/entry/one", "#/entry/two"]);
+    expect(view.container.querySelector(".visual-card > .result-link")).toBeNull();
     const mode = view.container.querySelector<HTMLSelectElement>("[name=mode]")!;
     expect(mode.value).toBe("visual");
     expect(view.container.querySelector<HTMLInputElement>("[name=require_all_terms]")?.disabled).toBe(true);
@@ -105,7 +111,14 @@ it.each([true, false])("checks upload and similar icons independently of the tex
     window.dispatchEvent(new PopStateEvent("popstate"));
     await vi.dynamicImportSettled();
     await vi.waitFor(() => expect(root.querySelector(".entry-picture")).not.toBeNull());
-    const similar = root.querySelector<HTMLButtonElement>(".entry-picture .icon-trigger");
+    const tools = root.querySelector<HTMLElement>(".entry-tools")!;
+    const more = root.querySelector<HTMLButtonElement>(".entry-more")!;
+    expect(tools.hidden).toBe(true);
+    expect(root.querySelector(".entry-picture .icon-trigger")).toBeNull();
+    more.click();
+    expect(tools.hidden).toBe(false);
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    const similar = tools.querySelector<HTMLButtonElement>(".icon-trigger");
     expect(Boolean(similar)).toBe(available);
     if (similar) {
       similar.click();
@@ -147,12 +160,15 @@ it("requires the guide owner in both the media path and the matched entry", () =
     guideThumb.replace("entry-images", "video"), guideThumb.replace(".webp", ".jpg"),
   ]);
   expect(bad.querySelector(".visual-grid")).toBeNull();
+  expect(bad.querySelector("h2")?.textContent).toBe("没有找到足够相似的图标");
+  expect(bad.querySelector("p")?.textContent).toContain("切回综合搜索");
   for (const id of ["er:weapon:33190000", "er:weapon:other-guide-sword", "er:armor:onimusha-guide-sword", "er:weapon:onimusha-guide-"]) {
     expect(renderIcons(guide, [guideThumb], { ...sword, id }).querySelector(".result-link")).toBeNull();
   }
 });
 
-it("binds the correct names, links and controls for every distinct local sibling before expanding", () => {
+it.each(["zh", "en"] as const)("binds the correct names, links and controls for every distinct local sibling before expanding (%s)", lang => {
+  setLocale(lang, false);
   const host = document.createElement("section");
   const second = { ...sword, id: "er:weapon:onimusha-guide-another", name: "另一把刀", name_en: "Another sword" };
   const data: VisualResponse = {
@@ -164,15 +180,36 @@ it("binds the correct names, links and controls for every distinct local sibling
   const actions = vi.fn((_id: string, _name: string, _type: string) => document.createElement("button"));
   renderVisualResults(host, data, actions, true);
   expect(host.querySelector("img")?.getAttribute("src")).toBe(guideThumb);
-  expect(host.querySelector("summary")?.textContent).toContain("另有 1 个词条");
+  expect(host.querySelector("h2")?.textContent).toBe(lang === "zh" ? "相似图标" : "Similar icons");
+  const summary = host.querySelector("summary")!;
+  const title = lang === "zh" ? "同图候选 · 2 项" : "Shared entries · 2";
+  expect(summary.textContent).toBe(title);
   expect(host.querySelector("details")?.open).toBe(false);
   expect([...host.querySelectorAll<HTMLAnchorElement>(".result-link")].map(link => link.hash))
     .toEqual([sword, second].map(entry => "#/entry/" + encodeURIComponent(entry.id)));
-  expect(actions.mock.calls).toEqual([[sword.id, sword.name, "weapon"], [second.id, second.name, "weapon"]]);
-  host.querySelector("summary")!.click();
+  expect(actions.mock.calls).toEqual([sword, second].map(entry => [entry.id, lang === "zh" ? entry.name : entry.name_en, "weapon"]));
+  summary.click();
   expect(host.querySelector("details")?.open).toBe(true);
-  expect(host.querySelector("details button")).not.toBeNull();
-  expect(host.querySelector("details [lang=en]")?.textContent).toBe(second.name_en);
+  const rows = host.querySelectorAll<HTMLLIElement>(".visual-shared__entries > li");
+  expect(rows).toHaveLength(2);
+  expect([...rows].map(row => row.querySelector("button"))).toEqual(actions.mock.results.map(result => result.value));
+  const sibling = rows[1]!.querySelector(".visual-entry__name")!;
+  expect(sibling.querySelector(".visual-entry__type")?.textContent).toBe(lang === "zh" ? "武器" : "Weapon");
+  expect((lang === "zh" ? sibling.querySelector("[lang=en]") : sibling.lastChild)?.textContent).toBe(second.name_en);
+  const filter = host.querySelector<HTMLInputElement>(".visual-shared__filters input")!;
+  filter.value = lang === "zh" ? second.name : second.name_en;
+  filter.dispatchEvent(new Event("input"));
+  expect([...rows].map(row => row.hidden)).toEqual([true, false]);
+  expect(summary.textContent).toBe(lang === "zh" ? "同图候选 · 1/2" : "Shared entries · 1/2");
+  expect(rows[1]!.querySelector("button")).toBe(actions.mock.results[1]!.value);
+  filter.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(filter.value).toBe("");
+  expect([...rows].map(row => row.hidden)).toEqual([false, false]);
+  expect(summary.textContent).toBe(title);
+  renderVisualResults(host, { ...data, cards: [] }, actions, true);
+  expect(host.querySelector(".visual-grid, summary")).toBeNull();
+  expect(host.querySelector("h2")?.textContent).toBe(lang === "zh" ? "没有找到足够相似的图标" : "No close matches");
+  expect(host.querySelector("p")?.textContent).toContain(lang === "zh" ? "框选" : "Crop");
 });
 
 it("keeps the English entry link when an approved thumbnail fails without loading another image", () => {

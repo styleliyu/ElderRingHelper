@@ -298,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--chromium", type=Path)
     parser.add_argument("--port", type=int, choices=(5198, 8937, 8941), default=5198)
     parser.add_argument("--timeout", type=int, default=15)
-    parser.add_argument("--width", action="append", type=int, choices=(390, 1440))
+    parser.add_argument("--width", action="append", type=int, choices=(320, 390, 959, 960, 1440))
     parser.add_argument("--source", action="append", choices=LIBRARIES)
     parser.add_argument("--target", action="append", choices=LIBRARIES)
     args = parser.parse_args(argv)

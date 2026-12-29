@@ -1,33 +1,19 @@
 import type { DetailSection, DropRelationData } from "../api/types";
+import type { RouteClue } from "../api/map-routes";
+import { textLink, element as el } from "../dom";
 import {
   containsHan, displayGameVersion, record as asRecord, records as asRecords, resolveModDatasetFromSection, text as cleanText,
 } from "./section-data";
 import { entryHash } from "../router";
-import { ACQUISITION_LABELS_EN, datasetDisplayLabel, displayEntryNames, isEn, t } from "../i18n";
+import { filterLabel, LABELS } from "../search/catalog";
+import { ACQUISITION_LABELS_EN, ACQUISITION_LABELS_ZH, datasetDisplayLabel, displayEntryNames, isEn, t } from "../i18n";
 import { questStageAnchor } from "./quest-text";
 import { publicSourceUrl } from "./source-links";
 import "./acquisition-view.css";
 
 const ACQUISITION_LABELS: Record<string, string> = {
-  author_guide: "作者说明",
-  pickup: "拾取",
-  map_lot: "地图拾取",
-  chest: "宝箱",
-  merchant: "商人购买",
-  enemy_drop: "敌人掉落",
-  boss_reward: "首领奖励",
-  remembrance_exchange: "追忆兑换",
-  dragon_communion_exchange: "龙飨兑换",
-  ash_duplication: "战灰复制",
-  quest_reward: "任务奖励",
-  crafting: "制作",
-  starting_equipment: "初始装备",
-  unknown: "获取线索",
-  drop: "敌人掉落",
-  purchase: "购买",
-  reward: "奖励",
-  quest: "任务获得",
-  starting: "初始获得",
+  ...ACQUISITION_LABELS_ZH, merchant: "商人购买", quest_reward: "任务奖励", unknown: "获取线索",
+  quest: "任务获得", starting: "初始获得",
 };
 
 const ACQUISITION_INTERNAL_RE = /(?:[A-Za-z]+Param|事件旗标|发放根|连续奖励行|同组奖励记录|cost_type_[0-9]+|^(?:未核验|unmapped|unknown)$)/i;
@@ -41,17 +27,6 @@ const ACQUISITION_CURRENCY_LABELS: Record<string, readonly [string, string]> = {
   lost_ashes_of_war: ["丧失战灰", "Lost Ashes of War"],
   starlight_shard: ["星光碎片", "Starlight Shard"],
 };
-
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className?: string,
-  text?: string,
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
 
 function stripAuditText(raw: string): string | null {
   const trimmed = raw.trim();
@@ -134,6 +109,7 @@ interface Route {
   item: RecordData;
   ids: string[];
   refs: RecordData[];
+  pendingMenu?: boolean;
 }
 
 function sourceVersions(item: RecordData): string[] {
@@ -162,6 +138,41 @@ function sameShopOffer(located: RecordData, bare: RecordData): boolean {
   return fields.every(key => JSON.stringify(located[key]) === JSON.stringify(bare[key]));
 }
 
+function equipmentLot(item: RecordData): string | undefined {
+  if (typeof item.acquisition_id !== "string") return;
+  // Both readers encode the award root, lot row, slot and equipment member. The slot fixes the quantity.
+  const match = /^p10-(?:local|placement):([a-z_]+):([1-9]\d{0,9}:[1-9]\d{0,9}:[1-8]:er:(?:weapon|protector|accessory):[1-9]\d{0,9})$/
+    .exec(item.acquisition_id);
+  if (match && item.acquisition_type === match[1]) return match[2];
+}
+
+function lotSources(route: Route) {
+  if (!Array.isArray(route.item.source_refs) || route.refs.length !== route.item.source_refs.length) return;
+  const sources = new Map<string, string>();
+  for (const ref of route.refs) {
+    const { source_id, revision, game_version } = ref;
+    if (ref.kind !== "fact" || typeof source_id !== "string" || !source_id.trim()
+      || typeof revision !== "string" || !revision.trim()) return;
+    if ((source_id === "local_regulation" || source_id === "p10_local_original_game")
+      && (!cleanText(game_version) || !/^sha256:[0-9a-f]{64}$/.test(revision))) return;
+    const key = JSON.stringify([revision, game_version, ref.url, ref.captured_at, ref.license]);
+    if (sources.has(source_id) && sources.get(source_id) !== key) return;
+    sources.set(source_id, key);
+  }
+  if (sources.has("local_regulation") && sources.has("p10_local_original_game") && sourceVersions(route.item).length === 1) {
+    return JSON.stringify([...sources].sort(([a], [b]) => a.localeCompare(b)));
+  }
+}
+
+function sameEquipmentPlacement(path: Route, clue: Route) {
+  if (!cleanPlace(path.item.location) && !cleanPlace(path.item.location_zh)) return false;
+  const sources = lotSources(path);
+  if (!sources || sources !== lotSources(clue)) return false;
+  const fields = new Set([...Object.keys(path.item), ...Object.keys(clue.item)]);
+  for (const key of ["acquisition_id", "acquisition_type", "source_refs"]) fields.delete(key);
+  return [...fields].every(key => JSON.stringify(path.item[key]) === JSON.stringify(clue.item[key]));
+}
+
 function guideIdentity(item: RecordData): string | null {
   const [condition] = asRecords(item.prerequisites);
   if (condition?.mapping_status !== "in_game_guide" || !Array.isArray(item.prerequisites)
@@ -174,11 +185,26 @@ function guideIdentity(item: RecordData): string | null {
 
 function collectRoutes(items: RecordData[], datasetId?: string): Route[] {
   const guides = new Map<string, Route>();
+  const pendingMenus = new Map<string, Route>();
   const shops = new Map<string, Route[]>();
+  const equipmentLots = new Map<string, Route[]>();
   const routes: Route[] = [];
   for (const item of items) {
     const id = cleanText(item.acquisition_id);
     const refs = asRecords(item.source_refs);
+    if (!isActionableAcquisitionRecord(item)) {
+      if (datasetId !== "eldenring" || item.acquisition_type !== "merchant" || item.unconfirmed_merchant !== true
+        || !id || !refs.length) continue;
+      const match = /^er-ap:(\d+):\d+:(er:[a-z_]+:\d+)$/.exec(id);
+      if (!match) continue;
+      // One notice per source and member. Menu rows remain individually addressable, never priced as one offer.
+      const key = JSON.stringify([match[1], match[2], item.game_version, refs.map(r => [r.source_id, r.revision, r.game_version])]);
+      const menu: Route = pendingMenus.get(key) ?? { item, ids: [], refs: [], pendingMenu: true };
+      menu.ids.push(id);
+      menu.refs.push(...refs);
+      pendingMenus.set(key, menu);
+      continue;
+    }
     const guideKey = guideIdentity(item);
     const sameGuide = guideKey ? guides.get(guideKey) : undefined;
     if (sameGuide) {
@@ -189,6 +215,12 @@ function collectRoutes(items: RecordData[], datasetId?: string): Route[] {
     const route = { item, ids: id ? [id] : [], refs };
     routes.push(route);
     if (guideKey) guides.set(guideKey, route);
+    const lot = datasetId === "eldenring" ? equipmentLot(item) : undefined;
+    if (lot) {
+      const family = equipmentLots.get(lot) ?? [];
+      family.push(route);
+      equipmentLots.set(lot, family);
+    }
     const key = datasetId === "eldenring" ? shopIdentity(item) : null;
     if (key) {
       const family = shops.get(key) ?? [];
@@ -197,6 +229,15 @@ function collectRoutes(items: RecordData[], datasetId?: string): Route[] {
     }
   }
   const hidden = new Set<Route>();
+  for (const family of equipmentLots.values()) {
+    if (family.length !== 2) continue;
+    const path = family.find(route => /^p10-local:(?:pickup|chest):/.test(route.ids[0] ?? ""));
+    const clue = family.find(route => route.ids[0]?.startsWith("p10-placement:unknown:"));
+    if (!path || !clue || path.ids.length !== 1 || clue.ids.length !== 1 || !sameEquipmentPlacement(path, clue)) continue;
+    path.ids.push(...clue.ids);
+    path.refs.push(...clue.refs);
+    hidden.add(clue);
+  }
   for (const family of shops.values()) {
     if (family.length !== 2) continue;
     const located = family.find(route => route.ids[0]?.startsWith("er-ap:"));
@@ -206,7 +247,7 @@ function collectRoutes(items: RecordData[], datasetId?: string): Route[] {
     located.refs.push(...bare.refs);
     hidden.add(bare);
   }
-  return routes.filter(route => !hidden.has(route));
+  return routes.filter(route => !hidden.has(route)).concat([...pendingMenus.values()]);
 }
 
 const revealers = new WeakMap<HTMLElement, (id: string) => HTMLElement | null>();
@@ -275,14 +316,7 @@ function formatGraceAggregateText(agg: GraceAggregate): string {
   const distRange = agg.minDist === agg.maxDist
     ? (isEn() ? `~${agg.minDist}m` : `约 ${agg.minDist} 米`)
     : (isEn() ? `~${agg.minDist}–${agg.maxDist}m` : `约 ${agg.minDist}–${agg.maxDist} 米`);
-  if (isEn()) {
-    return agg.count > 1
-      ? `Near "${agg.grace}" (${agg.count} spots, ${distRange})`
-      : `Near "${agg.grace}" (${distRange})`;
-  }
-  return agg.count > 1
-    ? `赐福「${agg.grace}」附近（${agg.count} 处，${distRange}）`
-    : `赐福「${agg.grace}」附近（${distRange}）`;
+  return t(`赐福「${agg.grace}」附近（${distRange}）`, `Near "${agg.grace}" (${distRange})`);
 }
 
 function cleanPlace(value: unknown): string | null {
@@ -324,7 +358,6 @@ function aggregatePureGraceDrops(routes: Route[]) {
   const dropCount = drops.filter(Boolean).length;
   const entries: AcquisitionRenderEntry[] = [];
   const groups = new Map<string, AggregatedGraceDropCard>();
-  const sites = new Set<string>();
   for (const [index, route] of routes.entries()) {
     const graces = drops[index];
     if (!graces || dropCount < 2) {
@@ -333,15 +366,13 @@ function aggregatePureGraceDrops(routes: Route[]) {
     }
     const { item, refs, ids } = route;
     const region = regionName(item);
-    const siteKey = (grace: GraceAggregate) => JSON.stringify([item.region, item.region_zh, grace.grace]);
-    for (const grace of graces) sites.add(siteKey(grace));
     // One acquisition ID must still resolve to one card when the source names multiple sites.
     if (graces.length !== 1) {
       entries.push({ kind: "record", ...route });
       continue;
     }
     const grace = graces[0]!;
-    const key = JSON.stringify([siteKey(grace), item.acquisition_type, item.is_repeatable, item.game_version, sourceVersions(item)]);
+    const key = JSON.stringify([item.region, item.region_zh, grace.grace, item.acquisition_type, item.is_repeatable, item.game_version, sourceVersions(item)]);
     const existing = groups.get(key);
     if (existing) {
       existing.grace.minDist = Math.min(existing.grace.minDist, grace.minDist);
@@ -357,7 +388,7 @@ function aggregatePureGraceDrops(routes: Route[]) {
   }
   const byFrequency = [...groups.values()].sort((a, b) => b.grace.count - a.grace.count
     || a.grace.minDist - b.grace.minDist || a.grace.grace.localeCompare(b.grace.grace));
-  return { entries: [...entries, ...byFrequency], dropCount, siteCount: sites.size };
+  return { entries: [...entries, ...byFrequency], dropCount };
 }
 
 export function isActionableAcquisitionRecord(item: Record<string, unknown>): boolean {
@@ -408,17 +439,48 @@ function appendSourceLinks(parent: HTMLElement, refs: RecordData[]): void {
   disclosure.append(el("summary", undefined, t("参考来源", "References")));
   for (const label of labels) disclosure.append(el("span", undefined, label));
   for (const url of urls) {
-    const link = el("a", "text-link", new URL(url).hostname);
-    link.href = url;
+    const link = textLink(url, new URL(url).hostname);
     link.rel = "noopener noreferrer";
     disclosure.append(link);
   }
   parent.append(disclosure);
 }
 
-export function methodLabel(kind: string): string {
+export interface MethodEvidence {
+  via_dialogue?: unknown;
+  via_npc?: unknown;
+}
+
+export function methodLabel(kind: string, row?: MethodEvidence): string {
+  if (kind === "quest_reward" && row?.via_dialogue === true) return t("对话奖励", "Dialogue reward");
+  if (kind === "enemy_drop" && row?.via_npc === true) return t("NPC 掉落", "NPC drop");
   const labels = isEn() ? ACQUISITION_LABELS_EN : ACQUISITION_LABELS;
   return Object.hasOwn(labels, kind) ? labels[kind]! : t("获取线索", "Acquisition Clue");
+}
+
+export function hasQuestTrackerMapping(refs?: readonly { source_id?: unknown; kind?: unknown }[]): boolean {
+  return ["er_quest_tracker", "p9_full_mapping"].every(id =>
+    refs?.some(ref => ref.kind === "fact" && ref.source_id === id));
+}
+
+export function trackerRegion(item: RecordData): string | null {
+  const region = regionName(item);
+  if (!region || !isEn() || !containsHan(region)) return region;
+  const names = new Set(Object.entries(LABELS)
+    .filter(([key, label]) => /^[A-Z]/.test(key) && label === region)
+    .map(([value]) => filterLabel("regions", { value, count: 1 })));
+  return names.size === 1 ? [...names][0]! : region;
+}
+
+export function trackerClue(item: RecordData): string | null {
+  if (item.acquisition_type !== "quest_reward" || !cleanText(item.acquisition_id)?.startsWith("er:quest-acquisition:")
+    || cleanText(item.location) || cleanText(item.location_zh) || !hasQuestTrackerMapping(asRecords(item.source_refs))) return null;
+  // A tracker zone describes the step, even when the directions take the player elsewhere.
+  const region = trackerRegion(item);
+  return region ? t(
+    `攻略关联地区 · ${region}。实际地点请核对步骤说明。`,
+    `Guide region · ${region}. Check the step for the actual location.`,
+  ) : t("地点待核实，请查看步骤说明。", "Location unconfirmed. Check the quest step.");
 }
 
 const MAP_CODE_RE = /\bm\d{2}(?:_\d{2}){1,3}\b/gi;
@@ -483,11 +545,44 @@ export function acquisitionLocationLabel(item: {
   return acquisitionPlaceParts(item).place ?? "";
 }
 
-function appendPlace(card: HTMLElement, item: RecordData): void {
+const untranslatedPlaces = new WeakMap<HTMLElement, {
+  item: RecordData;
+  original: string;
+  line: HTMLParagraphElement;
+}>();
+
+export function applyMapLocation(card: HTMLElement, route: RouteClue): void {
+  const hint = untranslatedPlaces.get(card);
+  if (!hint || isEn() || !route.location_zh || !route.member_id || route.precision !== "text"
+    || route.grace_refs?.length !== 1 || route.acquisition_id !== hint.item.acquisition_id
+    || route.method !== hint.item.acquisition_type || placeName(route.location) !== hint.original
+    || /^er-ap:\d+:\d+:(er:[a-z_]+:\d+)$/.exec(route.acquisition_id ?? "")?.[1] !== route.member_id) return;
+
+  // A reference can corroborate a translated name, never supply a missing location or replace a room description.
+  const grace = route.grace_refs[0]!;
+  const match = /^(near|around) (.+?)(?: \(([1-9]\d*)\))?$/i.exec(hint.original);
+  if (!match || grace.identity !== "entity" || !grace.entity_id || !containsHan(grace.name)
+    || grace.name_en !== match[2]) return;
+  const relation = match[1]!.toLowerCase() === "near" ? "附近" : "周边";
+  const ordinal = match[3] ? `（第 ${match[3]} 处）` : "";
+  const translated = acquisitionLocationLabel(route);
+  if (translated !== grace.name + relation + ordinal) return;
+  hint.line.textContent = formatRegionAndLocation(regionName(hint.item), translated);
+}
+
+function appendPlace(card: HTMLElement, item: RecordData, mayTranslate: boolean): void {
   const { original, localized, place } = acquisitionPlaceParts(item);
   const region = regionName(item);
   const text = formatRegionAndLocation(region, place);
-  if (text) card.append(el("p", undefined, text));
+  if (text) {
+    const line = el("p", undefined, text);
+    card.append(line);
+    if (mayTranslate && !isEn() && original && !containsHan(original) && !cleanText(item.location_zh)
+      && (item.acquisition_type === "pickup" || item.acquisition_type === "chest")
+      && cleanText(item.acquisition_id)?.startsWith("er-ap:")) {
+      untranslatedPlaces.set(card, { item, original, line });
+    }
+  }
   if (!isEn() && localized && original && original !== localized) {
     const disclosure = el("details", "acquisition-original");
     disclosure.append(
@@ -499,6 +594,7 @@ function appendPlace(card: HTMLElement, item: RecordData): void {
   if (!place && (item.location || item.location_zh || region)) {
     card.append(el("p", "acquisition-caveat", t("具体位置待确认。", "Exact location unconfirmed.")));
   } else if (!place && !item.source_entity_id && item.acquisition_type === "merchant") {
+    card.classList.add("acquisition-card--unlocated");
     card.append(el("p", "acquisition-caveat", t("商人与出售地点待确认。", "Merchant and location unconfirmed.")));
   } else if ([item.location, item.location_zh].some(value => typeof value === "string" && parseGraceSegments(value))) {
     card.append(el("p", "acquisition-caveat", t("与赐福的距离按直线估算。", "Distances from Sites of Grace are straight-line estimates.")));
@@ -512,8 +608,7 @@ function appendConditionGroup(card: HTMLElement, label: string, value: unknown, 
   for (const item of items) {
     const line = el("li", undefined, item.text ?? "");
     if (item.entityId) {
-      const link = el("a", "text-link", t("查看词条", "View Entry"));
-      link.href = entryHash(item.entityId);
+      const link = textLink(entryHash(item.entityId), t("查看词条", "View Entry"));
       line.append(item.text ? " " : "", link);
     }
     list.append(line);
@@ -546,13 +641,20 @@ export function renderPublicAcquisitionSection(
     return shell;
   }
 
-  const items = collectRoutes(asRecords(section.data?.records).filter(isActionableAcquisitionRecord), datasetId);
+  const items = collectRoutes(asRecords(section.data?.records), datasetId);
   if (!items.length) {
     shell.append(el("p", "muted acquisition-unconfirmed", unconfirmedCopy));
     return shell;
   }
 
-  const { entries, dropCount, siteCount } = aggregatePureGraceDrops(items);
+  const { entries, dropCount } = aggregatePureGraceDrops(items);
+  const byId = new Map<string, AcquisitionRenderEntry | null>();
+  const guideClues = new Map<AcquisitionRenderEntry, string>();
+  for (const entry of entries) {
+    for (const id of new Set(entry.ids)) byId.set(id, byId.has(id) ? null : entry);
+    const clue = datasetId === "eldenring" && trackerClue(entry.item);
+    if (clue) guideClues.set(entry, clue);
+  }
   const versionOf = (entry: AcquisitionRenderEntry) => displayGameVersion(cleanText(entry.item.game_version))
     ?? entry.refs.map(ref => displayGameVersion(cleanText(ref.game_version))).find(Boolean);
   const showVersion = new Set(entries.map(versionOf).filter(Boolean)).size > 1;
@@ -560,22 +662,19 @@ export function renderPublicAcquisitionSection(
   const dropData = dropsSection?.data as unknown as DropRelationData | null | undefined;
   const dropCreatures = dropData?.direction === "item_to_creatures" ? (dropData.entities ?? []) : [];
 
-  const summaryBar = siteCount ? el("div", "acquisition-aggregate-summary") : null;
+  const summaryBar = dropCount > 1 ? el("div", "acquisition-aggregate-summary") : null;
   if (summaryBar) {
     summaryBar.append(el(
       "p",
       "muted",
-      isEn()
-        ? `${dropCount} drop records near ${siteCount} Sites of Grace. Distances are straight-line estimates.`
-        : `${dropCount} 条掉落线索，分布在 ${siteCount} 处赐福附近。距离按直线估算。`,
+      t("距离按直线估算。", "Distances are straight-line estimates."),
     ));
     if (dropCreatures.length > 0) {
       const creatureRow = el("div", "detail-tag-list");
       creatureRow.append(el("span", "muted", t("已验证掉落敌人：", "Verified droppers: ")));
       for (const creature of dropCreatures.slice(0, 6)) {
         const names = displayEntryNames(creature.name_zh, creature.name_en);
-        const link = el("a", "detail-tag", names.primary || t("查看敌人", "View enemy"));
-        link.href = entryHash(creature.entity_id);
+        const link = textLink(entryHash(creature.entity_id), names.primary || t("查看敌人", "View enemy"), "detail-tag");
         creatureRow.append(link);
       }
       summaryBar.append(creatureRow);
@@ -600,27 +699,38 @@ export function renderPublicAcquisitionSection(
     const { item } = entry;
     const card = el("li", "acquisition-card");
     const kind = cleanText(item.acquisition_type) ?? "unknown";
-    card.append(el("strong", undefined, methodLabel(kind)));
-    appendPlace(card, item);
+    const guideClue = guideClues.get(entry);
+    if (entry.pendingMenu) {
+      card.append(
+        el("strong", undefined, t("待核商店菜单", "Unverified shop menu")),
+        el("p", "acquisition-caveat", t("商人与出售地点待确认。", "Merchant and location unconfirmed.")),
+      );
+      return card;
+    }
+    card.append(el("strong", undefined, guideClue ? t("支线获取线索", "Quest clues") : methodLabel(kind, item)));
+    if (!guideClue) {
+      appendPlace(card, item, datasetId === "eldenring" && entry.ids.length === 1 && byId.get(entry.ids[0]!) === entry);
+    }
 
     const stage = cleanText(item.earliest_stage);
     const stageNumber = stage?.match(/^er:quest:[^:]+:stage:s(\d+)$/)?.[1];
     const actor = cleanText(item.source_entity_id);
     if (stageNumber && stage && actor) {
-      const link = el("a", "text-link", isEn() ? `View Quest Stage ${stageNumber}` : `查看支线第 ${stageNumber} 阶段`);
-      link.href = `${entryHash(actor)}?anchor=${encodeURIComponent(questStageAnchor(stage))}`;
+      const label = guideClue ? t("查看步骤与获取方式", "See how to obtain it in the quest step")
+        : t(`查看支线第 ${stageNumber} 阶段`, `View Quest Stage ${stageNumber}`);
+      const link = textLink(`${entryHash(actor)}?anchor=${encodeURIComponent(questStageAnchor(stage))}`, label);
       card.append(link);
     } else {
       if (stage && !stage.startsWith("er:")) {
         card.append(el("p", "muted", isEn() ? `Earliest stage: ${stage}` : `最早阶段：${stage}`));
       }
       if (actor) {
-        const actorLink = el("a", "text-link", t("查看关联来源", "View Source Entry"));
-        actorLink.href = entryHash(actor);
+        const actorLink = textLink(entryHash(actor), t("查看关联来源", "View Source Entry"));
         card.append(actorLink);
       }
     }
 
+    if (guideClue) card.append(el("p", "acquisition-caveat", guideClue));
     const steps = Array.isArray(item.prerequisites) && item.prerequisites.length > 1;
     appendConditionGroup(card, steps ? t("前置条件与步骤", "Prerequisites and steps") : t("前置条件", "Prerequisites"), item.prerequisites, steps);
     const cost = Array.isArray(item.requirements) && item.requirements.length === 1
@@ -678,12 +788,9 @@ export function renderPublicAcquisitionSection(
     return card;
   };
 
-  const methodFor = (entry: AcquisitionRenderEntry) => cleanText(entry.item.acquisition_type) ?? "unknown";
-  const methods = new Map<string, number>();
-  for (const entry of entries) {
-    const method = methodFor(entry);
-    methods.set(method, (methods.get(method) ?? 0) + 1);
-  }
+  const methodFor = (entry: AcquisitionRenderEntry) => entry.pendingMenu
+    ? "pending_menu" : cleanText(entry.item.acquisition_type) ?? "unknown";
+  const methods = new Set(entries.map(methodFor));
   let expanded = false;
   const filter = el("select");
   const toggle = el("button", "button button--quiet acquisition-more-toggle");
@@ -692,27 +799,28 @@ export function renderPublicAcquisitionSection(
   const filtered = () => filter.value ? entries.filter(entry => methodFor(entry) === filter.value) : entries;
   const renderList = () => {
     const selected = filtered();
-    const extra = selected.length - INITIAL_VISIBLE_ACQUISITIONS;
     const visible = expanded ? selected : selected.slice(0, INITIAL_VISIBLE_ACQUISITIONS);
     list.replaceChildren(...visible.map(cardFor));
     list.classList.toggle("acquisition-list--single", selected.length === 1);
     if (summaryBar) summaryBar.hidden = !selected.some(entry => ["enemy_drop", "drop"].includes(methodFor(entry)));
-    toggle.hidden = extra <= 0;
+    toggle.hidden = selected.length <= INITIAL_VISIBLE_ACQUISITIONS;
     toggle.setAttribute("aria-expanded", String(expanded));
     if (toggle.hidden) {
       toggle.textContent = "";
       return;
     }
     toggle.textContent = expanded ? t("收起更多获取记录", "Show fewer acquisition records")
-      : t(`展开其余 ${extra} 条获取记录`, `Show ${extra} more acquisition record${extra === 1 ? "" : "s"}`);
+      : t("展开更多获取记录", "Show more acquisition records");
   };
   if (methods.size > 1 && entries.length > INITIAL_VISIBLE_ACQUISITIONS) {
     const toolbar = el("label", "acquisition-filter", t("获取方式", "Acquisition method"));
-    const all = el("option", undefined, t(`全部（${entries.length}）`, `All (${entries.length})`));
+    const all = el("option", undefined, t("全部", "All"));
     all.value = "";
     filter.append(all);
-    for (const [method, count] of methods) {
-      const option = el("option", undefined, t(`${methodLabel(method)}（${count}）`, `${methodLabel(method)} (${count})`));
+    for (const method of methods) {
+      const label = method === "pending_menu" ? t("待核菜单", "Unverified menus")
+        : method === "quest_reward" && guideClues.size ? t("支线获取线索", "Quest clues") : methodLabel(method);
+      const option = el("option", undefined, label);
       option.value = method;
       filter.append(option);
     }
@@ -733,9 +841,8 @@ export function renderPublicAcquisitionSection(
   }
   renderList();
   revealers.set(shell, id => {
-    const matches = entries.filter(entry => entry.ids.includes(id));
-    const target = matches[0];
-    if (!target || matches.length !== 1) return null;
+    const target = byId.get(id);
+    if (!target) return null;
     const cached = cards.get(target);
     if (cached && list.contains(cached)) return cached;
     if (filter.value && filter.value !== methodFor(target)) filter.value = "";

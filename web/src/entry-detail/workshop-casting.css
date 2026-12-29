@@ -1,0 +1,39 @@
+.workshop-casting {
+  grid-column: 1 / -1;
+  min-width: 0;
+  font-size: .9rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+[data-section-kind=weapon][aria-busy=true] .workshop-casting { visibility: hidden; }
+.casting-summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: .2rem .75rem;
+}
+.casting-summary strong { color: var(--color-accent-strong); font-size: 1.15rem; }
+.casting-summary .muted, .casting-spells small { font-size: .82rem; }
+.casting-spells > summary {
+  color: var(--color-accent-strong);
+  width: fit-content;
+  max-width: 100%;
+  padding-block: .45rem;
+  cursor: pointer;
+  list-style-position: inside;
+}
+.casting-spells > ul { padding: 0; margin: .35rem 0 0; list-style: none; }
+.casting-spells li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: .1rem .75rem;
+  padding-block: .45rem;
+  align-items: baseline;
+}
+.casting-spells li + li { border-block-start: 1px solid var(--color-line); }
+.casting-spells li .text-link { white-space: normal; }
+.casting-spells li > strong { color: var(--color-positive); }
+.casting-spells li > small { flex-basis: 100%; }

@@ -1,32 +1,22 @@
+import { element as node } from "../dom";
 import type { ApiClient } from "../api/client";
 import type { DatasetChoice, EntryIdentity } from "../api/types";
 import { compareGroupForType } from "../compare-fields";
 import { compareHash } from "../compare-state";
 import { entryThumbnail } from "../components/entry-image";
-import { datasetShortName, datasetVersion, isGuideDataset } from "../dataset-selection";
+import { datasetShortName, datasetVersion, isNameOnlyCatalog } from "../dataset-selection";
 import { displayEntryNames, isEn, t } from "../i18n";
 import { entryHash, selectionHref } from "../router";
 import type { CatalogResponse } from "../search/catalog";
 import { entryTypeLabel } from "./entry-controls";
-import { createWorldReading, type ReadingSnapshot } from "./world-reading";
-import { currentSlot } from "./world-reading-view";
-
-const key = (text: string) => text.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, " ");
-
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, name: string, text?: string): HTMLElementTagNameMap[K] {
-  const result = document.createElement(tag);
-  result.className = name;
-  if (text) result.textContent = text;
-  return result;
-}
-
-function supported(choice: DatasetChoice) {
-  return !isGuideDataset(choice) || Boolean(choice.mod_collection);
-}
+import { mobileSheet } from "./reader";
+import { createWorldReading, nameKey, type ReadingSnapshot } from "./world-reading";
+import { canCompareArticle, currentSlot, readingLibraryName } from "./world-reading-view";
 
 const PAGE_SIZE = 100;
 const CONCURRENCY = 3;
 const TIMEOUT_MS = 6500;
+let nextLookup = 0;
 type CatalogPage = CatalogResponse & { build_id?: string; dataset_id?: string };
 class ChangedPage extends Error {}
 class LookupTimeout extends Error {}
@@ -75,19 +65,28 @@ function validate(page: CatalogPage, lookup: Lookup, names: ReadonlySet<string>)
   const ids = new Set<string>();
   for (const row of page.items) {
     if (!row || typeof row.id !== "string" || !row.id.trim() || typeof row.type !== "string" || !row.type.trim()
-        || ![row.name, row.name_en].some(name => typeof name === "string" && names.has(key(name)))
+        || ![row.name, row.name_en].some(name => typeof name === "string" && names.has(nameKey(name)))
         || ids.has(row.id) || (offset && lookup.ids.has(row.id))) throw new ChangedPage();
     ids.add(row.id);
   }
 }
 
+interface ReplacementTarget { dataset: string; id: string; once?: boolean }
+
+export type MountNameLookup = (
+  host: HTMLElement, choices: DatasetChoice[], selected: string[], signal: AbortSignal,
+  replacement?: ReplacementTarget,
+) => HTMLButtonElement | undefined;
+
 export function addNameLookup(
   host: HTMLElement, entry: EntryIdentity, api: ApiClient, choices: DatasetChoice[], selected: string[],
-  lifetime: AbortSignal, snapshot?: ReadingSnapshot,
+  lifetime: AbortSignal, snapshot?: ReadingSnapshot, replacement?: ReplacementTarget,
 ): HTMLButtonElement | undefined {
-  const current = choices.find(choice => choice.id === api.datasetId);
+  const valid = ({ id, release }: DatasetChoice) => !release
+    || (release.dataset === id && release.game === "eldenring" && !!release.release?.trim());
+  const current = choices.find(choice => choice.id === api.datasetId && valid(choice));
   const multiple = selected.length > 1;
-  const others = choices.filter(choice => choice.id !== api.datasetId && (!multiple || selected.includes(choice.id)));
+  const others = choices.filter(choice => choice.id !== api.datasetId && valid(choice) && (!multiple || selected.includes(choice.id)));
   const terms = [...new Set([entry.name_zh, entry.name_en].flatMap(s => s?.trim() ? [s.trim()] : []))];
   if (!current || !others.length || !terms.length || !api.forDataset || lifetime.aborted) return;
   const title = snapshot ? t("跨库并读", "Read across libraries") : t("查找同名词条", "Find same-name entries");
@@ -95,10 +94,11 @@ export function addNameLookup(
   if (snapshot) trigger.title = t("查找同名词条、替换关系，或自选另一个词条", "Find namesakes, replacements or another entry");
   trigger.type = "button";
   trigger.setAttribute("aria-haspopup", "dialog");
-  const names = new Set(terms.map(key));
+  const names = new Set(terms.map(nameKey));
   const currentName = displayEntryNames(entry.name_zh, entry.name_en).primary;
   let active: AbortController | null = null;
   const dialog = node("dialog", "same-name-lookup");
+  dialog.id = "lookup-" + ++nextLookup;
   dialog.setAttribute("aria-label", title);
   const panel = node("div", "same-name-lookup__panel");
   const heading = node("header", "same-name-lookup__heading");
@@ -121,32 +121,47 @@ export function addNameLookup(
   dialog.append(panel);
   host.append(trigger);
 
+  let sheetHref: string | undefined;
+  const sheet = (opened?: { id: string }) => {
+    const state = snapshot?.();
+    return state && mobileSheet(api, state.detail, opened,
+      [host.className, String(state.query), selected, current.version, current.release,
+        others.map(choice => [choice.id, choice.version, choice.release])]);
+  };
+  const viewingSheet = () => {
+    const marker = history.state?.lookupFor;
+    return marker?.id === dialog.id && marker.href === location.href;
+  };
   function dismiss(): void {
-    active?.abort();
+    if (!active) return;
+    active.abort();
     active = null;
     if (dialog.open && typeof dialog.close === "function") dialog.close();
     else dialog.removeAttribute("open");
     dialog.remove();
     if (!lifetime.aborted && trigger.isConnected) trigger.focus({ preventScroll: true });
+    if (!lifetime.aborted && viewingSheet()) history.back();
   }
   const owner = current.id;
-  const group = supported(current) ? compareGroupForType(entry.entity_type) : null;
-  function match(item: CatalogResponse["items"][number], choice: DatasetChoice, read?: HTMLButtonElement): HTMLElement {
+  const group = canCompareArticle(current) ? compareGroupForType(entry.entity_type) : null;
+  function match(item: CatalogResponse["items"][number], choice: DatasetChoice, reading?: ReturnType<typeof createWorldReading>, build?: string) {
     const ids = multiple ? selected : [owner, choice.id];
     const name = displayEntryNames(item.name, item.name_en);
     const line = node("div", "same-name-lookup__match");
     const link = node("a", "same-name-lookup__entry");
     link.href = selectionHref(choice.id, ids, entryHash(item.id));
-    const thumb = entryThumbnail(item.image, name.primary, "compact", choice.id);
+    const namesOnly = isNameOnlyCatalog(choice);
+    const thumb = !namesOnly && entryThumbnail(item.image, name.primary, "compact", choice.id);
     if (thumb) link.append(thumb);
     const text = node("span", "");
-    const context = isEn() ? item.disambiguation_hint_en : item.disambiguation_hint;
-    text.append(node("strong", "", name.primary), node("small", "muted",
-      [entryTypeLabel(item.type), name.secondary, context].filter(Boolean).join(" · ")));
+    const context = !namesOnly && (isEn() ? item.disambiguation_hint_en : item.disambiguation_hint);
+    const hint = [entryTypeLabel(item.type), name.secondary, context].filter(Boolean).join(" · ");
+    const read = reading?.sameName(choice, item, build, hint);
+    text.append(node("strong", "", name.primary), node("small", "muted", hint));
     link.append(text);
     line.append(link);
     if (read) line.append(read);
-    if (group && supported(choice) && group === compareGroupForType(item.type)) {
+    if (group && canCompareArticle(choice) && group === compareGroupForType(item.type)) {
       const compare = node("a", "button button--secondary", t("并排对比", "Compare"));
       compare.href = selectionHref(owner, ids, compareHash([
         { dataset: owner, id: entry.entity_id, label: currentName, ...(snapshot && currentSlot(snapshot().query)) },
@@ -157,8 +172,17 @@ export function addNameLookup(
     return line;
   }
 
-  function open(): void {
+  function open(shortcut = false): void {
     if (active || lifetime.aborted || api.datasetId !== owner) return;
+    if (trigger.disabled) {
+      if (viewingSheet()) history.back();
+      return;
+    }
+    if (window.innerWidth < 960) {
+      sheetHref = location.href;
+      if (!viewingSheet()) history.pushState({ ...history.state, lookupFor: { href: sheetHref, id: dialog.id } }, "", sheetHref);
+      sheet({ id: dialog.id });
+    }
     active = new AbortController();
     const { signal } = active;
     const tools = node("div", "same-name-lookup__tools");
@@ -168,6 +192,7 @@ export function addNameLookup(
     toggle.type = "button";
     tools.append(jumps, toggle);
     const skipped = node("div", "same-name-lookup__skipped");
+    skipped.setAttribute("role", "status");
     const failures = node("div", "same-name-lookup__failures");
     const results = node("div", "same-name-lookup__results");
     list.replaceChildren(skipped, failures, results);
@@ -181,10 +206,12 @@ export function addNameLookup(
     const groups = others.map((choice): Lookup => {
       const section = node("section", "same-name-lookup__group");
       section.dataset.datasetId = choice.id;
-      const label = node("h3", "", datasetShortName(choice));
-      label.append(node("small", "muted", datasetVersion(choice)));
+      const label = node("h3", "", readingLibraryName(choice));
+      const version = datasetVersion(choice);
+      if (version) label.append(node("small", "muted", version));
       const body = node("div", "same-name-lookup__body");
       const footer = node("div", "same-name-lookup__footer");
+      footer.setAttribute("aria-live", "polite");
       const action = node("button", "button button--quiet");
       const jump = node("button", "button button--quiet same-name-lookup__jump");
       action.type = jump.type = "button";
@@ -206,33 +233,27 @@ export function addNameLookup(
     });
 
     function report() {
-      const pending = queue.length + running;
-      const checked = groups.filter(group => group.total !== undefined).length;
-      const found = groups.reduce((sum, group) => sum + (group.total ?? 0), 0);
-      const failed = groups.filter(group => group.state === "failed").length;
-      const exact = t("同名 " + found + " 条", found === 1 ? "1 match" : found + " matches");
-      summary.textContent = (pending
-        ? t("还有 " + pending + " 个库正在查询…", "Still checking " + pending + "…")
-        : t("已查 " + checked + " / " + groups.length + " 库", "Checked " + checked + " of " + groups.length + " datasets"))
-        + " · " + exact + (failed ? t(" · " + failed + " 个库待重试", " · " + failed + " to retry") : "");
+      const message = running ? t("查询中…", "Checking…") : "";
+      summary.hidden = !message;
+      if (summary.textContent !== message) summary.textContent = message;
+      const found = groups.some(group => group.ids.size);
       const empty = groups.filter(group => group.state === "ready" && !group.total);
       const offline = groups.filter(group => group.state === "unavailable");
-      const count = empty.length + offline.length;
       skipped.replaceChildren();
       for (const [rows, heading] of [[empty, t("无同名词条", "No exact match")],
         [offline, t("暂不可用", "Unavailable")]] as const) {
         if (rows.length) skipped.append(node("p", "", heading + " · " +
           rows.map(group => datasetShortName(group.choice)).join(t("、", ", "))));
       }
-      skipped.hidden = !count || (found > 0 && !showAll);
-      toggle.hidden = !found || !count;
+      skipped.hidden = !skipped.childElementCount || (found && !showAll);
+      toggle.hidden = !found || !skipped.childElementCount;
       toggle.setAttribute("aria-expanded", String(showAll));
-      toggle.textContent = showAll ? t("只看命中", "Matches only") : t("其他 " + count + " 库", "Other datasets · " + count);
+      toggle.textContent = showAll ? t("只看命中", "Matches only") : t("其他资料库", "Other datasets");
       jumps.hidden = !found || groups.length < 2;
       tools.hidden = toggle.hidden && jumps.hidden;
     }
 
-    function offer(item: Lookup, label: string, note: string, offset: number) {
+    function offer(item: Lookup, label: string, offset: number, note?: string) {
       const { action, footer } = item;
       action.textContent = label;
       action.removeAttribute("aria-disabled");
@@ -246,7 +267,8 @@ export function addNameLookup(
         queue.unshift(item);
         pump();
       };
-      footer.replaceChildren(node("span", "muted", note), action);
+      footer.replaceChildren(action);
+      if (note) footer.prepend(node("span", "muted", note));
     }
 
     async function run(item: Lookup) {
@@ -260,7 +282,8 @@ export function addNameLookup(
         if (signal.aborted) return;
         if (source.datasetId !== choice.id || api.datasetId !== owner) throw new ChangedPage();
         validate(page, item, names);
-        const rows = page.items.map(row => match(row, choice, reading?.sameName(choice, row, page.build_id)));
+        if (reading && page.items.length && !page.build_id?.trim()) throw new ChangedPage();
+        const rows = page.items.map(row => match(row, choice, reading, page.build_id));
         const restoreFocus = document.activeElement === action;
         if (!offset) {
           item.ids.clear();
@@ -272,12 +295,12 @@ export function addNameLookup(
         item.state = "ready";
         if (section.parentElement !== results) results.append(section);
         section.hidden = jump.hidden = page.total === 0;
-        jump.textContent = datasetShortName(choice) + " · " + page.total;
+        jump.textContent = datasetShortName(choice);
         footer.before(...rows);
         footer.replaceChildren();
         if (item.ids.size < page.total) {
           if (!item.build) throw new ChangedPage();
-          offer(item, t("加载更多", "Load more"), item.ids.size + " / " + page.total, item.ids.size);
+          offer(item, t("加载更多", "Load more"), item.ids.size);
         }
         if (restoreFocus) (rows[0]?.querySelector<HTMLAnchorElement>("a") ?? close).focus();
       } catch (error) {
@@ -289,7 +312,7 @@ export function addNameLookup(
         const note = refresh ? t("版本或分页不一致，未追加。", "Version or page mismatch. No rows added.")
           : error instanceof LookupTimeout ? t("查询超时", "Timed out") : t("未能查询", "Could not check");
         const focused = document.activeElement === action;
-        offer(item, refresh ? t("重新查询", "Refresh") : t("重试", "Retry"), note, refresh ? 0 : offset);
+        offer(item, refresh ? t("重新查询", "Refresh") : t("重试", "Retry"), refresh ? 0 : offset, note);
         if (focused) action.focus({ preventScroll: true });
       } finally {
         running--;
@@ -318,12 +341,30 @@ export function addNameLookup(
     else dialog.setAttribute("open", "");
     close.focus();
     list.scrollTop = 0;
-    pump();
+    if (shortcut && replacement) reading?.openReplacement(replacement.dataset, replacement.id);
+    if (!reading?.deferLookup(pump)) pump();
   }
   dialog.onclick = event => { if (event.target === dialog) dismiss(); };
   dialog.oncancel = event => { event.preventDefault(); dismiss(); };
   dialog.onclose = () => { if (!dialog.open && active) dismiss(); };
-  trigger.onclick = open;
+  window.addEventListener("popstate", () => {
+    if (!trigger.isConnected || api.datasetId !== owner) return;
+    const marker = history.state?.lookupFor;
+    if (!sheetHref && marker && !trigger.disabled) {
+      const saved = sheet();
+      if (saved && saved.id === marker.id && saved.href === marker.href) {
+        sheetHref = location.href;
+        history.replaceState({ ...history.state, lookupFor: { href: sheetHref, id: dialog.id } }, "");
+      }
+    }
+    if (sheetHref !== location.href) return;
+    if (viewingSheet()) open();
+    else dismiss();
+  }, { signal: lifetime });
+  trigger.onclick = () => {
+    open(true);
+    if (replacement?.once) replacement = undefined;
+  };
   close.onclick = dismiss;
   lifetime.addEventListener("abort", dismiss, { once: true });
   return trigger;

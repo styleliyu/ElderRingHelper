@@ -1,4 +1,4 @@
-"""Request-scoped reward corrections must leave prepared retrieval inputs untouched."""
+"""Request-scoped acquisition corrections must leave prepared retrieval inputs untouched."""
 from __future__ import annotations
 
 from contextlib import nullcontext
@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from elden_rag.domain import acquisition
+from elden_rag.retrieval import structured
 from elden_rag.retrieval.base import SearchRequest, StructuredFilters
 from elden_rag.retrieval.structured import StructuredRetriever
 from elden_rag.storage import ReadOnlyRepository
@@ -179,3 +181,115 @@ def test_unverified_source_and_hidden_replacement_never_resurrect_old_owner(rewa
         monkeypatch.setattr(repo, "public_only", False)
         repo.exchange_offers = RemembranceOffers(frozenset({"hidden", "er-ap:corrected"}), frozenset())
         assert _regional(channel) == {OLD: {"er-ap:independent"}}
+
+
+@pytest.fixture
+def methods(rewards, monkeypatch):
+    repo, plan = rewards
+    rows = tuple(repo.iter_retrieval_acquisitions())
+    compact = dict(rows[0], acquisition_id="er-ap:lot", acquisition_type="pickup",
+                   region="Caelid", location="Bright Tower")
+    independent = dict(compact, acquisition_id="er-ap:other", region="Limgrave", location="North Gate")
+    original = dict(next(repo.iter_acquisitions()), **compact)
+    updated = dict(original, acquisition_type="chest", source_refs=[{"kind": "fact", "source_id": "scene"}])
+    monkeypatch.setattr(repo, "iter_retrieval_acquisitions", lambda: iter((*rows, compact, independent)))
+    yield repo, replace(plan, _originals={**plan._originals, "er-ap:lot": original},
+                        method_updates={"er-ap:lot": updated})
+
+
+@pytest.mark.parametrize("prepared", [False, True])
+@pytest.mark.parametrize("method", ["chest", "quest_reward"])
+def test_method_replaces_only_its_posting_and_keeps_the_original_record_id(methods, prepared, method):
+    repo, plan = methods
+    plan.method_updates["er-ap:lot"]["acquisition_type"] = method
+    if prepared:
+        StructuredRetriever(repo).write_projection()
+    channel = StructuredRetriever(repo)
+    assert channel.prepared is prepared
+    raw = channel._acquisitions
+    request = SearchRequest(method, filters=StructuredFilters(acquisition_type=method))
+    old = SearchRequest("pickup", filters=StructuredFilters(acquisition_type="pickup"))
+    region = SearchRequest("盖利德", filters=StructuredFilters(region="Caelid", acquisition_type=method))
+    elsewhere = SearchRequest("宁姆格福", filters=StructuredFilters(region="Limgrave", acquisition_type=method))
+
+    def hits(query, association=False):
+        return [(item.entity_id, item.evidence_ids) for item in channel.retrieve(query, association_only=association)]
+
+    assert hits(request) == []
+    both = [(OLD, ("er-ap:lot", "er-ap:other"))]
+    assert hits(old) == both
+    with use_repairs((repo, plan)):
+        for association in (True, False):
+            assert hits(request, association) == hits(region, association) == [(OLD, ("er-ap:lot",))]
+            assert hits(elsewhere, association) == []
+            assert hits(old, association) == [(OLD, ("er-ap:other",))]
+            assert hits(replace(request, allowed_entity_ids=frozenset({NEW})), association) == []
+        assert _regional(channel) == {OLD: {"er-ap:independent", "er-ap:other"}, NEW: {"er-ap:corrected"}}
+        assert channel.matching_acquisition_ids(request, lambda row: row["acquisition_type"] == method) == {
+            OLD: {"er-ap:lot"},
+        }
+        assert not channel.matching_acquisition_ids(request, lambda row: "source_refs" in row)
+        clues = ("盖利德", "bright", "塔")
+        assert channel.acquisition_keyword_matches(request, clues)[0].evidence_ids == ("er-ap:lot",)
+        assert channel.acquisition_keyword_matches(old, clues) == ()
+        assert Context().run(hits, old) == both
+        with use_repairs((object(), plan)):
+            assert hits(request) == []
+        assert hits(request) == [(OLD, ("er-ap:lot",))]
+    assert hits(old) == both
+    assert channel._acquisitions is raw and raw[-2]["acquisition_type"] == "pickup"
+
+
+@pytest.mark.parametrize("bound_first", [True, False])
+def test_method_change_cannot_restore_a_disputed_landmark(methods, monkeypatch, bound_first):
+    repo, plan = methods
+    original = plan._originals["er-ap:lot"]
+    monkeypatch.setattr(acquisition, "_LANDMARK_BUILDS", (repo.build_id,))
+    monkeypatch.setattr(acquisition, "_LANDMARK_CONFLICTS", {
+        (OLD, original["source_record_id"]): acquisition._landmark_fingerprint(original),
+    })
+    monkeypatch.setattr(structured, "DISPUTED_PLACE_MEMBERS", {OLD})
+
+    def complete_rows(ids):
+        active = repo.acquisition_repairs
+        return {OLD: (active.project(original) if active else original,)}
+
+    monkeypatch.setattr(repo, "acquisitions_for_entities", complete_rows)
+    channel = StructuredRetriever(repo)
+    for enabled in (bound_first, not bound_first, bound_first):
+        with use_repairs((repo, plan)) if enabled else nullcontext():
+            method = "chest" if enabled else "pickup"
+            missing = SearchRequest("Bright Tower", filters=StructuredFilters(location="Bright Tower"))
+            current = SearchRequest("盖利德", filters=StructuredFilters(region="Caelid", acquisition_type=method))
+            for association in (True, False):
+                assert not channel.retrieve(missing, association_only=association)
+                assert channel.retrieve(current, association_only=association)[0].evidence_ids == ("er-ap:lot",)
+            assert not channel.acquisition_keyword_matches(current, ("盖利德", "bright", "塔"))
+            assert not channel.matching_acquisition_ids(current, lambda row: row["location"] == "Bright Tower")
+
+
+def test_stale_or_excluded_method_is_not_reintroduced(methods):
+    repo, plan = methods
+    channel = StructuredRetriever(repo)
+    key = "er-ap:lot"
+    original = dict(plan._originals[key], source_record_id="changed")
+    stale = replace(plan, _originals={**plan._originals, key: original})
+    with use_repairs((repo, stale)):
+        assert not channel.retrieve("chest")
+        assert key in channel.retrieve("pickup")[0].evidence_ids
+    with use_repairs((repo, replace(plan, excluded=plan.excluded | {key}))):
+        assert not channel.retrieve("chest")
+        assert channel.retrieve("pickup")[0].evidence_ids == ("er-ap:other",)
+
+
+def test_association_method_code_cannot_become_a_clothing_name_anchor(methods):
+    repo, plan = methods
+    channel = StructuredRetriever(repo)
+    channel._entity_anchor_index = {**channel._entity_anchor_index, "chest": (NEW,)}
+    with use_repairs((repo, plan)):
+        for word in ("宝箱", "chest"):
+            query = SearchRequest(word, filters=StructuredFilters(acquisition_type="chest"))
+            hit, = channel.retrieve(query, association_only=True)
+            assert (hit.entity_id, hit.evidence_ids) == (OLD, ("er-ap:lot",))
+        named = replace(query, query="Tide-mark Shield")
+        assert not channel.retrieve(named, association_only=True)

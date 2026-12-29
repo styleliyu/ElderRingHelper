@@ -16,7 +16,7 @@ function clean(value: string | null): string {
 
 export function parseDetailState(query: URLSearchParams): DetailPageState {
   const context = clean(query.get("context"));
-  const upgrade = clean(query.get("upgrade"));
+  const upgrade = clean(query.get("upgrade") ?? query.get("upgrade_level"));
   const parsedUpgrade = upgrade && /^\d+$/.test(upgrade) ? Number(upgrade) : null;
   return {
     gameVersion: "",
@@ -32,6 +32,13 @@ export function serializeDetailState(state: DetailPageState): URLSearchParams {
   if (state.upgradeLevel !== null) query.set("upgrade", String(state.upgradeLevel));
   if (state.affinity) query.set("affinity", state.affinity);
   return query;
+}
+
+export function entryLoading() {
+  return {
+    kind: "loading" as const, title: t("正在整理词条", "Loading Entry"),
+    message: t("正在读取资料。", "Fetching entry data…"),
+  };
 }
 
 export function toDetailRequestQuery(state: DetailPageState): URLSearchParams {

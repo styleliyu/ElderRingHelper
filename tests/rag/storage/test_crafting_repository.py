@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from contextlib import closing
 import hashlib
+import os
 import sqlite3
 from pathlib import Path
 
@@ -34,6 +36,21 @@ def _builder(output_root: Path) -> CraftingSQLiteBuilder:
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.mark.private_current
+def test_crafting_members_match_both_directions_in_the_active_build():
+    root = os.environ.get("ELDEN_RAG_MAP_TEST_ROOT")
+    if not root:
+        pytest.skip("Set ELDEN_RAG_MAP_TEST_ROOT to a vanilla release containing detail")
+    with closing(DetailReadOnlyRepository.open_current(Path(root) / "detail")) as repository:
+        members = repository.crafting_members
+        assert members is repository.crafting_members
+        expected = {row["output_entity_id"] for row in repository.iter_recipes()}
+        expected.update(row["source_entity_id"] for row in repository.iter_recipe_ingredients())
+        assert members == expected
+        assert {"er:goods:300", "er:goods:20760", "er:goods:20802"} <= members
+        assert "er:mechanic:vanilla-crafting-and-containers" not in members
 
 
 def test_crafting_build_is_complete_deterministic_and_bidirectional(tmp_path: Path) -> None:

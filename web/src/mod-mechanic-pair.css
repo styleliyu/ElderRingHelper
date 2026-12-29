@@ -1,0 +1,38 @@
+.mod-mechanic-pair {
+  min-width: 0;
+  margin-top: .7rem;
+  border-top: 1px solid var(--color-line);
+}
+.mod-mechanic-pair > summary {
+  min-height: 2.65rem;
+  padding-block: .65rem;
+  cursor: pointer;
+  color: var(--color-accent-strong);
+  font-weight: 600;
+}
+.mod-mechanic-pair > summary:is(:hover, :focus-visible) { background: var(--color-accent-soft); }
+.mod-mechanic-pair__sides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem clamp(1rem, 3vw, 2.25rem);
+}
+.mod-mechanic-pair fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
+.mod-mechanic-pair legend {
+  max-width: 100%;
+  padding: 0 0 .5rem;
+  font: 600 1rem/1.45 var(--font-display);
+}
+.mod-mechanic-pair fieldset > select { margin-bottom: .45rem; }
+.mod-mechanic-pair__fields { display: flex; flex-wrap: wrap; gap: .45rem; }
+.mod-mechanic-pair__fields input { flex: 1 1 9rem; font-size: .94rem; }
+.mod-mechanic-pair__fields select { flex: 2 1 13rem; text-overflow: ellipsis; }
+.mod-mechanic-pair fieldset > :is(small,p):not(:empty) {
+  display: block;
+  margin-top: .45rem;
+  line-height: 1.55;
+}
+.mod-mechanic-pair fieldset > p { font-size: .92rem; }
+.mod-mechanic-pair fieldset > button { margin-top: .45rem; }
+@media (max-width: 44rem) {
+  .mod-mechanic-pair__sides { grid-template-columns: minmax(0, 1fr); }
+}

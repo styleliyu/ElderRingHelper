@@ -2,7 +2,7 @@ import type { ApiClient } from "../api/client";
 import type {
   DiagnosticsResponse, EntryDetailResponse, EvidenceItem, ModItemFact, ModItemPreview, PlayerSearchResponse,
 } from "../api/types";
-import { evidenceOwner } from "../entry-detail/evidence-order";
+import { evidenceOwner } from "../entry-detail/section-data";
 import { isEn, localizedName } from "../i18n";
 
 export interface LocalHit {

@@ -197,8 +197,11 @@ function longGroup(recipes = false) {
 it("filters all verified shop targets, keeps citation state, and restores an expanded list on Escape", () => {
   const { section, search, filter, links, show } = longGroup();
   const more = section.querySelector<HTMLDetailsElement>(".guide-links__more")!;
-  const count = section.querySelector(".guide-links__count")!;
-  expect(count.textContent).toContain("8 / 8");
+  const status = section.querySelector<HTMLElement>(".guide-links__count")!;
+  expect(status.hidden).toBe(true);
+  expect(status.textContent).toBe("");
+  expect(more.querySelector("summary")?.textContent).toBe("更多相关词条");
+  expect(section.querySelectorAll(".guide-link")).toHaveLength(8);
   expect(more.querySelectorAll(".guide-link")).toHaveLength(3);
   expect(section.textContent).not.toContain("另一资料库");
   more.open = true;
@@ -206,11 +209,13 @@ it("filters all verified shop targets, keeps citation state, and restores an exp
   const evidence = last.querySelector("details")!;
   evidence.open = true;
   filter("苍蓝护手");
-  expect(count.textContent).toContain("2 / 8");
+  expect(section.querySelectorAll(".guide-link:not([hidden])")).toHaveLength(2);
+  expect(status.hidden).toBe(true);
   expect(section.querySelector(".guide-links__cards > .guide-link")).toBe(last);
   filter("ＢＬＵＥ　防具");
   expect(section.querySelector(".guide-links__cards > .guide-link")).toBe(last);
-  expect(count.textContent).toContain("1 / 8");
+  expect(section.querySelectorAll(".guide-link:not([hidden])")).toHaveLength(1);
+  expect(status.textContent).toBe("");
   expect(last.querySelector<HTMLAnchorElement>("h3 a")?.hash).toBe(entryHash(links[7]!.entity_id));
   expect(evidence.open).toBe(true);
   expect(evidence.querySelector("blockquote")?.textContent).toBe(links[7]!.evidence_zh);
@@ -219,7 +224,9 @@ it("filters all verified shop targets, keeps citation state, and restores an exp
   filter("15000 苍蓝");
   expect(last.querySelector(".guide-link__match")?.textContent).toContain("15,000");
   filter("冬季");
-  expect(count.textContent).toContain("0 / 8");
+  expect(status.hidden).toBe(false);
+  expect(status.getAttribute("role")).toBe("status");
+  expect(status.textContent).toBe("没有匹配的词条");
   expect(section.querySelector(".guide-link:not([hidden])")).toBeNull();
   search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true }));
   expect(search.value).toBe("冬季");
@@ -228,6 +235,7 @@ it("filters all verified shop targets, keeps citation state, and restores an exp
   expect(search.value).toBe("");
   expect(more.open).toBe(true);
   expect(more.querySelectorAll(".guide-link")[2]).toBe(last);
+  expect(status.hidden).toBe(true);
   expect(evidence.open).toBe(true);
 });
 
@@ -241,7 +249,9 @@ it("matches Chinese names in English without switching the visible language or l
   expect(section.textContent).not.toMatch(/[\u3400-\u9fff]/);
   section.querySelector<HTMLButtonElement>(".guide-links__clear")!.click();
   expect(document.activeElement).toBe(search);
-  expect(section.querySelector(".guide-links__count")?.textContent).toContain("8 / 8");
+  expect(section.querySelectorAll(".guide-link:not([hidden])")).toHaveLength(8);
+  expect(section.querySelector(".guide-links__count")?.textContent).toBe("");
+  expect(section.querySelector(".guide-links__more summary")?.textContent).toBe("More related entries");
   expect(section.querySelector<HTMLDetailsElement>(".guide-links__more")?.open).toBe(false);
   expect(section.querySelector(".guide-link__match")).toBeNull();
 });

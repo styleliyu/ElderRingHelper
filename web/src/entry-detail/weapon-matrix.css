@@ -18,7 +18,8 @@
 }
 .weapon-matrix > summary::marker { color: var(--color-accent); }
 .weapon-matrix[open] > summary { padding-bottom: .6rem; }
-.weapon-matrix__body { display: grid; gap: .65rem; grid-template-columns: minmax(0,1fr); }
+/* Pinning rebuilds this whole grid and restores the row inside its own scroller. */
+.weapon-matrix__body { display: grid; gap: .65rem; grid-template-columns: minmax(0,1fr); overflow-anchor: none; }
 .weapon-matrix__status:empty { display: none; }
 .weapon-matrix__status:not(:empty) { margin: .35rem 0; }
 .matrix-heading, .matrix-controls, .matrix-views {
@@ -67,6 +68,8 @@
 .matrix-scroll .matrix-reference > * { box-shadow: inset 0 -2px var(--color-accent); }
 .matrix-scroll td strong { color: var(--color-accent-strong); margin-right: .42rem; }
 .matrix-scroll td small { display: block; font-size: .8rem; }
+.matrix-peak { display: block; color: var(--color-accent-strong); white-space: normal; }
+.matrix-scroll th:has(.matrix-peak) .matrix-select { text-decoration: underline; }
 .matrix-up { color: var(--color-accent-strong); }
 .matrix-down { color: var(--color-muted); }
 .matrix-select, .matrix-pin {

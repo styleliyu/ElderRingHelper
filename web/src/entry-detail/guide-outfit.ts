@@ -1,3 +1,4 @@
+import { componentElement } from "../dom";
 import type { EntryDetailResponse } from "../api/types";
 import { isEn, t } from "../i18n";
 import { entryHash } from "../router";
@@ -5,12 +6,7 @@ import "./guide-outfit.css";
 
 const slots = ["chest", "arms", "legs"] as const;
 
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, part: string, text?: string) {
-  const element = document.createElement(tag);
-  element.className = "guide-outfit__" + part;
-  if (text) element.textContent = text;
-  return element;
-}
+const node = componentElement("guide-outfit");
 
 function hasName(value: unknown): value is string {
   return typeof value === "string" && !!value.trim();

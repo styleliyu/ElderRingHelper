@@ -1,10 +1,20 @@
 import type { EntryDetailResponse } from "./api/types";
+import { datasetContext } from "./atlas-navigation";
 import type { MatrixView } from "./entry-detail/matrix-table";
+import type { MentionView } from "./entry-detail/reading-mentions";
+import { isMentionAnchor } from "./entry-detail/chapter-mentions";
+import type { RecipeReadingView } from "./entry-detail/recipe-reading";
 import type { RelationSnapshot } from "./entry-detail/relation-view";
+import type { WeaponSkillView } from "./entry-detail/weapon-skill-list";
 import { resolveRoute } from "./router";
 
 interface Views {
-  mentions: { expanded: boolean; cursors: string[] };
+  ash: string;
+  coating: string;
+  workshop: boolean;
+  mentions: MentionView;
+  recipes: RecipeReadingView;
+  weaponSkills: WeaponSkillView;
   matrix: MatrixView & { open: boolean };
   relations: RelationSnapshot;
 }
@@ -12,6 +22,12 @@ interface Views {
 export interface PanelHistory {
   read<K extends keyof Views>(view: K): Views[K] | undefined;
   write<K extends keyof Views>(view: K, data: Views[K]): void;
+}
+
+function stillReading(location: Location, owner: string, id: string) {
+  const route = resolveRoute(location.hash).route;
+  return route.kind === "entry" && route.entityId === id
+    && datasetContext(new URLSearchParams(location.search), []).owner === owner;
 }
 
 export function panelHistory(
@@ -22,14 +38,25 @@ export function panelHistory(
   return {
     read: name => current()[name],
     write(name, data) {
-      const route = resolveRoute(location.hash).route;
-      if (!content.isConnected || route.kind !== "entry" || route.entityId !== id
-        || (new URLSearchParams(location.search).get("dataset") ?? "eldenring") !== owner) return;
+      if (!content.isConnected || !stillReading(location, owner, id)) return;
       const previous = current();
       if (JSON.stringify(previous[name]) === JSON.stringify(data)) return;
       history.replaceState({ ...history.state, entryViews: { ...previous, key, [name]: data } }, "", location.href);
     },
   };
+}
+
+export interface EnemyView {
+  key: string;
+  baseline?: { key: string; choices: string[] };
+}
+
+// Keep internal row keys off the rendered controls.
+export const enemyViews = new WeakMap<Element, EnemyView>();
+const enemySelector = ".enemy-controls select";
+const metricSelector = ".enemy-comparison tr[data-metric], .enemy-card .detail-stat[data-metric]";
+export function enemyChoices(content: ParentNode) {
+  return [...content.querySelectorAll<HTMLSelectElement>(enemySelector)].map(select => select.value);
 }
 
 interface ReadingPosition {
@@ -42,10 +69,64 @@ interface ReadingPosition {
   collapsed: string[];
   open?: string[];
   enemy?: string[];
+  enemyView?: EnemyView;
+  enemyFocus?: number;
+  enemyMetric?: { key: string; offset: number };
+  enemySources?: string[];
+  comparing?: boolean;
   acquisition?: { method: string; expanded: boolean };
   focus?: string;
+  lookup?: "entry" | "picker";
+  peer?: string;
+  mention?: "inline" | "source";
+  guideMention?: boolean;
+  passage?: string;
+  preview?: boolean;
+  focusOffset?: number;
   focusSection?: string;
+  focusRow?: string;
   focusIndex?: number;
+}
+
+function savedPosition(history: History, owner: string, detail: EntryDetailResponse): ReadingPosition | undefined {
+  const saved = history.state?.reading as ReadingPosition | undefined;
+  if (saved?.owner === owner && saved.entity === detail.entry.entity_id
+    && saved.build === detail.build_id && Number.isFinite(saved.y)) return saved;
+}
+
+export function hasReadingPosition(history: History, owner: string, detail: EntryDetailResponse): boolean {
+  return !!savedPosition(history, owner, detail);
+}
+
+// Identical destinations can arrive in a different order on the next visit.
+function readingRow(item: HTMLElement | null): string | undefined {
+  const row = item?.closest<HTMLElement>(
+    ".skill-links__group[data-kind], .skill-card[data-skill-id], [data-recipe-id], .crafting-card[data-crafting-link-id], .questline-stage[id], [data-offer-index]",
+  );
+  if (!row) return;
+  if (row.dataset.kind) return "group:" + row.dataset.kind;
+  if (row.dataset.offerIndex) return "offer:" + row.dataset.offerIndex;
+  if (row.dataset.skillId) return "skill:" + row.dataset.skillId;
+  if (row.dataset.recipeId) return "recipe:" + row.dataset.recipeId;
+  if (row.dataset.craftingLinkId) return "crafting:" + row.dataset.craftingLinkId;
+  if (row.id) return "stage:" + row.id;
+}
+
+function isTopicLink(focus?: string, passage?: string): boolean {
+  return !!passage || !!focus?.startsWith("#/topic/collections?");
+}
+
+function mentionOf(item: HTMLElement | null): ReadingPosition["mention"] {
+  if (item?.matches(".reading-mention, .reading-mention-peek")) return "inline";
+  if (item?.dataset.mentionHref || item?.closest(".reading-mentions li")) return "source";
+}
+
+function readingInset(content: HTMLElement): number {
+  const header = content.closest(".app-shell")?.querySelector(".site-header");
+  const nav = content.querySelector(".detail-directory");
+  // Before the scroll, the directory may still be far below its sticky position.
+  const height = nav && getComputedStyle(nav).position === "sticky" ? nav.getBoundingClientRect().height : 0;
+  return Math.max(0, header?.getBoundingClientRect().bottom ?? 0) + height;
 }
 
 function restoreSelect(select: HTMLSelectElement | null, value: string | undefined): boolean {
@@ -57,35 +138,121 @@ function restoreSelect(select: HTMLSelectElement | null, value: string | undefin
   return true;
 }
 
+function restoreEnemy(content: HTMLElement, choices: string[]): boolean {
+  if (!Array.isArray(choices)) return false;
+  // Older history entries may contain several dependent selectors.
+  for (const [i, value] of choices.entries()) {
+    if (!restoreSelect(content.querySelectorAll<HTMLSelectElement>(enemySelector).item(i), value)) return false;
+  }
+  return content.querySelectorAll(enemySelector).length === choices.length;
+}
+
+export function readingIntent(keepArticleBehindLookup = false) {
+  const settled = new AbortController();
+  const stop = (event: Event) => {
+    if (keepArticleBehindLookup && event.target instanceof Element && event.target.closest("dialog.same-name-lookup")) return;
+    settled.abort();
+  };
+  for (const type of ["pointerdown", "wheel", "keydown", "touchstart"]) {
+    window.addEventListener(type, stop, { capture: true, passive: true, signal: settled.signal });
+  }
+  return settled;
+}
+
+function followLayout(content: HTMLElement, settled: AbortController, restore: () => void, lateLink?: MutationObserver) {
+  const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => {
+    if (!settled.signal.aborted) restore();
+  }) : undefined;
+  resize?.observe(content);
+  lateLink?.observe(content, {
+    subtree: true, childList: true, attributeFilter: ["id", "open", "hidden", "disabled", "href", "data-preview-id"],
+  });
+  settled.signal.addEventListener("abort", () => {
+    resize?.disconnect();
+    lateLink?.disconnect();
+  }, { once: true });
+}
+
+// focusin is synchronous. Restoring the link must not start another preview request.
+export const restoringReadingFocus = new WeakSet<EventTarget>();
+export const sectionMarkers = new WeakMap<Element, () => void>();
+export const peerReturns = new WeakMap<HTMLDetailsElement, { hash: string; select: boolean; active: () => boolean }>();
+
+const lookupTrigger = ".same-name-trigger";
+const pickerTrigger = ".dataset-picker__trigger";
+const clickTargets = `a[href], ${pickerTrigger}, ${lookupTrigger}`;
+
 export function rememberReading(
   content: HTMLElement, owner: string, detail: EntryDetailResponse, history: History, location: Location,
+  settled = readingIntent(true), translating = false,
 ) {
   const entity = detail.entry.entity_id;
   const build = detail.build_id;
-  const sections = () => [...content.querySelectorAll<HTMLElement>(".detail-sections > [id]")];
-  const sameLinks = (parent: HTMLElement, href: string) =>
-    [...parent.querySelectorAll<HTMLAnchorElement>("a[href]")].filter(item => item.getAttribute("href") === href);
-  const old = history.state?.reading as ReadingPosition | undefined;
-  let stopRestore: (() => void) | undefined;
-  const current = () => {
-    const route = resolveRoute(location.hash).route;
-    return content.isConnected && route.kind === "entry" && route.entityId === entity
-      && (new URLSearchParams(location.search).get("dataset") ?? "eldenring") === owner;
-  };
-  if (old?.owner === owner && old.entity === entity && old.build === build && Number.isFinite(old.y)) {
-    for (const section of sections()) {
+  const sectionSelector = ':is(.detail-sections,.reading-column,.weapon-reading,.armor-reading,.detail-widget-root[data-widget="crafting"]) > [id]';
+  const sections = () => [...content.querySelectorAll<HTMLElement>(sectionSelector)];
+  // A late mention or topic can share a destination with an already visible related entry.
+  const passageOf = (item?: HTMLElement | null) => item?.closest<HTMLElement>("[data-passage]")?.dataset.passage;
+  const sameTargets = (
+    parent: HTMLElement, value: string, preview?: boolean, mention?: ReadingPosition["mention"], passage?: string, row?: string,
+  ) =>
+    [...parent.querySelectorAll<HTMLElement>(preview ? "button[data-preview-id]" : "a[href]")]
+      .filter(item => (preview ? item.dataset.previewId : item.getAttribute("href")) === value
+        && mentionOf(item) === mention && passageOf(item) === passage && (!row || readingRow(item) === row));
+  const old = savedPosition(history, owner, detail);
+  const initialRoute = resolveRoute(location.hash).route;
+  const initialAnchor = initialRoute.kind === "entry" ? initialRoute.query.get("anchor") : null;
+  const bar = content.querySelector(".enemy-pin-bar, .enemy-selection");
+  const enemy = bar ? enemyViews.get(bar) : undefined;
+  const sources = () => [...content.querySelectorAll<HTMLDetailsElement>("details.enemy-sources")];
+  const side = (panel: HTMLElement) => panel.parentElement?.dataset.sources ?? "single";
+  const comparing = () => !!content.querySelector(".enemy-comparison");
+  const enemyControls = () => [...content.querySelectorAll<HTMLElement>(enemySelector + ", .enemy-pin-action")];
+  let enemyFocus = -1;
+  const trackFocus = (event: FocusEvent) => { enemyFocus = enemyControls().indexOf(event.target as HTMLElement); };
+  const current = () => content.isConnected && stillReading(location, owner, entity);
+  const returning = !!old;
+  const initialSections = sections();
+  const chapter = initialSections.find(node => returning && old.section
+    ? node.id === old.section : node.contains(document.activeElement));
+  if (chapter) sectionMarkers.get(chapter)?.();
+  let pendingFocus: string | undefined;
+  let pendingSection = chapter && !chapter.hidden ? undefined : old?.section;
+  let clamped = false;
+  if (returning) {
+    let sameEnemy = false;
+    if (!settled.signal.aborted) pendingFocus = old.lookup ?? old.focus;
+    const restoreSection = (section: HTMLElement) => {
       if (section instanceof HTMLDetailsElement && section.dataset.sectionKind !== "questline" && Array.isArray(old.open)) {
         section.open = old.open.includes(section.id);
       }
       if (Array.isArray(old.collapsed) && old.collapsed.includes(section.id) !== section.classList.contains("detail-section--collapsed")) {
         section.querySelector<HTMLButtonElement>(":scope > .detail-section__header .section-collapse-toggle")?.click();
       }
-    }
+    };
+    initialSections.forEach(restoreSection);
     if (Array.isArray(old.enemy)) {
-      for (const [i, value] of old.enemy.slice(0, 5).entries()) {
-        // Upstream selectors rebuild the choices for each subsequent stage.
-        const select = content.querySelectorAll<HTMLSelectElement>(".enemy-controls select").item(i);
-        if (!restoreSelect(select, value)) break;
+      const initial = enemyChoices(content);
+      const saved = old.enemyView;
+      if (!restoreEnemy(content, old.enemy) || saved?.key !== enemy?.key) {
+        restoreEnemy(content, initial);
+      } else if (enemy && saved) {
+        // Check the current member first. Never pin a row using just a translated name or option index.
+        const baseline = saved.baseline;
+        if (enemy.key && baseline?.key) {
+          if (restoreEnemy(content, baseline.choices) && baseline.key === enemy.key) {
+            bar?.querySelector<HTMLButtonElement>('[data-enemy-action="pin"]')?.click();
+          }
+          restoreEnemy(content, old.enemy);
+        }
+        sameEnemy = !!enemy.key && enemy.key === saved.key && enemy.baseline?.key === baseline?.key
+          && comparing() === old.comparing;
+        if (sameEnemy && Array.isArray(old.enemySources)) {
+          for (const panel of sources()) panel.open = old.enemySources.includes(side(panel));
+        }
+        if (!settled.signal.aborted && !pendingFocus && old.enemyFocus !== undefined && Number.isInteger(old.enemyFocus)) {
+          enemyFocus = old.enemyFocus;
+          enemyControls()[enemyFocus]?.focus({ preventScroll: true });
+        }
       }
     }
     if (old.acquisition) {
@@ -93,92 +260,269 @@ export function rememberReading(
       const more = content.querySelector<HTMLButtonElement>(".acquisition-more-toggle");
       if (more && !more.hidden && old.acquisition.expanded === true && more.getAttribute("aria-expanded") !== "true") more.click();
     }
-    let pendingFocus = old.focus;
+    if (old.lookup && document.activeElement !== document.body && document.activeElement?.id !== initialAnchor) {
+      pendingFocus = undefined;
+    }
+    const picker = old.lookup === "picker";
+    const scope = picker ? content.closest<HTMLElement>(".app-shell") ?? content : content;
+    let restoredFocus: HTMLElement | undefined;
+    const topic = isTopicLink(old.focus, old.passage);
+    const mention = old.guideMention ? "inline"
+      : old.mention ?? (old.focusSection === "section-mentions" ? "source" : undefined);
+    const metric = sameEnemy && old.enemyMetric
+      ? [...content.querySelectorAll<HTMLElement>(metricSelector)].find(row => row.dataset.metric === old.enemyMetric?.key)
+      : undefined;
     const restore = () => {
-      if (!current()) return;
-      const anchor = sections().find(section => section.id === old.section);
-      const bounds = anchor?.getBoundingClientRect();
-      const y = old.y > 0 && bounds?.height && old.offset !== undefined && Number.isFinite(old.offset)
-        ? window.scrollY + bounds.top - old.offset : old.y;
-      if (Math.abs(window.scrollY - y) > 1) window.scrollTo?.({ top: Math.max(0, y), behavior: "instant" });
+      if (settled.signal.aborted || !current()) return;
+      const nodes = sections();
+      const anchor = nodes.find(section => section.id === old.section);
+      if (pendingSection && anchor && !anchor.hidden) {
+        pendingSection = undefined;
+        restoreSection(anchor);
+        if (!restoredFocus) sectionMarkers.get(anchor)?.();
+      }
       if (pendingFocus) {
-        const parent = old.focusSection ? sections().find(section => section.id === old.focusSection) : content;
-        const link = parent && sameLinks(parent, pendingFocus)[old.focusIndex ?? 0];
-        if (link) {
-          pendingFocus = undefined;
-          link.focus({ preventScroll: true });
+        const parent = old.focusSection ? nodes.find(section => section.id === old.focusSection) : content;
+        const panel = old.peer ? parent?.querySelector<HTMLDetailsElement>(".weapon-peers") : undefined;
+        if (panel && !panel.open && old.peer) {
+          peerReturns.set(panel, {
+            hash: old.peer, select: old.peer !== pendingFocus, active: () => !settled.signal.aborted && current(),
+          });
+          panel.open = true;
+        }
+        let target: HTMLElement | null | undefined;
+        if (old.lookup) target = scope.querySelector(picker ? pickerTrigger : lookupTrigger);
+        else if (old.peer) target = panel && [...panel.querySelectorAll("a")].find(link => link.hash === pendingFocus);
+        else target = parent && sameTargets(parent, pendingFocus, old.preview, mention, old.passage, old.focusRow)[old.focusIndex ?? 0];
+        // The fallback weapon list exists before the saved candidate page has been restored.
+        if (target?.closest(".skill-candidates-disclosure:not([open])") && old.focusSection === "section-skill") {
+          target = undefined;
+        }
+        if (target && !target.matches(":disabled") && !target.closest("[hidden]:not(.entry-tools)")) {
+          target.closest(".entry-tools[hidden]")?.parentElement?.querySelector<HTMLButtonElement>(".entry-more")?.click();
+          for (let node = target.parentElement; node; node = node.parentElement) {
+            // Reopen the path to the saved link, including nested inventory and recipe rows.
+            if (node instanceof HTMLDetailsElement && !node.open && !node.querySelector(":scope > summary")?.contains(target)) {
+              node.open = true;
+            }
+          }
+          restoredFocus = target;
+          restoringReadingFocus.add(target);
+          try { target.focus({ preventScroll: true }); }
+          finally { restoringReadingFocus.delete(target); }
+          if (document.activeElement === target) {
+            pendingFocus = undefined;
+            if (parent && old.focusSection) sectionMarkers.get(parent)?.();
+          } else restoredFocus = undefined;
         }
       }
-    };
-    restore();
-    // Late edition badges, image actions and relationship lists can move the section.
-    if (old.y > 0 || pendingFocus) {
-      const settled = new AbortController();
-      const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(restore) : undefined;
-      resize?.observe(content);
-      const lateLink = pendingFocus ? new MutationObserver(() => {
-        if (pendingFocus) restore();
-        if (!pendingFocus) lateLink?.disconnect();
-      }) : undefined;
-      lateLink?.observe(content, { subtree: true, childList: true });
-      const stop = () => {
-        resize?.disconnect();
-        lateLink?.disconnect();
-        settled.abort();
-        clearTimeout(timeout);
-      };
-      const timeout = setTimeout(stop, 1200);
-      for (const type of ["pointerdown", "wheel", "keydown", "touchstart"]) {
-        window.addEventListener(type, stop, { capture: true, passive: true, signal: settled.signal });
+      const bounds = (metric ?? anchor)?.getBoundingClientRect();
+      const offset = metric ? old.enemyMetric?.offset : old.offset;
+      // Translated links and links beside a preview can wrap onto more lines on return.
+      const control = restoredFocus?.isConnected && restoredFocus.getBoundingClientRect();
+      let y = old.y;
+      if (control && control.height && old.focusOffset !== undefined && Number.isFinite(old.focusOffset)) {
+        const inset = readingInset(content);
+        const top = Math.max(inset, Math.min(old.focusOffset, innerHeight - control.height));
+        y = window.scrollY + control.top - top;
+      } else if (old.y > 0 && bounds?.height && offset !== undefined && Number.isFinite(offset)) {
+        y = window.scrollY + bounds.top - offset;
       }
-      stopRestore = stop;
+      if (settled.signal.aborted || !current()) return;
+      y = Math.max(0, y);
+      if (Math.abs(window.scrollY - y) > 1) window.scrollTo?.({ top: y, behavior: "instant" });
+      clamped = Math.abs(window.scrollY - y) > 1;
+    };
+    // During translation the already resolved library actions finish the heading in this turn.
+    if (translating) queueMicrotask(() => { if (!settled.signal.aborted) restore(); });
+    else if (!settled.signal.aborted) restore();
+    // Late edition badges, image actions and relationship lists can move the section.
+    if (!settled.signal.aborted && (old.y > 0 || pendingFocus || pendingSection || mention || topic || old.focusOffset !== undefined)) {
+      const waitForTopic = pendingFocus && old.passage;
+      // A sibling column can mask the insertion from ResizeObserver. Wait for
+      // the actual row or chapter, including when the old scroll offset was zero.
+      const lateLink = pendingSection || (pendingFocus && !waitForTopic) ? new MutationObserver(() => {
+        if (pendingSection || pendingFocus) restore();
+        if (!pendingSection && !pendingFocus) lateLink?.disconnect();
+      }) : undefined;
+      followLayout(scope, settled, restore, lateLink);
+      window.addEventListener("focusin", event => {
+        if (old.lookup && event.target instanceof Element && event.target.closest("dialog.same-name-lookup, .same-name-trigger")) return;
+        if (event.target !== restoredFocus) settled.abort();
+      }, { capture: true, signal: settled.signal });
+      if (waitForTopic) {
+        // A public chapter waits for both the reading list and its member summaries.
+        content.addEventListener("entry-topics-ready", () => {
+          if (pendingFocus) restore();
+        }, { once: true, signal: settled.signal });
+      }
+    }
+  } else {
+    // A deep link is focused before the matrix and other earlier panels finish loading.
+    const anchor = initialAnchor;
+    if (anchor && !settled.signal.aborted) {
+      followLayout(content, settled, () => {
+        const target = document.activeElement;
+        if (!(target instanceof HTMLElement) || !content.contains(target) || !current()) return;
+        const mention = isMentionAnchor(anchor) && initialRoute.kind === "entry" && initialRoute.query.has("mention");
+        const passage = mention && (target.matches(".reading-mention-note")
+          ? target : target.querySelector<HTMLElement>('.reading-mention[aria-current="location"]'));
+        if (passage) {
+          passage.scrollIntoView?.({ block: "center", behavior: "instant" });
+        } else if (target.id === anchor || target.closest(".detail-section")?.id === anchor) {
+          target.scrollIntoView?.({ block: "start", behavior: "instant" });
+        }
+      });
     }
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const save = (event?: Event) => {
+  let departure: { event: MouseEvent; intent: AbortController } | undefined;
+  const resume = () => {
+    departure?.intent.abort();
+    departure = undefined;
+  };
+  const waiting = () => !settled.signal.aborted && (!!pendingFocus || !!pendingSection || clamped
+    || (!returning && !!initialAnchor && !content.contains(document.getElementById(initialAnchor))));
+  const save = (event?: Event, origin?: HTMLElement) => {
     if (!current()) return;
+    const clicked = event?.target instanceof Element ? event.target.closest(clickTargets) : null;
+    const leaving = departure && !departure.event.defaultPrevented && !departure.intent.signal.aborted;
+    if (!origin && !clicked && (waiting() || leaving)) return;
     const nodes = sections();
-    const anchor = nodes.find(section => section.getBoundingClientRect().bottom > 90);
-    const clicked = event?.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
-    const focused = clicked ?? document.activeElement;
-    const link = focused instanceof HTMLAnchorElement && content.contains(focused) ? focused : null;
-    const focus = link?.getAttribute("href") ?? undefined;
-    const parent = link?.closest<HTMLElement>(".detail-sections > [id]");
+    const focused = origin ?? clicked ?? document.activeElement;
+    if (returning && old.lookup && !settled.signal.aborted
+        && focused?.closest("dialog.same-name-lookup, .same-name-trigger")) return;
+    // Save the opener both before the mobile sheet pushes history and when a desktop dialog link is followed.
+    const lookup = focused?.closest(`${lookupTrigger}, dialog.same-name-lookup, .entry-switch, ${pickerTrigger}`);
+    const directory = content.querySelector(".detail-directory")?.getBoundingClientRect().bottom;
+    const section = nodes.find(node => node.classList.contains("detail-section"));
+    const line = Math.max(directory ?? 90, section ? parseFloat(getComputedStyle(section).scrollMarginTop) || 0 : 0);
+    const bounds = focused && content.contains(focused) ? focused.getBoundingClientRect() : undefined;
+    const picker = enemyFocus >= 0 ? enemyControls()[enemyFocus]?.getBoundingClientRect() : undefined;
+    // Side-by-side sections can share a top edge. Prefer the actual visible reading target.
+    const active = bounds && bounds.top < window.innerHeight && bounds.bottom > line
+      ? nodes.find(node => node.contains(focused)) : undefined;
+    const anchor = active ?? nodes.find(node => node.getBoundingClientRect().bottom > line);
+    // A reload during the first layout must keep the requested chapter, even
+    // while earlier panels are pushing it down or the page cannot scroll far enough.
+    if (!returning && initialAnchor && !settled.signal.aborted && focused?.id === initialAnchor
+        && (anchor?.id !== initialAnchor || Math.abs(anchor.getBoundingClientRect().top - line) > 2)) return;
+    const metric = bar && enemy?.key && anchor?.contains(bar) && bar.getBoundingClientRect().top <= line
+      ? [...anchor.querySelectorAll<HTMLElement>(metricSelector)].find(row => {
+        const rect = row.getBoundingClientRect();
+        return rect.bottom >= window.innerHeight / 2 && rect.top < window.innerHeight;
+      }) : undefined;
+    const visible = bounds && bounds.top < innerHeight && bounds.bottom > 0;
+    const link = !lookup && (clicked || origin || visible || !bounds?.height) && focused instanceof HTMLElement && content.contains(focused)
+      && focused.matches("a[href], button[data-preview-id]") ? focused : null;
+    const preview = link?.matches("button[data-preview-id]") || undefined;
+    // The row and its configured reading link can move when the language changes.
+    const destination = link instanceof HTMLAnchorElement ? link : null;
+    const peer = destination?.closest(".weapon-peers__item")?.querySelector<HTMLAnchorElement>(".weapon-peers__read")?.hash;
+    const focus = preview ? link?.dataset.previewId : peer ? destination?.hash : destination?.getAttribute("href") ?? undefined;
+    const mention = mentionOf(link);
+    const inset = link ? readingInset(content) : 0;
+    const passage = passageOf(link);
+    const parent = link?.closest<HTMLElement>(sectionSelector);
+    const focusRow = readingRow(link);
     const reading: ReadingPosition = {
       owner, entity, build, y: window.scrollY,
       section: anchor?.id, offset: anchor?.getBoundingClientRect().top,
       collapsed: nodes.filter(node => node.classList.contains("detail-section--collapsed")).map(node => node.id),
       open: nodes.filter(node => node instanceof HTMLDetailsElement && node.open).map(node => node.id),
-      enemy: [...content.querySelectorAll<HTMLSelectElement>(".enemy-controls select")].map(select => select.value),
+      enemy: enemyChoices(content),
+      enemyView: enemy && { ...enemy },
+      enemySources: enemy?.key ? sources().filter(panel => panel.open).map(side) : undefined,
+      comparing: enemy?.key ? comparing() : undefined,
+      enemyFocus: picker && (!picker.height || (picker.bottom > line && picker.top < innerHeight)) ? enemyFocus : undefined,
+      enemyMetric: metric && { key: metric.dataset.metric!, offset: metric.getBoundingClientRect().top },
       acquisition: {
         method: content.querySelector<HTMLSelectElement>(".acquisition-filter select")?.value ?? "",
         expanded: content.querySelector(".acquisition-more-toggle")?.getAttribute("aria-expanded") === "true",
       },
-      focus, focusSection: parent?.id,
-      focusIndex: link && focus ? sameLinks(parent ?? content, focus).indexOf(link) : undefined,
+      focus, peer, preview, passage, focusSection: parent?.id, focusRow,
+      ...(owner.endsWith("-guide") && mention === "inline" ? { guideMention: true } : { mention }),
+      lookup: lookup ? (content.contains(lookup) ? "entry" : "picker") : undefined,
+      focusOffset: link && visible && bounds.bottom > inset ? Math.max(inset, bounds.top) : undefined,
+      focusIndex: link && focus && !peer ? sameTargets(parent ?? content, focus, preview, mention, passage, focusRow).indexOf(link) : undefined,
     };
     history.replaceState({ ...history.state, reading }, "", location.href);
   };
-  const scroll = () => {
-    if (timer === undefined) timer = setTimeout(() => { timer = undefined; save(); }, 180);
+  const flush = () => {
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    timer = undefined;
+    save();
   };
-  const capture = (event: Event) => {
-    if (event.target instanceof Element && event.target.closest("a[href], .dataset-picker__trigger")) save(event);
+  const scroll = (event: Event) => {
+    if (waiting()) return;
+    if (enemy?.key && event.target instanceof HTMLDetailsElement && event.target.matches(".enemy-sources")) return save();
+    if (timer !== undefined) return;
+    if (event.type === "scroll") save();
+    timer = setTimeout(flush, 180);
+  };
+  const capture = (event: MouseEvent) => {
+    const target = event.target instanceof Element ? event.target.closest(clickTargets) : null;
+    if (!target) return;
+    resume();
+    save(event);
+    // A native navigation may blur the clicked row before pagehide. Keep its
+    // snapshot through pending scroll events, unless the click was cancelled.
+    if (target instanceof HTMLAnchorElement && !event.button && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
+      && (!target.target || target.target === "_self") && !target.hasAttribute("download")
+      && (target.origin !== location.origin || target.pathname !== location.pathname)) {
+      departure = { event, intent: readingIntent() };
+    }
+  };
+  // A directory jump supersedes the initial deep link. Follow the new chapter through
+  // reflow until the reader scrolls away, moves focus or leaves the entry.
+  let chapterIntent: AbortController | undefined;
+  const followChapter = (event: FocusEvent) => {
+    const target = event.target;
+    if (!settled.signal.aborted || !(target instanceof HTMLElement) || !sectionMarkers.has(target)) return;
+    chapterIntent?.abort();
+    const intent = readingIntent();
+    chapterIntent = intent;
+    target.addEventListener("blur", () => intent.abort(), { once: true, signal: intent.signal });
+    followLayout(content, intent, () => {
+      if (document.activeElement === target && current()) {
+        target.scrollIntoView?.({ block: "start", behavior: "instant" });
+      }
+    });
   };
   window.addEventListener("scroll", scroll, { passive: true });
+  window.addEventListener("scrollend", flush);
   window.addEventListener("pagehide", save);
+  window.addEventListener("pageshow", resume);
   document.addEventListener("click", capture, true);
+  content.addEventListener("focusin", followChapter);
+  if (bar) content.addEventListener("focusin", trackFocus);
+  bar?.addEventListener("click", save);
+  const enemyFilters = content.querySelector(".enemy-controls");
+  enemyFilters?.addEventListener("change", save);
   content.addEventListener("change", scroll);
   content.addEventListener("toggle", scroll, true);
   return {
     save,
+    saveOrigin: (trigger: HTMLElement) => {
+      if (content.contains(trigger)) save(undefined, trigger);
+    },
+    canReveal: () => !returning && !settled.signal.aborted && current(),
     dispose: () => {
-      stopRestore?.();
+      resume();
+      settled.abort();
+      chapterIntent?.abort();
       clearTimeout(timer);
       window.removeEventListener("scroll", scroll);
+      window.removeEventListener("scrollend", flush);
       window.removeEventListener("pagehide", save);
+      window.removeEventListener("pageshow", resume);
       document.removeEventListener("click", capture, true);
+      content.removeEventListener("focusin", followChapter);
+      content.removeEventListener("focusin", trackFocus);
+      bar?.removeEventListener("click", save);
+      enemyFilters?.removeEventListener("change", save);
       content.removeEventListener("change", scroll);
       content.removeEventListener("toggle", scroll, true);
     },

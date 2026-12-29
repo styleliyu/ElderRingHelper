@@ -13,7 +13,18 @@
 }
 .quest-places__quest { color: var(--color-accent-strong); font-size: .92rem; }
 .quest-places__basis { color: var(--color-muted); font-size: .86rem; }
-.quest-places__warning { color: var(--color-error); font-size: .9rem; }
+.quest-places h4 { display: flex; align-items: baseline; flex-wrap: wrap; gap: .15rem .85rem; }
+.quest-places__warning { color: var(--color-error); font: 500 .82rem/1.5 var(--font-body); }
+.quest-places h4 .quest-places__step { padding-block: .15rem; }
+.quest-places__group { container-type: inline-size; }
+@container (min-width: 42rem) {
+  .quest-places__group article {
+    grid-template-columns: minmax(12rem, 32%) minmax(0, 1fr);
+    align-items: baseline;
+    column-gap: 1rem;
+  }
+  .quest-places__group :is(.quest-places__basis, .quest-places__links) { grid-column: 2; }
+}
 .quest-places__links { display: flex; flex-wrap: wrap; gap: 0 1.2rem; }
 .quest-places__step { min-width: 0; padding-block: .5rem; line-height: 1.6; font-weight: 650; }
 .quest-places button { justify-self: start; }

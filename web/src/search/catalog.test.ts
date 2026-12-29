@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { setLocale } from "../i18n";
 import { mountSearchPage } from "./page";
 import { fixtureSearchResponse } from "../api/fixtures";
 import { parseSearchState, searchHash } from "./state";
@@ -19,6 +20,8 @@ function mount(query = "", data = response) {
   return { root, api, navigate, dispose };
 }
 
+afterEach(() => setLocale("zh", false));
+
 describe("unified browsing and search", () => {
   it("retains the scrolled weapon list and focused choice while results update", async () => {
     const data = { ...response, facets: { ...response.facets, weapon_types: Array.from({ length: 40 }, (_, i) => ({ value: String(i + 1), count: 1 })) } };
@@ -27,6 +30,13 @@ describe("unified browsing and search", () => {
     const panel = view.root.querySelector<HTMLElement>('.search-filters')!;
     const options = view.root.querySelector<HTMLElement>('[name=weapon_types]')!.closest('.catalog-options')!;
     const choice = options.querySelector<HTMLInputElement>('input[value="40"]')!;
+    const expand = options.parentElement!.querySelector<HTMLButtonElement>(".facet-expand-toggle")!;
+    expect(expand.textContent).toBe("展开全部");
+    expect(choice.closest("label")!.hidden).toBe(true);
+    expand.click();
+    expect(expand.getAttribute("aria-expanded")).toBe("true");
+    expect(choice.closest("label")!.hidden).toBe(false);
+    expect(choice.closest("label")!.textContent).toContain("(1)");
     panel.scrollTop = 180; options.scrollTop = 240; choice.focus(); choice.click();
     await vi.waitFor(() => expect(view.api.catalog).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(view.root.querySelector('.search-results')?.getAttribute('aria-busy')).toBe('false'));
@@ -54,6 +64,24 @@ describe("unified browsing and search", () => {
     await vi.waitFor(() => expect(view.api.catalog.mock.calls.at(-1)![0]).toMatchObject({ offset: 30 }));
     view.dispose();
   });
+  it("focuses the out-of-range message and returns to the first page without a spare heading", async () => {
+    const view = mount("type=weapon&scope=base");
+    const panel = view.root.querySelector<HTMLElement>(".search-results")!;
+    await vi.waitFor(() => expect(panel.querySelector(".result-link")).not.toBeNull());
+    view.api.catalog.mockResolvedValueOnce({ ...response, total: 10, offset: 30, items: [] });
+    panel.querySelector<HTMLButtonElement>(".catalog-pagination button:nth-of-type(2)")!.click();
+    await vi.waitFor(() => expect(panel.querySelector("h2")?.textContent).toBe("此页已超出收录范围"));
+    expect(document.activeElement).toBe(panel.querySelector("h2"));
+    expect(panel.querySelector(".results-header, .catalog-results, .catalog-pagination")).toBeNull();
+    const first = panel.querySelector<HTMLButtonElement>(".state-panel button")!;
+    expect(first.textContent).toBe("返回第一页");
+    first.click();
+    await vi.waitFor(() => expect(panel.querySelector(".result-link")?.textContent).toBe("测试武器"));
+    expect(view.api.catalog.mock.calls.at(-1)![0]).toMatchObject({ offset: 0, scope: "base", types: ["weapon"] });
+    expect(document.activeElement).toBe(panel.querySelector(".results-header h2"));
+    view.dispose();
+  });
+
   it("cancels old category requests immediately and ignores stale errors and completion", async () => {
     const root = document.createElement("div");
     document.body.append(root);
@@ -65,10 +93,13 @@ describe("unified browsing and search", () => {
     expect(requests[0]!.signal.aborted).toBe(true);
     expect(requests[1]!.signal.aborted).toBe(false);
     requests[1]!.resolve({ ...response, total: 7 });
-    await vi.waitFor(() => expect(root.querySelector(".search-results h2")?.textContent).toBe("共 7 个词条"));
+    await vi.waitFor(() => expect(root.querySelector(".result-link")?.textContent).toBe("测试武器"));
+    const weapon = root.querySelector(".result-link");
     requests[0]!.reject(new Error("stale"));
     await Promise.resolve();
-    expect(root.querySelector(".search-results h2")?.textContent).toBe("共 7 个词条");
+    expect(root.querySelector(".result-link")).toBe(weapon);
+    expect(root.querySelector(".search-results h2")?.textContent).toBe("词条");
+    expect(root.querySelector(".search-results .state-panel, .results-header .count-badge")).toBeNull();
     expect(root.querySelector(".search-results")?.getAttribute("aria-busy")).toBe("false");
     dispose();
   });
@@ -143,14 +174,19 @@ describe("unified browsing and search", () => {
     view.root.remove();
   });
 
-  it("lists the complete range without a keyword and keeps one search form", async () => {
+  it.each(["zh", "en"] as const)("lists entries without a total and keeps one search form (%s)", async lang => {
+    setLocale(lang, false);
     const view = mount("types=weapon&scope=base", { ...response, items: [{ ...response.items[0]!, name_en: "Test Weapon" }] });
-    await vi.waitFor(() => expect(view.root.textContent).toContain("共 61 个词条"));
+    await vi.waitFor(() => expect(view.root.querySelector(".result-link")?.textContent).toBe(lang === "zh" ? "测试武器" : "Test Weapon"));
+    expect(view.root.querySelector(".results-header h2")?.textContent).toBe(lang === "zh" ? "词条" : "Entries");
+    expect(view.root.querySelector(".results-header")?.textContent).not.toContain("61");
+    expect(view.root.querySelector(".catalog-page-status")?.textContent).toBe(lang === "zh" ? "第 1 页，共 3 页" : "Page 1 of 3");
     expect(view.api.catalog.mock.calls[0]![0]).toMatchObject({ query: "", types: ["weapon"], scope: "base" });
     expect(view.api.search).not.toHaveBeenCalled();
     expect(view.root.querySelectorAll("form")).toHaveLength(1);
     expect(view.root.querySelector(".catalog-results a")?.getAttribute("href")).toContain("er%3Aweapon%3A1");
-    expect(view.root.querySelector('.catalog-result-name .result-name-en')?.textContent).toBe('Test Weapon');
+    if (lang === "zh") expect(view.root.querySelector(".catalog-result-name .result-name-en")?.textContent).toBe("Test Weapon");
+    else expect(view.root.querySelector(".catalog-result-name")?.textContent).toBe("Test Weapon");
     view.dispose();
   });
 
@@ -162,13 +198,13 @@ describe("unified browsing and search", () => {
     input.value = "出血的刀";
     form.dispatchEvent(new Event("submit", { cancelable: true }));
     await vi.waitFor(() => expect(view.api.search).toHaveBeenCalledTimes(1));
-    expect(view.api.search.mock.calls[0]![0]).toMatchObject({ query: "出血的刀", entity_types: ["weapon", "shield", "ammo"],
+    expect(view.api.search.mock.calls[0]![0]).toMatchObject({ query: "出血的刀", entity_types: ["weapon"],
       catalog_filters: { effects: ["bleed"] } });
     expect(view.navigate.mock.calls.at(-1)![0]).not.toContain("offset=");
     input.value = "";
     form.dispatchEvent(new Event("submit", { cancelable: true }));
     await vi.waitFor(() => expect(view.api.catalog).toHaveBeenCalledTimes(2));
-    expect(view.api.catalog.mock.calls.at(-1)![0]).toMatchObject({ query: "", types: ["weapon", "shield", "ammo"], effects: ["bleed"], offset: 0 });
+    expect(view.api.catalog.mock.calls.at(-1)![0]).toMatchObject({ query: "", types: ["weapon"], effects: ["bleed"], offset: 0 });
     view.dispose();
   });
 

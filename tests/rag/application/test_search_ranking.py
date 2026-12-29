@@ -1,14 +1,45 @@
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from elden_rag.application import SearchService
 from elden_rag.application.search_ranking import _with_budget
-from elden_rag.retrieval.base import Candidate
+from elden_rag.retrieval.base import Candidate, SearchRequest
 from elden_rag.retrieval.hybrid import HybridConfig, HybridEngine
+from elden_rag.storage import ReadOnlyRepository
 
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.mark.parametrize("query", ["能回血的物品", "同时回血和回蓝的道具"])
+def test_mixed_reader_skips_private_vector_and_effect_lookups_per_request(query, monkeypatch):
+    config = HybridConfig.from_toml(ROOT / "config/rag/hybrid-serving.toml")
+    vector_queries = []
+
+    def retrieve(request, **kwargs):
+        vector_queries.append(request.query)
+        return ()
+
+    with ReadOnlyRepository.open_manifest(ROOT / "tests/fixtures/synthetic_release/release-manifest.json") as repo:
+        service = SearchService(repo, hybrid_engine=HybridEngine(config),
+                                vector_retriever=SimpleNamespace(retrieve=retrieve))
+        local = SearchRequest(query)
+        service.search(local)
+        assert len(vector_queries) == 1
+        with monkeypatch.context() as patch:
+            def unexpected(*args, **kwargs):
+                pytest.fail("a public query used local descriptions to validate an effect")
+
+            patch.setattr(service.evidence_hydrator, "hydrate", unexpected)
+            public = service.search(replace(local, allow_local_descriptions=False))
+            assert public.total == public.weak_total == 0 and public.degraded_reason is None
+            assert public.query_conditions["notices"] and public.query_conditions["notices_en"]
+            assert len(vector_queries) == 1
+        service.search(local)
+        assert len(vector_queries) == 2
 
 
 @pytest.mark.parametrize("enabled", [True, False])

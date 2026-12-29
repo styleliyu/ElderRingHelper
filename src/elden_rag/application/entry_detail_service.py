@@ -30,10 +30,16 @@ from elden_rag.application.location_disambiguation import (
     clean_location_name,
     load_repository_geography_map,
 )
+from elden_rag.application.quest_labels import _label as _safe_label
 from elden_rag.domain.text_sources import native_text_prefix
+from elden_rag.storage.acquisition_labels import localized_clue
+from elden_rag.storage.local_repairs import active_repairs, dialogue_grant, npc_drop
+from elden_rag.storage.map_routes import acquisition_evidence
+from elden_rag.storage.topic_remembrances import is_remembrance_exchange, remembrances_available
 
 logger = logging.getLogger(__name__)
 
+from elden_rag.domain.acquisition import disputed_acquisition_field
 from elden_rag.domain.entry_detail import (
     BiographyExcerpt,
     BiographySection,
@@ -716,10 +722,12 @@ class EntryDetailService:
                 }.get(raw.get("kind"))
                 if model is not None:
                     if raw.get("kind") == "dataset_diff":
+                        owner = self.serving_dataset_id
                         raw_data = self._as_mapping(raw.get("data"))
-                        if self.serving_dataset_id == "eldenring" or (
-                            raw_data is not None and raw_data.get("dataset_id") == "eldenring"
-                        ):
+                        if not owner or owner == "eldenring":
+                            continue
+                        if raw_data is not None and (raw_data.get("dataset_id") != owner
+                                                     or raw_data.get("paired_dataset_id") != "eldenring"):
                             continue
                     section = model.model_validate(raw)
                     if isinstance(section, MechanicSection) and section.data is not None:
@@ -727,15 +735,11 @@ class EntryDetailService:
                     if isinstance(section, BiographySection):
                         section = self._curate_biography_section(section, entity, evidence)
                     if isinstance(section, DatasetDiffSection):
-                        # Base game (eldenring) entries must never expose third-party Mod diffs.
-                        if self.serving_dataset_id == "eldenring" or (
-                            section.data is not None and section.data.dataset_id == "eldenring"
-                        ):
-                            continue
                         repo_lookup = getattr(self.search_service.repository, "get_entity", None)
                         section = project_public_dataset_diff_section(
                             section,
                             entity_lookup=repo_lookup if callable(repo_lookup) else None,
+                            enrichments=enrichment_reader,
                         )
                     sections_by_kind[section.kind] = section
                     default_kinds.insert(1, section.kind)
@@ -812,11 +816,15 @@ class EntryDetailService:
         if not build_id:
             build_id = "unbound-build"
         encoded_id = quote(entry.entity_id, safe="")
+        repository = self.search_service.repository
+        members = getattr(repository, "crafting_members", None) if getattr(repository, "build_id", None) == build_id else None
+        prefix = getattr(self.search_service, "api_prefix", "")
+        path = f"{prefix}/v1/entries/{encoded_id}"
         links = EntryDetailLinks(
-            self=f"{getattr(self.search_service, 'api_prefix', '')}/v1/entries/{encoded_id}/detail",
-            relations=f"{getattr(self.search_service, 'api_prefix', '')}/v1/entries/{encoded_id}/relations",
-            crafting=f"{getattr(self.search_service, 'api_prefix', '')}/v1/entries/{encoded_id}/crafting",
-            legacy_entity=f"{getattr(self.search_service, 'api_prefix', '')}/v1/entities/{encoded_id}",
+            self=f"{path}/detail",
+            relations=f"{path}/relations",
+            crafting=None if isinstance(members, frozenset) and entry.entity_id not in members else f"{path}/crafting",
+            legacy_entity=f"{prefix}/v1/entities/{encoded_id}",
         )
         return EntryDetail(
             build_id=build_id,
@@ -828,7 +836,7 @@ class EntryDetailService:
             reinforcement=reinforcement,
             weapon_affinities=self._weapon_affinities(entity),
             same_name_configurations=self._same_name_configurations(entity),
-            remembrance_rewards=self._remembrance_rewards(request.entity_id),
+            remembrance_rewards=self._remembrance_rewards(request.entity_id, entity),
             guide_links=self._guide_links(entry, build_id),
         )
 
@@ -889,7 +897,9 @@ class EntryDetailService:
                 label="普通" if row.get("identity_primary") else self._affinity_label_zh(str(row["form_id"]))) for row in ordered),
             source_refs=self._sources_for_rows(ordered))
 
-    def _remembrance_rewards(self, entity_id: str) -> tuple[RemembranceReward, ...]:
+    def _remembrance_rewards(
+        self, entity_id: str, material: Mapping[str, Any],
+    ) -> tuple[RemembranceReward, ...]:
         repository = self.search_service.repository
         reader = getattr(repository, 'remembrance_rewards', None)
         if self.is_public_profile or reader is None:
@@ -904,7 +914,7 @@ class EntryDetailService:
             seen.add(target['entity_id'])
             rewards.append(RemembranceReward(entity_id=target['entity_id'],
                 name_zh=target.get('name_zh'), name_en=target.get('name_en'),
-                requirements=self._structured_value(row, 'requirements'), source_refs=self._sources_for_rows((row,)),
+                requirements=self._acquisition_requirements(row, material), source_refs=self._sources_for_rows((row,)),
                 note='来自法魂交换材料配置。'
                 if 'convergence_parameter_configuration' in (row.get('source_tags') or ()) else None))
         return tuple(rewards)
@@ -1773,7 +1783,23 @@ class EntryDetailService:
     def project_acquisition(self, row: Mapping[str, Any]) -> AcquisitionRecord | None:
         """Use the same localized, actionable row for details and offline coverage checks."""
         record = self._acquisition(row)
-        cleaned = sanitize_acquisition_dict(record.model_dump(mode="python"))
+        fields = record.model_dump(mode="python")
+        cleaned = sanitize_acquisition_dict(fields)
+        merchant = record.acquisition_type == "merchant"
+        missing_label = cleaned and cleaned.get("location") and not cleaned.get("location_zh")
+        if ((merchant or missing_label) and self.profile == "local-full"
+                and self.serving_dataset_id in (None, "eldenring") and not self.is_public_profile):
+            plan = active_repairs(getattr(self.search_service, "repository", None))
+            if (merchant and plan and cleaned is None and not record.region and not record.location and record.source_refs
+                    and plan.merchant_updates.get(record.acquisition_id) == row):
+                # Retain the original anchor for a verified menu with no confirmed seller or place.
+                cleaned = sanitize_acquisition_fields(fields)
+                cleaned["unconfirmed_merchant"] = True
+            elif plan and cleaned and missing_label:
+                if merchant and (seller := plan.seller_for_label(row)):
+                    cleaned["location_zh"] = self._menu_location_zh(seller)
+                elif label := localized_clue(plan.location_labels, row):
+                    cleaned["location_zh"] = label
         return AcquisitionRecord.model_validate(cleaned) if cleaned is not None else None
 
     def _acquisition_section(
@@ -1986,6 +2012,10 @@ class EntryDetailService:
             str(row["stage_id"]): tuple(mention_reader(str(row["stage_id"])))
             for row in stage_rows
         } if callable(mention_reader) else {}
+        if not public_only and mentions_by_stage:
+            from elden_rag.storage.quest_item_mentions import with_reviewed_items
+
+            mentions_by_stage = with_reviewed_items(repository, mentions_by_stage)
         for mentions in mentions_by_stage.values():
             all_entity_ids.extend(str(item["entity_id"]) for item in mentions if item.get("entity_id"))
         for quest in normalized_quests:
@@ -2416,6 +2446,30 @@ class EntryDetailService:
             return ("unknown",) * len(rows)
         return reader(entry.entity_id, rows)
 
+    def _linked_evidence_rows(
+        self, rows: list[dict[str, Any]]
+    ) -> Iterable[tuple[Mapping[str, Any], ...]]:
+        repository = getattr(self.search_service, "repository", None)
+        batch = getattr(repository, "entities_for_chunks", None)
+        single = getattr(repository, "entities_for_chunk", None)
+        ids = [self._safe_text(row.get("chunk_id")) for row in rows]
+        links = {}
+        if callable(batch) and len(ids) > 1:
+            try:
+                links = batch([key for key in ids if key], limit=12)
+            except (TypeError, ValueError):
+                pass  # A malformed row must not discard the other evidence.
+        for key in ids:
+            if not key:
+                yield ()
+                continue
+            if key not in links and callable(single):
+                try:
+                    links[key] = single(key, limit=12)
+                except (TypeError, ValueError):
+                    links[key] = ()
+            yield links.get(key, ())
+
     def _evidence_section(
         self,
         request: EntryDetailRequest,
@@ -2434,10 +2488,16 @@ class EntryDetailService:
             )
         languages = (self._guide_evidence_languages(entry, rows, response_build_id)
                      if entry.subcategory == "mod_guide" else (None,) * len(rows))
-        items = self._deduplicate_evidence_items(tuple(
-            self._evidence_item(row, entry, guide_language=language)
-            for row, language in zip(rows, languages, strict=True)
+        items = tuple(
+            self._evidence_item(row, entry, guide_language=language, linked=linked)
+            for row, language, linked in zip(rows, languages, self._linked_evidence_rows(rows), strict=True)
+        )
+        # Keep the original row order before display deduplication and sorting.
+        sources = () if self.is_public_profile else tuple(dict.fromkeys(
+            source for item in items for source in item.source_refs
         ))
+        sources = sources or self._sources_for_rows(())
+        items = self._deduplicate_evidence_items(items)
         repository = getattr(self.search_service, "repository", None)
         owner_ids = {item.related_entities[0].entity_id for item in items if item.related_entities}
         identities = {}
@@ -2463,7 +2523,6 @@ class EntryDetailService:
                 ),
             )
         )
-        sources = self._sources_for_rows(rows)
         return EvidenceSection(
             availability="available",
             context=self._context(request, None, sources),
@@ -2559,9 +2618,55 @@ class EntryDetailService:
             ),
         )
 
+    def _acquisition_place(self, row: Mapping[str, Any]) -> tuple[str | None, str | None]:
+        disputed = disputed_acquisition_field(row)
+        region = None if disputed == "region" else self._safe_text(row.get("region"))
+        location = None if disputed == "location" else self._safe_text(row.get("location"))
+        return region, location
+
+    def _acquisition_requirements(
+        self, row: Mapping[str, Any], material: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any] | tuple[Any, ...] | None:
+        costs = self._structured_value(row, "requirements")
+        if (row.get("acquisition_type") != "remembrance_exchange" or not isinstance(costs, tuple)
+                or self.serving_dataset_id != "eldenring" or self.profile != "local-full" or self.is_public_profile):
+            return costs
+
+        repo = self.search_service.repository
+        build = self.build_id
+        if (not build or row.get("build_id") != build or getattr(repo, "build_id", None) != build
+                or not is_remembrance_exchange(row) or not remembrances_available(repo)
+                or getattr(repo, "exchange_offers", None) is None):
+            return costs
+
+        # The validated row has one material and possibly a separate rune price.
+        # Match the complete offer before using a name from the same detail reader.
+        cost = next(part for part in costs if "entity_id" in part)
+        key = cost["entity_id"]
+        if "summary_en" in cost or row not in repo.remembrance_rewards(key):
+            return costs
+        if material is None:
+            material = repo.get_entity(key)
+        if (not isinstance(material, Mapping) or material.get("entity_id") != key or material.get("build_id") != build
+                or material.get("entity_type") != "consumable" or material.get("subcategory") != "items.remembrances"
+                or material.get("verification_status") != "verified_by_game_id"
+                or material.get("game_id") != f"Goods:{key.rsplit(':', 1)[1]}"
+                or material.get("availability", "available") != "available"
+                or material.get("visibility", "local_only") not in ("local_only", "public_only")
+                or material.get("display_allowed", True) is not True
+                or not acquisition_evidence(dict(material))
+                or not any(ref["source_id"] == "local_game_en_text" and ref.get("display_allowed", True) is True
+                           for ref in material["source_refs"])):
+            return costs
+        zh, en = material.get("name_zh"), material.get("name_en")
+        name = _safe_label(en) if isinstance(en, str) else None
+        if (isinstance(zh, str) and zh and cost.get("summary_zh") == f"交换需要 {zh} × {cost['quantity']}"
+                and self._evidence_language(name) == "en"):
+            cost["summary_en"] = f"Requires {name} × {cost['quantity']}"
+        return costs
+
     def _acquisition(self, row: Mapping[str, Any]) -> AcquisitionRecord:
-        region = self._safe_text(row.get("region"))
-        location = self._safe_text(row.get("location"))
+        region, location = self._acquisition_place(row)
         return AcquisitionRecord(
             acquisition_id=self._safe_text(row.get("acquisition_id")),
             region=region,
@@ -2570,10 +2675,12 @@ class EntryDetailService:
             location_zh=self._location_zh(location),
             acquisition_type=self._safe_text(row.get("acquisition_type"))
             or "unknown",
+            via_dialogue=dialogue_grant(getattr(self.search_service, "repository", None), row),
+            via_npc=npc_drop(getattr(self.search_service, "repository", None), row),
             source_entity_id=self._safe_text(
                 row.get("source_entity_id") or row.get("source_entity")
             ),
-            requirements=self._structured_value(row, "requirements"),
+            requirements=self._acquisition_requirements(row),
             prerequisites=self._sequence_value(row, "prerequisites"),
             earliest_stage=self._safe_text(row.get("earliest_stage")),
             is_repeatable=self._optional_bool(row, "is_repeatable"),
@@ -2587,6 +2694,11 @@ class EntryDetailService:
         return self._REGION_ZH.get(region) or self._lookup_name_zh(
             region, entity_types=("location",)
         )
+
+    def _menu_location_zh(self, name: str) -> str | None:
+        # The named seller and the place that hosts it can have different translations.
+        seller = self._lookup_name_zh(name, entity_types=("creature",))
+        return f"从{seller}处获得" if seller else None
 
     def _location_zh(self, location: str | None) -> str | None:
         if location is None:
@@ -2717,6 +2829,7 @@ class EntryDetailService:
         entry: EntryIdentity,
         *,
         guide_language: str | None = None,
+        linked: tuple[Mapping[str, Any], ...],
     ) -> EvidenceItem:
         evidence_id = (
             self._safe_text(row.get("evidence_id"))
@@ -2728,7 +2841,7 @@ class EntryDetailService:
         )
         raw_sources = () if self.is_public_profile else self._source_refs(row)
         text = self._safe_text(row.get("text"))
-        related = self._evidence_related_entities(row, entry)
+        related = self._evidence_related_entities(entry, linked)
         owner = self._source_evidence_owner(row) or self._evidence_owner(text, related)
         if owner is not None:
             owner = owner.model_copy(
@@ -2825,30 +2938,18 @@ class EntryDetailService:
 
     def _evidence_related_entities(
         self,
-        row: Mapping[str, Any],
         entry: EntryIdentity,
+        linked: tuple[Mapping[str, Any], ...],
     ) -> tuple[EvidenceRelatedEntity, ...]:
-        values: list[Mapping[str, Any]] = []
-        chunk_id = self._safe_text(row.get("chunk_id"))
-        repository = getattr(self.search_service, "repository", None)
-        resolver = getattr(repository, "entities_for_chunk", None)
-        if chunk_id and callable(resolver):
-            try:
-                values.extend(resolver(chunk_id, limit=12))
-            except (TypeError, ValueError):
-                pass
-        values.insert(
-            0,
-            {
-                "entity_id": entry.entity_id,
-                "entity_type": entry.entity_type,
-                "name_zh": entry.name_zh,
-                "name_en": entry.name_en,
-            },
-        )
+        current = {
+            "entity_id": entry.entity_id,
+            "entity_type": entry.entity_type,
+            "name_zh": entry.name_zh,
+            "name_en": entry.name_en,
+        }
         result: list[EvidenceRelatedEntity] = []
         seen: set[str] = set()
-        for value in values:
+        for value in (current, *linked):
             mapped = self._as_mapping(value)
             if mapped is None:
                 continue

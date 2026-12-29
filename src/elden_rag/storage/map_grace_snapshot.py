@@ -12,6 +12,7 @@ import stat
 from typing import Any
 
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
+from elden_rag.storage.local_repairs import active_repairs
 from elden_rag.storage.map_points import _file
 from elden_rag.storage.map_routes import (
     _local_record, acquisition_decoder, acquisition_evidence, flat_source_key, vanilla_routes_available,
@@ -228,9 +229,15 @@ def measured_references(repo: DetailReadOnlyRepository, rows: list[dict]) -> dic
         positions = _positions(db, repo.build_id)
         slots = _slots()
         source_keys = _SourceDigests()
+        plan = active_repairs(repo)
         selected = {}
         for row in rows:
             key = row["acquisition_id"]
+            if plan and key in plan.method_updates:
+                if row.get("acquisition_type") not in ("chest", "enemy_drop") or row != plan.method_updates[key]:
+                    selected[key] = None
+                    continue
+                row = plan.original(row)
             selected[key] = row if key not in selected else None
         result = {}
         records = db.execute("""

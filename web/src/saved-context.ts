@@ -1,3 +1,4 @@
+import { element } from "./dom";
 import type { DatasetChoice } from "./api/types";
 import { datasetFullName, datasetIds, datasetReferenceLabel, datasetShortName, datasetVersion } from "./dataset-selection";
 import { isEn, t } from "./i18n";
@@ -8,7 +9,11 @@ export type SavedDatasets = readonly SavedDataset[] | null;
 export type SavedCompare = (id: string, label: string, entryType?: string) => HTMLElement;
 
 export interface SavedPageOptions {
+  workshopBuild?: Promise<string | undefined>;
+  openLoadout?: boolean;
+  tryOn?: { id: string; build: string; mode?: "pve" | "pvp" };
   onSwitchDataset?: (datasetId: string) => void;
+  localTools?: (host: HTMLElement, signal: AbortSignal) => void;
   datasets?: SavedDatasets | Promise<SavedDatasets>;
   selected?: readonly string[];
   compareForDataset?: (datasetId: string) => SavedCompare | undefined;
@@ -43,21 +48,18 @@ export function renderSavedContext(
   const isAvailable = (id: string): boolean => choices === undefined ||
     (byId.has(id) && byId.get(id)?.available !== false);
   const active = choices === null || selected.some(isAvailable);
-  const current = document.createElement("p");
-  current.className = "saved-context-banner__current";
+  const current = element("p", "saved-context-banner__current");
   current.textContent = selected.length > 1
     ? t(`已选 ${selected.length} 个资料库`, `${selected.length} libraries selected`)
     : isEn() ? `Showing saved items for: ${label(dataset)}` : `当前显示：${label(dataset)} 的收藏`;
   if (!active) current.append(t(" · 资料库暂不可用，收藏已保留", " · Dataset unavailable, saved items retained"));
   banner.replaceChildren(current);
 
-  const others = document.createElement("div");
-  others.className = "saved-context-banner__others";
+  const others = element("div", "saved-context-banner__others");
   for (const [id, count] of counts) {
     if (selected.includes(id) || count <= 0) continue;
-    const item = document.createElement("span");
-    item.className = "saved-other-dataset";
-    item.append(isEn() ? `${count} saved in ${label(id)} · ` : `${label(id)}中还有 ${count} 条收藏 · `);
+    const item = element("span", "saved-other-dataset");
+    item.append(isEn() ? `Saved in ${label(id)} · ` : `${label(id)}的收藏 · `);
     if (!isAvailable(id) || !datasetIds([id]).length) {
       item.classList.add("saved-other-dataset--unavailable");
       item.append(t("暂不可用，收藏已保留", "Unavailable, saved items retained"));

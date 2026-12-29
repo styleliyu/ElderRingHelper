@@ -9,9 +9,10 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from elden_rag.application.catalog import CatalogService
+from elden_rag.application.quest_labels import _label
 from elden_rag.application.topic_collection_model import Collection
 from elden_rag.application.topic_collections import (
-    CollectionItem, DetailLookup, read_collection_items, read_collections,
+    CollectionItem, DetailLookup, has_item_routes, read_collection_items, read_collections,
 )
 from elden_rag.application.topic_quest_choices import (
     QuestChoiceGroup, quest_choices_available, read_quest_choices,
@@ -49,6 +50,10 @@ class WikiTopics(_Edition):
 
 class TopicCollections(_Edition):
     items: tuple[Collection, ...]
+
+
+class TopicDirectory(TopicCollections):
+    names: dict[str, str]
 
 
 class CollectionAcquisitions(_Edition):
@@ -91,7 +96,8 @@ def read_collection_acquisitions(
         if (dataset_id != "eldenring" or access.get("wiki_topics") is not True or access.get("map_routes") is not True
                 or not vanilla_routes_available(repo) or not _local_record(repo.manifest["options"]["entry_content"])):
             raise TopicUnavailable
-        return next((card for card in read_collections(catalog) if card.target > 0 and card.slug == slug), None)
+        return next((card for card in read_collections(catalog)
+                     if card.slug == slug and has_item_routes(card)), None)
 
     try:
         identity = _snapshot(catalog, repo)
@@ -170,10 +176,11 @@ class TopicReader:
 
     def read(
         self, catalog: CatalogService, repo: DetailReadOnlyRepository, *, dataset_id: str,
-        access: Mapping[str, bool], topic: TopicRoute | None,
+        access: Mapping[str, bool], topic: TopicRoute | None, article: str | None = None, directory: bool = False,
     ) -> WikiTopics | RemembranceTopic | QuestChoiceTopic | TopicCollections:
         if (dataset_id != "eldenring" or access.get("wiki_topics") is not True
-                or topic not in (None, "remembrances", "quest-choices", "collections")):
+                or topic not in (None, "remembrances", "quest-choices", "collections")
+                or (directory and (article is not None or topic != "collections"))):
             raise TopicUnavailable
         with self._lock:
             try:
@@ -182,9 +189,18 @@ class TopicReader:
                     self._topics.clear()
                     self._catalog, self._repo, self._identity = catalog, repo, identity
                 if topic == "collections":
-                    result = TopicCollections(
-                        dataset_id="eldenring", build_id=repo.build_id, items=read_collections(catalog),
-                    )
+                    items = read_collections(catalog, article=article)
+                    if directory:
+                        names = {}
+                        for card in items:
+                            for chapter in card.chapters:
+                                for eid in chapter.entries:
+                                    name = _label(catalog.article_names.get(eid))
+                                    if name and name != eid and len(name.encode("utf-16-le")) <= 768:
+                                        names[eid] = name
+                        result = TopicDirectory(dataset_id="eldenring", build_id=repo.build_id, items=items, names=names)
+                    else:
+                        result = TopicCollections(dataset_id="eldenring", build_id=repo.build_id, items=items)
                 elif topic is None:
                     result = WikiTopics(
                         dataset_id="eldenring", build_id=repo.build_id,

@@ -154,6 +154,28 @@ def mounted(tmp_path_factory: pytest.TempPathFactory):
             yield app, client
 
 
+def test_guide_mention_access_checks_the_bound_cards_and_current_request(mounted, monkeypatch):
+    app, client = mounted
+    child = app.state.dataset_apps["east-guide"]
+
+    def caps(headers=None):
+        rows = client.get("/v1/datasets?include_unavailable=true", headers=headers).json()["datasets"]
+        return next(row["capabilities"] for row in rows if row["id"] == "east-guide")
+
+    assert caps().get("guide_mentions") is True
+    assert not caps()["entry_links"]
+    assert "guide_mentions" not in caps({"Forwarded": "for=127.0.0.1"})
+    assert "guide_mentions" not in caps({"Sec-Fetch-Site": "cross-site"})
+    with monkeypatch.context() as m:
+        m.setenv("ELDEN_RAG_PUBLIC_BASE_URL", "https://wiki.example")
+        assert "guide_mentions" not in caps()
+    with monkeypatch.context() as m:
+        eid, card = next(iter(child.state.mod_items.items()))
+        m.setitem(child.state.mod_items, eid, card.model_copy(update={"summary_en": "Not reviewed"}))
+        assert "guide_mentions" not in caps()
+    assert caps().get("guide_mentions") is True
+
+
 def test_optional_failure_visible_only_on_request_and_never_leaks_paths(mounted):
     app, client = mounted
     assert set(app.state.dataset_mount_errors) == {"lost-guide", "partial-guide"}

@@ -106,6 +106,29 @@ describe("items provided by this entry", () => {
     }
   });
 
+  it("uses the enclosing drops section’s sticky offset when paging without a filter bar", async () => {
+    const meta = { total: 21, record_total: 21, methods: { enemy_drop: 21 } };
+    const { api, abort, detail, attach } = start(page({ ...meta, items: [item(21)] }));
+    api.providedItems.mockResolvedValueOnce(page({
+      ...meta, items: Array.from({ length: 20 }, (_, i) => item(i + 1)), next_cursor: "next",
+    }));
+    const drops = document.createElement("section");
+    drops.className = "detail-section";
+    drops.innerHTML = '<h2>掉落</h2><ul class="drop-relation-list"></ul>';
+    drops.scrollIntoView = vi.fn();
+    document.body.append(drops);
+    mountProvidedItems({ api, detail, signal: abort.signal, attach, existingDrops: drops });
+    await visible();
+    expect(chapter().querySelector(".provided-items__head, h2")).toBeNull();
+    expect(drops.scrollIntoView).not.toHaveBeenCalled();
+    click("下一页");
+    await vi.waitFor(() => expect(chapter().querySelector(".provided-items__title")?.textContent).toContain("物品21"));
+    expect(document.activeElement).toBe(chapter().querySelector(".provided-items__list"));
+    expect(drops.scrollIntoView).toHaveBeenCalledWith({ behavior: "instant", block: "start" });
+    expect(attach).not.toHaveBeenCalled();
+    abort.abort();
+  });
+
   it("folds fifty records into one item, preserves exact member links and restores the selected record", async () => {
     history.replaceState({ navigation: 12 }, "", entryHash(owner));
     const acquisitions = Array.from({ length: 50 }, (_, i) => ({
@@ -119,7 +142,10 @@ describe("items provided by this entry", () => {
       method: undefined, limit: 20, cursor: undefined,
     }, expect.any(AbortSignal));
     expect(first.api.entrySummaries).toHaveBeenCalledWith(["er:goods:1"], expect.any(AbortSignal), build);
-    expect(chapter().textContent).toContain("1 件物品 · 50 条记录");
+    expect(chapter().querySelector("h2")?.textContent).toBe("可能掉落");
+    expect(chapter().querySelector(".provided-items__head")).toBeNull();
+    expect(chapter().querySelector("summary")?.textContent).toContain("物品1");
+    expect(chapter().textContent).not.toMatch(/件物品|条记录/);
     expect(chapter().querySelectorAll("summary")).toHaveLength(1);
     expect(chapter().querySelectorAll(".provided-items__records li")).toHaveLength(1);
     expect(chapter().textContent).toContain("广场 · 有获取条件");
@@ -204,14 +230,18 @@ describe("items provided by this entry", () => {
     view.detail.entry.entity_type = "character";
     view.mount();
     await visible();
-    expect(chapter().textContent).toContain("All methods");
-    expect(chapter().textContent).toContain("Boss rewards (1)");
+    expect([...chapter().querySelectorAll("option")].map(o => o.textContent)).toEqual(["All methods", "Shop listings", "Boss rewards"]);
+    expect(chapter().querySelector(".provided-items__head strong")).toBeNull();
     expect(chapter().textContent).toContain("Shop listings · Market square · Conditions unconfirmed");
     expect(chapter().textContent).not.toMatch(/[\u4e00-\u9fff]/);
     filter("merchant");
-    await vi.waitFor(() => expect(chapter().textContent).toContain("21 items · 21 records"));
+    await vi.waitFor(() => expect(chapter().querySelector("select")?.value).toBe("merchant"));
+    expect(document.activeElement).toBe(chapter().querySelector("select"));
+    expect(chapter().querySelectorAll(".provided-items__list > li")).toHaveLength(20);
+    expect(chapter().textContent).not.toMatch(/\d+ (items?|records?)\b/);
     click("Next");
     await vi.waitFor(() => expect(chapter().textContent).toContain("2 / 2"));
+    expect(document.activeElement).toBe(chapter().querySelector(".provided-items__list"));
     expect(chapter().querySelector(".provided-items__title")?.textContent).toBe("Item 21");
     view.abort.abort();
     document.body.replaceChildren();
@@ -293,7 +323,10 @@ describe("items provided by this entry", () => {
     click("重试");
     await vi.waitFor(() => expect(chapter().textContent).toContain("下一页"));
     click("下一页");
-    await vi.waitFor(() => expect(chapter().textContent).toContain("1 件物品 · 1 条记录"));
+    await vi.waitFor(() => expect(chapter().querySelectorAll(".provided-items__list > li")).toHaveLength(1));
+    expect(chapter().querySelector(".provided-items__title")?.textContent).toContain("物品1");
+    expect(chapter().querySelector(".provided-items__pages, .provided-items__head")).toBeNull();
+    expect(chapter().textContent).not.toMatch(/件物品|条记录/);
     expect(view.api.providedItems.mock.calls.map(call => call[2].cursor)).toEqual([undefined, undefined, "stale", undefined]);
     expect(view.attach).toHaveBeenCalledOnce();
   });

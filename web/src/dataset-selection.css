@@ -232,8 +232,7 @@
 
 .dataset-picker__tools button:last-child { margin-right: -.65rem; }
 .dataset-picker__tools > button:first-child,
-.dataset-picker__single { margin-left: -.65rem; }
-.dataset-picker__single { position: relative; }
+.dataset-picker__single { position: relative; margin-left: -.65rem; }
 .dataset-picker__single-label::after { margin-left: .65rem; }
 .dataset-presets__toggle { margin-right: auto; gap: .5rem; }
 .dataset-presets__toggle[aria-expanded="true"]::after { transform: rotate(225deg); margin-block: .2rem 0; }
@@ -296,10 +295,10 @@
 :is(.dataset-picker__row, .dataset-coverage__row)[data-dataset="eldenring"] { --library-color: #d4b473; }
 :is(.dataset-picker__row, .dataset-coverage__row)[data-dataset="convergence"] { --library-color: #69c9a1; }
 :is(.dataset-picker__row, .dataset-coverage__row)[data-dataset="the-hollow-throne"] { --library-color: #dc9888; }
-:is(.dataset-picker__row, .dataset-coverage__row)[data-dataset="reforged-guide"] { --library-color: #dba269; }
-:is(.dataset-picker__row, .dataset-coverage__row)[data-dataset="graceborne-guide"] { --library-color: #de9492; }
-:is(.dataset-picker__row, .dataset-coverage__row)[data-dataset="clever-guide"] { --library-color: #93b8d5; }
-:is(.dataset-picker__row, .dataset-coverage__row)[data-dataset="onimusha-guide"] { --library-color: #bea5de; }
+:is(.dataset-picker__row, .dataset-coverage__row, .app-shell:not(.app-shell--multiple))[data-dataset="reforged-guide"] { --library-color: #dba269; }
+:is(.dataset-picker__row, .dataset-coverage__row, .app-shell:not(.app-shell--multiple))[data-dataset="graceborne-guide"] { --library-color: #de9492; }
+:is(.dataset-picker__row, .dataset-coverage__row, .app-shell:not(.app-shell--multiple))[data-dataset="clever-guide"] { --library-color: #93b8d5; }
+:is(.dataset-picker__row, .dataset-coverage__row, .app-shell:not(.app-shell--multiple))[data-dataset="onimusha-guide"] { --library-color: #bea5de; }
 :is(.dataset-picker__row, .dataset-coverage__row, .app-shell:not(.app-shell--multiple))[data-dataset="golden-age-guide"] { --library-color: #f0ce78; }
 :is(.dataset-picker__row, .dataset-coverage__row, .app-shell:not(.app-shell--multiple))[data-dataset="age-of-night-guide"] { --library-color: #a5b2fa; }
 :is(.dataset-picker__row, .dataset-coverage__row, .app-shell:not(.app-shell--multiple))[data-dataset="erte-guide"] { --library-color: #bdcf8b; }
@@ -339,8 +338,6 @@
   border-radius: 50%;
   background: currentColor;
 }
-.dataset-picker__totals { flex-basis: 100%; }
-.dataset-picker__totals,
 .dataset-picker__version {
   display: block;
   margin-top: .18rem;
@@ -544,9 +541,8 @@
     gap: .1rem .4rem;
     text-align: start;
   }
-  .dataset-picker__version, .dataset-picker__totals { margin-top: 0; }
+  .dataset-picker__version { margin-top: 0; }
   .dataset-picker__coverage { justify-content: start; font-size: .78rem; }
-  .dataset-picker__totals { flex-basis: auto; font-size: .78rem; font-weight: 500; }
 }
 @media (max-width: 23rem) {
   .dataset-picker__trigger { max-width: 42vw; }

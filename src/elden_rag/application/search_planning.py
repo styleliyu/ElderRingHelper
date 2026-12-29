@@ -2,34 +2,49 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any, Literal
 
 from elden_rag.application.acquisition_search import RouteMatches
 from elden_rag.application.article_intents import focus_character_request
+from elden_rag.application.character_titles import titled_character
+from elden_rag.application.condition_candidates import find_configuration_matches
 from elden_rag.application.configuration_search import (
     ConfigurationMatches, ConfigurationQuery, configuration_issue, restrict_equipment_subjects,
 )
+from elden_rag.application.described_lookup import _verified, bound_geography, described_lookup, summon_routes, war_lookup
 from elden_rag.application.guide_conditions import (
     GuideNumericFilter, guide_configuration_issue, guide_numeric_remainder, guide_numeric_supported, guide_numeric_text,
 )
 from elden_rag.application.intent_routing import assist_question
+from elden_rag.application.legendary_lookup import LEGENDARY_ARMAMENT_RULE, focus_legendary_armaments
 from elden_rag.application.mod_fact_lookup import ReviewedAnswer
+from elden_rag.application.requirement_queries import weapon_requirement_text
+from elden_rag.application.search_facets import catalog_subtypes, equipment_projection
 from elden_rag.application.search_projection import directional_place_lookup
-from elden_rag.application.search_subjects import focus_question
+from elden_rag.application.search_subjects import explicit_conditions, focus_question, numbered_title, question_notice
 from elden_rag.application.search_timing import SearchTiming
 from elden_rag.application.skill_search import SkillMatches, focus_skill, skill_scope
 from elden_rag.domain.weapon_scaling import ScalingUnavailable
-from elden_rag.retrieval.base import SearchRequest
+from elden_rag.retrieval.base import SearchRequest, StructuredFilters, normalize_query, shared_game_search
 from elden_rag.retrieval.conditions import only_condition_target
+from elden_rag.retrieval.described_spirits import summon_acquisition
+from elden_rag.retrieval.equipment_language import asks_for_upgrade_source
+from elden_rag.retrieval.intent import QueryIntent
 from elden_rag.retrieval.intent_classifier import IntentClassifier
 from elden_rag.retrieval.planner import QueryPlan, QueryPlanner
 from elden_rag.retrieval.route_query import RouteQuery
+from elden_rag.retrieval.structured import theme_relation
 from elden_rag.retrieval.vector import VectorRetriever
 from elden_rag.storage.equipment_filtering import DISPLAY_LIMIT
 
 
 _PLAYER_CONFIGURATION_ROWS = 4096
 _ROW_BUDGET_BYTES = 2048
+_TITLE_TYPES = {
+    "武器": "weapon", "盾牌": "shield", "战技": "skill",
+    "战灰": "ash_of_war", "魔法": "sorcery", "祷告": "incantation",
+}
 
 
 def add_notice(conditions: dict[str, Any], zh: str, en: str) -> None:
@@ -79,29 +94,121 @@ class PreparedQuery:
         return replace(self, retained_limit=limit) if limit > self.retained_limit else self
 
 
+def _typed_title(
+    plan: QueryPlan, request: SearchRequest, planner: QueryPlanner, structured: Any,
+) -> QueryPlan | None:
+    """Resolve a Chinese title and an adjacent type against the same local record."""
+    if (not request.automatic_conditions or not request.allow_local_descriptions or planner.guide_text
+            or request.ignored_conditions or request.require_all_terms or request.semantic_queries
+            or explicit_conditions(request) or plan.relationship_enabled or plan.is_ambiguous or not plan.request
+            or {"known_full_name", "scoped_name_lookup"} & set(plan.matched_rules)):
+        return None
+    text = request.query
+    head, tail = _TITLE_TYPES.get(text[:2]), _TITLE_TYPES.get(text[-2:])
+    if head and tail and len(plan.mention_matches) == 1:
+        # A type word may be part of the title itself, as in 盾牌冲击战技.
+        start, end = plan.mention_matches[0]["span"]
+        head = head if end == len(text) else None
+        tail = tail if start == 0 else None
+    if bool(head) == bool(tail):
+        return None
+    kind = head or tail
+    name = (text[2:] if head else text[:-2]).strip(" :")
+    terms = plan.diagnostics.get("query_conditions") or {}
+    if (not name or only_condition_target(name) or request.entity_types and kind not in request.entity_types
+            or any(terms.get(k) for k in ("issues", "branches", "route", "clauses", "equipment", "preferences"))):
+        return None
+    repo = getattr(structured, "repository", None)
+    find = getattr(repo, "find_entities_by_name", None)
+    metadata = getattr(structured, "entity_metadata", None)
+    if (not callable(find) or not callable(metadata) or getattr(repo, "public_only", None) is not False
+            or getattr(repo, "is_mod_guide", False) or not getattr(repo, "build_id", None)):
+        return None
+    title = "战灰：" + name if kind == "ash_of_war" else name
+    normalized_title = normalize_query(title)
+    records = [row for row in find(title) if normalize_query(row.get("name_zh") or "") == normalized_title]
+    verified = {}
+    for row in records:
+        eid = row.get("entity_id")
+        owner = metadata(eid) if eid else {}
+        if (owner.get("game_id") and owner.get("entity_type") and owner.get("build_id", repo.build_id) == repo.build_id
+                and _verified(row, eid, repo.build_id, owner["entity_type"], plan.content_scope)
+                and all(owner.get(k) == row.get(k) for k in ("entity_id", "game_id", "name_zh", "is_dlc"))):
+            verified[eid] = owner["entity_type"]
+    ids = frozenset(eid for eid, actual in verified.items() if actual == kind)
+    if not ids:
+        kinds = {row.get("entity_type") for row in records}
+        if (kind, kinds) in (("shield", {"weapon"}), ("weapon", {"shield"})):
+            if verified and plan.request.allowed_entity_ids is None:
+                actual = "盾牌" if kind == "weapon" else "武器"
+                return question_notice(plan, "clarify", message=f"当前库把「{name}」归为{actual}。请核对类型。")
+        elif kind not in kinds:
+            return None
+        return question_notice(plan, "clarify", message="当前范围内无法核实这个名称和类型。")
+    if plan.request.allowed_entity_ids is not None:
+        ids &= plan.request.allowed_entity_ids
+    lookup = planner.plan(replace(request, query=title, entity_types=(kind,), allowed_entity_ids=ids))
+    return question_notice(replace(lookup, original_query=plan.original_query), "subject", subjects=(title,))
+
+
 def _plan_query(
     request: SearchRequest, planner: QueryPlanner, detail: Any, classifier: IntentClassifier | None,
-    vector: VectorRetriever | None,
+    vector: VectorRetriever | None, structured: Any = None,
 ) -> QueryPlan:
     plan = planner.plan(request)
     if plan.skill is not None:
         return focus_skill(plan, request, guide=planner.guide_text is True)
+    if not planner.guide_text and (person := titled_character(plan, request, structured)):
+        return person
+    if (request.automatic_conditions and not planner.guide_text
+            and not {"known_full_name", "scoped_name_lookup"} & set(plan.matched_rules)):
+        text = weapon_requirement_text(request.query)
+        if text != request.query:
+            return replace(planner.plan(replace(request, query=text)), original_query=request.query)
+    if exact := _typed_title(plan, request, planner, structured):
+        return exact
+    if "+" in plan.normalized_query and not planner.guide_text:
+        if numbered := numbered_title(plan, request, planner.mention_resolver):
+            return numbered
     if classifier is not None and (request.automatic_conditions or planner.guide_text is True):
         plan = assist_question(plan, request, classifier, vector)
         if plan.diagnostics.get("question_stopped"):
             return plan
-    plan = focus_question(plan, request)
-    if plan.diagnostics.get("question_stopped") or plan.diagnostics.get("focused_question"):
+    focused = focus_question(plan, request)
+    subject = plan.diagnostics.get("named_weight_subject")
+    if subject and not focused.diagnostics["query_conditions"].get("question"):
+        # Manual filters can skip focusing. The owner restriction still needs a "search original text" action.
+        return question_notice(focused, "subject", subjects=(subject,))
+    if (focused.diagnostics.get("question_stopped")
+            or (focused.diagnostics.get("query_conditions", {}).get("question") or {}).get("kind") == "partial"):
+        return focused
+    if war := war_lookup(plan, request, planner, structured):
+        return war
+    if not request.allow_local_descriptions:
+        if not planner.guide_text and summon_acquisition(request.query):
+            return question_notice(
+                plan, "unsupported", message="公开目录无法核实这段描述。请直接搜索骨灰名称。",
+                message_en="The public catalogue cannot verify that description. Search by spirit ash name.",
+            )
+        return focused
+    if resolved := described_lookup(plan, request, planner, structured, detail):
+        return resolved
+    plan = focused
+    if plan.diagnostics.get("focused_question"):
         return plan
-    if (plan.request is not None and not plan.diagnostics.get("query_conditions", {}).get("issues")
-            and not plan.diagnostics.get("query_conditions", {}).get("route")
-            and not request.filters.values() and not request.numeric_conditions and not request.condition_branches
-            and (not request.entity_types or "location" in request.entity_types)):
+    conditions = plan.diagnostics.get("query_conditions") or {}
+    if (plan.request is not None and request.automatic_conditions and not request.ignored_conditions
+            and not request.require_all_terms and not request.semantic_queries and not explicit_conditions(request)
+            and not plan.is_ambiguous and not plan.relationship_enabled and not planner.guide_text
+            and not {"known_full_name", "scoped_name_lookup"} & set(plan.matched_rules)
+            and not any(conditions.get(k) for k in ("issues", "route", "branches", "equipment", "clauses", "preferences"))
+            and (not request.entity_types or "location" in request.entity_types)
+            and bound_geography(getattr(structured, "repository", None), detail)):
         place = directional_place_lookup(plan, detail)
         if place is not None:
             entity_id, name = place
             lookup = planner.plan(replace(request, query=name, content_scope=plan.content_scope,
-                                               allowed_entity_ids=frozenset((entity_id,))))
+                                          allowed_entity_ids=frozenset((entity_id,))))
             plan = replace(lookup, original_query=plan.original_query, diagnostics={
                 **lookup.diagnostics, "query_conditions": plan.diagnostics["query_conditions"],
                 "directional_place_match": entity_id,
@@ -110,25 +217,37 @@ def _plan_query(
 
 
 def _weapon_scope(
-    plan: QueryPlan, conditions: dict[str, Any], request: SearchRequest, detail: Any,
+    plan: QueryPlan, conditions: dict[str, Any], request: SearchRequest, detail: Any, *, repository: Any = None,
 ) -> QueryPlan:
+    reader = equipment_projection(request, repository, detail)
     return _subtype_scope(plan, conditions, conditions.get("weapon_types"), request.manual_weapon_types,
-                          getattr(detail, "eligible_weapon_types", None), "武器类型")
+                          reader, "eligible_weapon_types", "武器类型",
+                          prefiltered=_prefiltered(request, repository, detail, reader))
+
+
+def _prefiltered(request: SearchRequest, repository: Any, detail: Any, reader: Any) -> bool:
+    """A caller without a second projection may supply its own local member set."""
+    return (request.allowed_entity_ids is not None and request.allow_local_descriptions
+            and getattr(repository, "public_only", False) is not True
+            and (detail is None or repository is None or catalog_subtypes(repository, reader)))
 
 
 def _subtype_scope(
     plan: QueryPlan, conditions: dict[str, Any], automatic: list[Any] | None,
-    manual: tuple[Any, ...], matcher: Any, label: str,
+    manual: tuple[Any, ...], reader: Any, method: str, label: str, *, prefiltered: bool,
 ) -> QueryPlan:
-    if not automatic or plan.request is None or conditions.get("issues"):
+    if not (automatic or manual) or plan.request is None or conditions.get("issues"):
         return plan
-    selected = [kind for kind in automatic if kind in manual] if manual else automatic
+    if not automatic and prefiltered:
+        return plan
+    selected = [kind for kind in automatic if kind in manual] if manual and automatic else list(automatic or manual)
     if not selected:
         conditions["issues"] = [f"输入中的{label}与手动选择冲突，请调整其中一项。"]
         return plan
+    matcher = getattr(reader, method, None)
     eligible = matcher(selected) if callable(matcher) else None
     if eligible is None:
-        conditions["issues"] = [f"当前资料无法可靠核对该{label}，请撤销自动条件或改写类别。"]
+        conditions["issues"] = [f"当前资料无法可靠核对该{label}，请移除这项筛选或改用名称查找。"]
         return plan
     if plan.request.allowed_entity_ids is not None:
         eligible &= plan.request.allowed_entity_ids
@@ -202,6 +321,50 @@ def _guide_numeric_retrieval(plan: QueryPlan, conditions: dict[str, Any], planne
     )
 
 
+def _theme_scope(
+    plan: QueryPlan, request: SearchRequest, conditions: dict[str, Any], planner: QueryPlanner, structured: Any,
+) -> QueryPlan:
+    if plan.request is None or conditions.get("issues"):
+        return plan
+    if plan.relationship_enabled and (
+        conditions.get("equipment_subjects") or plan.diagnostics.get("named_weight_subject")
+    ):
+        # The relation must hold on a single tag of the named owner. A related entity cannot prove its weight.
+        owners = plan.request.allowed_entity_ids
+        match = getattr(structured, "matching_theme_facts", None)
+        eligible = frozenset()
+        if request.filters.theme and request.filters.relation and callable(match):
+            eligible = frozenset(eid for eid in owners or () if match(plan.request, eid))
+        if not eligible and owners != frozenset():
+            conditions.update(
+                issues=["无法在指定装备上同时核实所选主题和关系，请调整筛选条件或分别查询。"],
+                issues_en=["Cannot verify the selected theme and relation on the named equipment. "
+                           "Adjust the filters or search separately."],
+            )
+        return replace(plan, request=replace(plan.request, allowed_entity_ids=eligible),
+                       intent=QueryIntent.THEME, relationship_enabled=False,
+                       diagnostics={**plan.diagnostics, "query_conditions": conditions})
+    if (plan.filters.stat_field and not request.filters.stat_field and planner.status_is_theme_name(plan)
+            and structured.eligible_theme_entities(plan.request, StructuredFilters(theme=plan.filters.theme))):
+        # A dataset without a matching theme keeps its existing search route.
+        filters = replace(plan.filters, stat_field=None)
+        plan = replace(plan, filters=filters, request=replace(plan.request, filters=filters))
+    selected = request.filters
+    shared = shared_game_search(request, getattr(structured, "repository", None))
+    if shared and not selected.relation and (inferred := plan.diagnostics.get("inferred_theme")):
+        selected = replace(selected, theme=selected.theme or inferred[0], relation=inferred[1])
+    if not (selected.theme or selected.subtype or shared and theme_relation(selected.relation)):
+        return plan
+    eligible = structured.eligible_theme_entities(plan.request, selected)
+    if eligible is None:
+        return plan
+    if not eligible:
+        add_notice(conditions, "当前范围内没有已核实符合所选主题的词条。",
+                   "No entry in this scope has a verified match for the selected theme.")
+    return replace(plan, request=replace(plan.request, allowed_entity_ids=eligible),
+                   diagnostics={**plan.diagnostics, "query_conditions": conditions})
+
+
 def _route_scope(
     plan: QueryPlan, conditions: dict[str, Any], request: SearchRequest,
     retrievers: dict[str, Any], timing: SearchTiming,
@@ -236,22 +399,46 @@ def prepare_query(
     timing: SearchTiming,
     classifier: IntentClassifier | None = None,
     vector: VectorRetriever | None = None,
+    allow_full_text: bool = True,
     reviewed: ReviewedAnswer | None = None,
     guide_numeric_filter: GuideNumericFilter | None = None,
 ) -> PreparedQuery:
     planning_started = timing.begin()
+    if not allow_full_text and request.allow_local_descriptions and not planner.guide_text:
+        request = replace(request, allow_local_descriptions=False)
     planning_request = request
+    if request.verified_place and not planner.guide_text:
+        planning_request = replace(request, query=request.verified_place.title, entity_types=("location",))
     if planner.guide_text is True and guide_numeric_filter and request.automatic_conditions and not reviewed:
         text = guide_numeric_text(request.query)
         if text != request.query:
             planning_request = replace(request, query=text)
-    plan = reviewed.plan(request, planner) if reviewed else _plan_query(planning_request, planner, detail, classifier, vector)
-    if not reviewed and planner.guide_text is not True:
+    plan = reviewed.plan(request, planner) if reviewed else _plan_query(
+        planning_request, planner, detail, classifier, vector, retrievers.get("structured"),
+    )
+    repository = getattr(retrievers.get("structured"), "repository", None)
+    weapon_scope = partial(_weapon_scope, repository=repository)
+    equipment = equipment_projection(request, repository, detail) if not planner.guide_text else detail
+    verified_summon = (
+        plan.diagnostics.get("described_subject") == "spirit_ash" and plan.request is not None
+        and plan.request.entity_types == ("spirit_ash",) and len(plan.request.allowed_entity_ids or ()) == 1
+    )
+    if not reviewed and planner.guide_text is not True and not verified_summon:
         plan = focus_character_request(plan, request, retrievers.get("structured"))
+        if allow_full_text:
+            plan = focus_legendary_armaments(plan, request, retrievers.get("structured"), detail, weapon_scope)
     if planning_request is not request:
         plan = replace(plan, original_query=request.query)
     timing.end("planning", planning_started)
     configurations_started = timing.begin()
+    if not allow_full_text and not plan.diagnostics.get("question_stopped") and any(
+        atom["kind"] == "effect" for clause in plan.diagnostics.get("query_conditions", {}).get("clauses", ())
+        for atom in clause
+    ):
+        plan = question_notice(
+            plan, "unsupported", message="公开目录无法按描述核实这一效果。请改用名称或数值筛选。",
+            message_en="The public catalogue cannot verify this effect from descriptions. Try a name or stat filter.",
+        )
     conditions = dict(plan.diagnostics.get('query_conditions') or {})
     if plan.diagnostics.get("question_stopped"):
         timing.end("configuration_filtering", configurations_started)
@@ -275,24 +462,39 @@ def prepare_query(
             configuration_query = ConfigurationQuery.from_request(plan.request, conditions)
         except ValueError as exc:
             conditions["issues"] = [*conditions.get("issues", ()), str(exc)]
-    if ((conditions.get("armor_slots") and request.manual_weapon_types)
-            or (conditions.get("weapon_types") and request.manual_armor_slots)):
+    if ((conditions.get("armor_slots") or request.manual_armor_slots)
+            and (conditions.get("weapon_types") or request.manual_weapon_types)):
         conditions["issues"] = [*conditions.get("issues", ()), "防具部位与武器类型冲突，请调整其中一项。"]
     if not guide_numeric:
-        plan = _weapon_scope(plan, conditions, request, detail)
+        if LEGENDARY_ARMAMENT_RULE not in plan.matched_rules:
+            plan = weapon_scope(plan, conditions, request, detail)
         plan = _subtype_scope(plan, conditions, conditions.get("armor_slots"), request.manual_armor_slots,
-                              getattr(detail, "eligible_armor_slots", None), "防具部位")
+                              equipment, "eligible_armor_slots", "防具部位",
+                              prefiltered=_prefiltered(request, repository, detail, equipment))
     if (subjects and (configuration_query or guide_numeric) and plan.request is not None and not conditions.get("issues")
-            and plan.skill is None and not plan.relationship_enabled):
+            and plan.skill is None):
         plan = _equipment_subject_scope(plan, conditions, subjects, retrievers["structured"])
     skills = None
     if plan.skill is not None and not conditions.get("issues"):
-        plan, skills = skill_scope(plan, detail, retrievers["structured"], guide=planner.guide_text is True)
+        plan, skills = skill_scope(plan, equipment, retrievers["structured"], guide=planner.guide_text is True)
         conditions = dict(plan.diagnostics["query_conditions"])
         if plan.diagnostics.get("question_stopped") or not skills:
             timing.end("configuration_filtering", configurations_started)
             return PreparedQuery(plan, conditions, request.limit, stopped="conditions")
-    plan, routes = _route_scope(plan, conditions, request, retrievers, timing)
+    plan = _theme_scope(plan, request, conditions, planner, retrievers.get("structured"))
+    if verified_summon and (source := summon_acquisition(request.query)):
+        routes = summon_routes(source, plan, retrievers["structured"], detail)
+        if routes is not None:
+            plan = replace(plan, intent=QueryIntent.ACQUISITION, channels=("exact", "structured"))
+        else:
+            # An inferred method that lacks its own route must not appear as an applied filter.
+            if conditions.pop("route", None):
+                conditions["applied"] = [item for item in conditions["applied"] if item["id"] != "route:method"]
+            add_notice(conditions, "已找到对应骨灰，尚未核实符合条件的获取路线。可打开词条查看已有线索。",
+                       "We found the spirit ash. We could not verify a matching route. Open the entry for clues.")
+            plan = replace(plan, diagnostics={**plan.diagnostics, "query_conditions": conditions})
+    else:
+        plan, routes = _route_scope(plan, conditions, request, retrievers, timing)
     if plan.is_empty or conditions.get("issues") or (
         plan.request is not None and plan.request.allowed_entity_ids == frozenset()
     ):
@@ -306,9 +508,16 @@ def prepare_query(
     if configuration_query:
         # Armor stats live in the structured rows. The separate equipment
         # projection covers only weapons, shields and ammunition.
-        matched = ConfigurationMatches(configuration_query, None if plan.entity_types == ("armor",) else detail)
+        projection = equipment
+        if (not hasattr(detail, "manifest") and request.allow_local_descriptions
+                and getattr(repository, "public_only", False) is not True
+                and getattr(detail, "public_only", False) is not True
+                and getattr(detail, "_closed", False) is not True):
+            # An in-process matcher without a mounted projection is local only.
+            projection = detail
+        matched = ConfigurationMatches(configuration_query, None if plan.entity_types == ("armor",) else projection)
         try:
-            matched.find(plan.request, retrievers["structured"])
+            find_configuration_matches(matched, plan.request, retrievers["structured"])
         except ScalingUnavailable as error:
             zh, en = configuration_issue(error)
             conditions.update(issues=[zh], issues_en=[en])
@@ -318,15 +527,22 @@ def prepare_query(
         eligible = frozenset(matched.rows)
         plan = replace(plan, request=replace(plan.request, allowed_entity_ids=eligible),
                        diagnostics={**plan.diagnostics, "numeric_eligible_count": len(eligible)})
+        level = configuration_query.selected.get("upgrade_level")
         if not eligible:
             timing.end("configuration_filtering", configurations_started)
-            if conditions.get("equipment_subjects"):
+            if conditions.get("equipment_subjects") and type(level) is int:
+                add_notice(conditions, f"当前条件下，指定装备没有可核实的 +{level} 配置。",
+                           f"No verified configuration at +{level} matches this equipment. Check the level or filters.")
+            elif conditions.get("equipment_subjects"):
                 add_notice(conditions, "没有可核实的配置同时满足这些条件。",
                            "No verified configuration meets all of these conditions.")
             else:
                 add_notice(conditions, "没有符合全部条件的词条，请调整筛选条件。",
                            "No entries meet all of these conditions. Try adjusting the filters.")
             return PreparedQuery(plan, conditions, request.limit, stopped="configurations")
+        if level is not None and conditions.get("equipment_subjects") and asks_for_upgrade_source(plan.normalized_query):
+            add_notice(conditions, "未核实获取时的强化等级。",
+                       "The upgrade level selects a configuration. It does not establish the level at acquisition.")
     elif plan.filters.stat_min is not None or plan.filters.stat_max is not None:
         eligible = retrievers["structured"].eligible_numeric_entities(plan.request)
         plan = replace(plan, request=replace(plan.request, allowed_entity_ids=eligible),

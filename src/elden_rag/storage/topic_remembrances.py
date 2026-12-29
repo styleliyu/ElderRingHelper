@@ -42,6 +42,11 @@ def remembrances_available(repository: DetailReadOnlyRepository) -> bool:
             and re.fullmatch(r"[0-9a-f]{64}", str(manifest.get("database_sha256", ""))) is not None)
 
 
+def matches_original_regulation(source: SourceRef) -> bool:
+    return (source.source_id == "local_regulation" and source.game_version == _BUILD
+            and source.path == "data/sources/eldenring-local-params" and source.revision == _REGULATION)
+
+
 def _source_pair(row: Mapping[str, Any]) -> tuple[SourceRef, SourceRef] | None:
     refs = row.get("source_refs")
     if not isinstance(refs, (tuple, list)) or len(refs) != 2 or not acquisition_evidence(dict(row)):
@@ -50,8 +55,7 @@ def _source_pair(row: Mapping[str, Any]) -> tuple[SourceRef, SourceRef] | None:
         regulation, shops = sorted((SourceRef.model_validate(r) for r in refs), key=lambda ref: ref.source_id)
     except ValueError:
         return None
-    if (regulation.source_id != "local_regulation" or regulation.game_version != _BUILD
-            or regulation.path != "data/sources/eldenring-local-params" or regulation.revision != _REGULATION
+    if (not matches_original_regulation(regulation)
             or shops.source_id != "p10_archipelago_vanilla_tables" or shops.revision != _TABLES
             or shops.game_version is not None or shops.license != "MIT" or shops.path != _TABLE_PATH + "shop_rows.tsv"):
         return None

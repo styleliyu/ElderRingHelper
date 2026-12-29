@@ -1,11 +1,14 @@
+import { element as node } from "../dom";
 import type {
-  EntryIdentity, QuestConditionData, QuestEntityLink, QuestEvidence, QuestlineData, QuestRewardData, QuestStageData, QuestTransitionData,
+  EntryIdentity, QuestEntityLink, QuestEvidence, QuestlineData, QuestStageData, QuestTransitionData,
 } from "../api/types";
-import { isEn, t } from "../i18n";
-import { entryHash } from "../router";
-import { activateQuestStage, flowLinkId } from "./quest-navigation";
+import { isEn, localizedName, t } from "../i18n";
+import { hasQuestTrackerMapping } from "./acquisition-view";
+import { rewardLink, stepLink, trackerItem } from "./quest-reward-index";
+import { canTrace, registerQuestLines } from "./quest-lines";
+import { describeQuestChoices } from "./quest-consequences";
+import { showTrackerRegion } from "./quest-regions";
 import { questStageAnchor } from "./quest-text";
-import "./quest-flow.css";
 
 type Kind = QuestTransitionData["transition_type"];
 interface Route {
@@ -18,34 +21,10 @@ interface Step {
   article: HTMLElement;
   sources: Set<Step>;
   routes: Route[];
-  places: QuestEntityLink[];
-  rank: number;
-}
-
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string) {
-  const out = document.createElement(tag);
-  out.className = cls;
-  if (text) out.textContent = text;
-  return out;
-}
-
-function control(text: string, action: () => void, cls = "quest-flow__control") {
-  const button = node("button", cls, text);
-  button.type = "button";
-  button.onclick = action;
-  return button;
 }
 
 function localized(zh?: string | null, en?: string | null) {
-  return (isEn() ? en?.trim() || zh?.trim() : zh?.trim() || en?.trim()) || "";
-}
-
-function title(step: Step) {
-  return localized(step.data.title_zh, step.data.title_en) || t("未命名步骤", "Untitled step");
-}
-
-function numbered(step: Step) {
-  return `${step.data.display_order}. ${title(step)}`;
+  return localizedName(zh, en, "", "");
 }
 
 const kinds = {
@@ -57,7 +36,6 @@ function kindName({ edge, group }: Route) {
   return group ? label + t(` · 第 ${group} 组`, ` · Group ${group}`) : label;
 }
 const risk = (kind: Kind) => kind === "exclusive" || kind === "failure";
-const warning = (step: Step) => localized(step.data.warning_zh, step.data.warning_en);
 const isChoice = (step: Step) => step.routes.length > 1
   || step.routes.some(({ edge }) => risk(edge.transition_type) || edge.transition_type === "optional");
 
@@ -65,25 +43,47 @@ function name(link: QuestEntityLink) {
   return localized(link.name_zh, link.name_en);
 }
 
-function validLink(link: QuestEntityLink, role: "location" | "reward") {
-  return link.role === role && Boolean(name(link)) && /^(?:er|demo):[a-z0-9_-]+:[a-z0-9_.:-]+$/i.test(link.entity_id)
-    && (role === "location" ? /^(?:er|demo):(?:place|location):/.test(link.entity_id)
-      : !/^(?:er|demo):(?:npc|character|place|location):/.test(link.entity_id));
+function validPlace(link: QuestEntityLink) {
+  return link.role === "location" && Boolean(name(link)) && /^(?:er|demo):(?:place|location):[A-Za-z0-9_.:-]+$/.test(link.entity_id);
 }
 
-function rewardLink(reward: QuestRewardData) {
-  return reward.mapping_status === "mapped" && reward.entity && validLink(reward.entity, "reward") ? reward.entity : undefined;
+function trackerField(fields: QuestEvidence[], path: string) {
+  return fields.some(field => field.field_path === path && field.level === "reviewed_derivation"
+    && hasQuestTrackerMapping(field.source_refs));
+}
+
+function hasGuideRegion(stage: QuestStageData) {
+  return stage.locations.some(validPlace) && trackerField(stage.field_evidence, "location_entity_ids");
+}
+
+export function questLocations(stage: QuestStageData) {
+  const guide = hasGuideRegion(stage);
+  return stage.locations.filter(link => validPlace(link) && (!guide || showTrackerRegion(stage.stage_id, link.entity_id)));
+}
+
+function hasGuideItems(stage: QuestStageData) {
+  return stage.rewards.some(item => rewardLink(item) && trackerItem(item));
+}
+
+export function questLocationHeading(stage: QuestStageData, fallback = t("本步地点", "Locations at this step")) {
+  return hasGuideRegion(stage) ? t("攻略关联地区", "Guide region") : fallback;
+}
+
+export function questRewardHeading(stage: QuestStageData) {
+  if (stage.rewards.length && !stage.rewards.some(rewardLink)) return t("物品待确认", "Unconfirmed items");
+  return hasGuideItems(stage) ? t("关联物品", "Related items") : t("奖励", "Rewards");
 }
 
 function visibleSteps(shell: HTMLElement, data: QuestlineData) {
   const rendered = new Map([...shell.querySelectorAll<HTMLElement>(".questline-stage")].map(el => [el.id, el]));
   const nodes = new Map<string, Step>();
   const sorted = [...data.stages].sort((a, b) => a.display_order - b.display_order || a.stage_id.localeCompare(b.stage_id));
+  const ids = sorted.map(stage => stage.stage_id);
   for (const stage of sorted) {
     const article = rendered.get(questStageAnchor(stage.stage_id));
-    if (!article || nodes.has(stage.stage_id)) continue;
-    const places = stage.locations.filter(item => validLink(item, "location"));
-    nodes.set(stage.stage_id, { data: stage, article, sources: new Set(), routes: [], places, rank: -1 });
+    if (!article || !stage.stage_id.startsWith(data.quest_id + ":stage:")
+        || ids.indexOf(stage.stage_id) !== ids.lastIndexOf(stage.stage_id)) continue;
+    nodes.set(stage.stage_id, { data: stage, article, sources: new Set(), routes: [] });
   }
   for (const step of nodes.values()) {
     for (const edge of step.data.transitions) {
@@ -112,356 +112,179 @@ function visibleSteps(shell: HTMLElement, data: QuestlineData) {
   return [...nodes.values()];
 }
 
-// Layout only. Order breaks ties, never creates a link across missing or disconnected stages.
-function layers(steps: Step[]): Step[][][] {
-  const parts: Step[][][] = [];
-  const unvisited = new Set(steps);
-  for (const root of steps) {
-    if (!unvisited.delete(root)) continue;
-    const component = [root];
-    for (const item of component) {
-      for (const target of [...item.sources, ...item.routes.map(route => route.target)]) {
-        if (target && unvisited.delete(target)) component.push(target);
+function appendItemChecks(step: Step, entry: EntryIdentity) {
+  if (!step.data.rewards.some(rewardLink)) return;
+  const links = node("nav", "quest-step__checks");
+  const seen = new Set([step]);
+  let target = step;
+  while (target.sources.size === 1) {
+    const [source] = target.sources;
+    if (!source || seen.has(source)) break;
+    const incoming = source.routes.filter(route => route.target === target);
+    if (incoming.length !== 1 || incoming[0]!.edge.transition_type !== "normal") break;
+    const edge = incoming[0]!.edge;
+    if (!edge.condition_ids.every(id => source.data.conditions.some(condition => condition.condition_id === id))) break;
+    const warnings = new Set(source.routes.filter(route =>
+      route.target && route.target !== source && route.target !== target && risk(route.edge.transition_type),
+    ).map(kindName));
+    if (warnings.size) {
+      const order = source.data.display_order;
+      const label = t(`回看第 ${order} 步的提醒`, `Step ${order} · ${[...warnings].join(" / ")}`);
+      links.prepend(stepLink(entry, source.article, label));
+    }
+    if (isChoice(source)) break;
+    seen.add(source);
+    target = source;
+  }
+  if (links.childElementCount) {
+    const label = t("回看前序", "Review earlier steps");
+    links.setAttribute("aria-label", label);
+    if (isEn()) links.prepend(node("span", "muted", label));
+    step.article.querySelector(".quest-step__content")?.append(links);
+  }
+}
+
+// The generated return anchors differ by step. Compare the actual text and link destinations.
+function warningContent(note: Element) {
+  const copy = note.cloneNode(true) as Element;
+  for (const link of copy.querySelectorAll("a.questline-link")) link.removeAttribute("id");
+  return copy;
+}
+
+function sharedWarning(step: Step) {
+  const routes = step.routes;
+  if (routes.length < 2 || !routes.every(route => route.edge.transition_type === "exclusive"
+    && route.target && route.target !== step && route.target.sources.size === 1)) return;
+  if (new Set(routes.map(route => route.edge.branch_group)).size !== 1) return;
+  const targets = new Set(routes.map(route => route.target));
+  if (targets.size !== routes.length) return;
+  const warnings = routes.map(route => route.target?.article.querySelector(".quest-step__content > .quest-step__warning"));
+  const first = warnings[0];
+  const branches = step.article.querySelector(".quest-branches");
+  if (!first || !branches) return;
+  const content = warningContent(first);
+  if (!warnings.slice(1).every(note => note && content.isEqualNode(warningContent(note)))) return;
+  branches.prepend(first);
+  for (const note of warnings.slice(1)) note?.remove();
+}
+
+// A failure ending may follow a complete, separate route in reading order.
+function terminalForks(steps: Step[]) {
+  const starts = new Map<Step, Step>();
+  for (const [i, fork] of steps.entries()) {
+    const start = steps[i + 1];
+    const end = fork.routes.find(r => r.edge.transition_type === "failure")?.target;
+    if (!start || !end || steps.indexOf(end) <= i + 1 || fork.routes.length !== 2
+        || !fork.routes.some(r => r.target === start && r.edge.transition_type === "normal")) continue;
+    const path = steps.slice(i + 1, steps.indexOf(end));
+    if (path.every((s, j) => s.sources.size === 1 && s.sources.has(steps[i + j]!)
+        && s.routes.length === 1 && (j === path.length - 1
+          ? s.routes[0]!.edge.transition_type === "terminal"
+          : s.routes[0]!.edge.transition_type === "normal" && s.routes[0]!.target === path[j + 1]))) {
+      starts.set(start, fork);
+      starts.set(end, fork);
+    }
+  }
+  return starts;
+}
+
+// Keep consecutive optional steps indented while the same shortcut bypasses them.
+function hasLaterJoin(fork: Step, step: Step) {
+  const exits = new Set(fork.routes.map(r => r.target).filter(t => t && t.data.display_order > step.data.display_order));
+  let current = step;
+  while (exits.size) {
+    if (current.routes.some(r => r.target && exits.has(r.target))) return true;
+    const next = current.routes[0]?.target;
+    if (current.routes.length !== 1 || !next || next.data.display_order <= current.data.display_order
+        || current.routes[0]?.edge.transition_type !== "normal") break;
+    current = next;
+  }
+  return false;
+}
+
+function arrangeBranches(steps: Step[], entry: EntryIdentity) {
+  // Each path contains the first step of each enclosing alternative. A join
+  // returns to the deepest level shared by all its incoming paths.
+  const paths = new Map<Step, Step[]>();
+  const children = new Map<Step, Step[]>();
+  const endings = terminalForks(steps);
+  for (const [index, step] of steps.entries()) {
+    const previous = steps[index - 1];
+    const fork = endings.get(step);
+    const sources = fork ? [fork] : [...step.sources];
+    const first = sources[0];
+    let path: Step[] = [];
+    if (first && sources.every(source => paths.has(source))) {
+      const base = paths.get(first)!;
+      if (sources.length > 1) {
+        for (const start of base) {
+          if (sources.some(source => paths.get(source)![path.length] !== start)) break;
+          path.push(start);
+        }
+        const preceding = previous && paths.get(previous);
+        if (previous && preceding && step.sources.has(previous) && preceding.length === base.length + 1
+            && path.length === base.length && hasLaterJoin(first, step)) path = preceding;
+      } else {
+        const edges = first.routes.filter(route => route.target === step);
+        const branch = fork || edges.every(({ edge }) => edge.transition_type !== "normal");
+        const siblings = children.get(first) ?? [];
+        const precedingBranch = previous && paths.get(previous)?.[base.length];
+        // Don't draw across unrelated rows, backwards jumps or the same target twice.
+        if (branch && (first === previous || (precedingBranch && siblings.includes(precedingBranch)))) {
+          path = [...base, step];
+          siblings.push(step);
+          children.set(first, siblings);
+        } else if (first === previous) {
+          path = base;
+        } else if (previous && branch && step.routes.some(r => r.target === steps[index + 1]
+            && r.target?.sources.has(previous))) {
+          path = [...paths.get(previous)!, step];
+        }
       }
     }
-    const rows: Step[][] = [];
-    const remaining = new Set(component.sort((a, b) => a.data.display_order - b.data.display_order));
-    while (remaining.size) {
-      const row = [...remaining].filter(item => ![...item.sources].some(prior => remaining.has(prior)));
-      // A cycle has no root. Its return edge stays visible as an explicit reference.
-      if (!row.length) row.push(remaining.values().next().value!);
-      for (const item of row) {
-        remaining.delete(item);
-        item.rank = rows.length;
-      }
-      rows.push(row);
-    }
-    parts.push(rows);
-  }
-  return parts;
-}
-
-function wires(row: Step[], next: Step[]) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("viewBox", "0 0 100 30");
-  svg.setAttribute("preserveAspectRatio", "none");
-  svg.classList.add("quest-flow__wires");
-  const spot = (index: number, count: number) => (index + .5) * 100 / count;
-  row.forEach((step, i) => {
-    for (const { edge, target } of step.routes) {
-      if (!target || !next.includes(target)) continue;
-      const from = spot(i, row.length);
-      const to = spot(next.indexOf(target), next.length);
-      const connector = document.createElementNS(ns, "path");
-      connector.setAttribute("d", `M${from} 0 C${from} 19 ${to} 11 ${to} 29 M${to - .8} 24 L${to} 29 L${to + .8} 24`);
-      connector.setAttribute("vector-effect", "non-scaling-stroke");
-      connector.setAttribute("data-flow-kind", edge.transition_type);
-      svg.append(connector);
-    }
-  });
-  return svg;
-}
-
-function evidence(items: QuestEvidence[], stage: QuestStageData) {
-  if (stage.script_verification_status === "conflicted") return t("资料有分歧", "Conflicting sources");
-  if (items.some(item => item.level === "reviewed_derivation")) return t("审核推断", "Reviewed inference");
-  const backed = items.filter(item => item.source_refs?.some(ref => ref.source_id));
-  if (stage.script_verification_status !== "unverified" && backed.some(item => item.level === "game_script"
-    && item.source_refs?.some(ref => ref.source_id && ref.kind !== "opinion"))) return t("有脚本依据", "Script evidence");
-  if (backed.some(item => item.level === "guide")) return t("攻略记录", "Guide");
-  return t("依据待确认", "Unverified");
-}
-
-function short(text: string) {
-  const chars = Array.from(text);
-  return chars.length > 108 ? chars.slice(0, 107).join("") + "…" : text;
-}
-
-function placeNames(step: Step) {
-  return step.places.map(name).join(t("、", ", "));
-}
-
-function rewardNames(step: Step) {
-  return step.data.rewards.flatMap(item => {
-    const entity = rewardLink(item);
-    return entity ? [name(entity)] : [];
-  }).join(t("、", ", "));
-}
-
-function visit(step: Step) {
-  activateQuestStage(step.article);
-}
-
-function shape(step: Step, useItinerary: boolean) {
-  const card = control("", () => visit(step), "quest-flow__node");
-  card.dataset.flowStep = step.article.id;
-  card.id = (useItinerary ? "stops-" : "route-") + step.article.id;
-  card.setAttribute("aria-controls", step.article.id);
-  const labels = node("span", "quest-flow__labels");
-  const badge = (text: string, key?: string) => {
-    const label = node("span", "quest-flow__badge", text);
-    if (key) label.dataset.flowKind = key;
-    labels.append(label);
-  };
-  card.append(node("span", "quest-flow__title", numbered(step)));
-  if (warning(step)) badge(t("有提示", "Caution"), "warning");
-  if (step.data.script_verification_status === "conflicted") badge(t("资料分歧", "Conflicting sources"), "warning");
-  if (useItinerary) {
-    const place = placeNames(step);
-    badge(place || t("地点未记录", "Location unknown"));
-    const risks = step.routes.filter(({ edge }) => risk(edge.transition_type)).map(kindName);
-    for (const label of new Set(risks)) badge(label, "warning");
-    const rewards = rewardNames(step);
-    if (rewards) badge(rewards, "reward");
-  } else {
-    if ([...step.sources].filter(source => source.rank < step.rank).length > 1) badge(t("合流", "Merge"), "merge");
-    if (step.data.rewards.some(rewardLink)) badge(t("奖励", "Reward"), "reward");
-    if (!step.routes.length) badge(t("后续未知", "Next unknown"));
-    for (const route of step.routes) {
-      const { target } = route;
-      const destination = !target ? "" : target === step ? t(" · 本步", " · Here")
-        : ` ${target.rank <= step.rank ? "↩" : "→"} ${target.data.display_order}`;
-      badge(kindName(route) + destination, route.edge.transition_type);
+    paths.set(step, path);
+    if (previous) previous.article.classList.toggle("questline-stage--continues",
+      step.sources.has(previous) && paths.get(previous)?.length === path.length);
+    if (path.length) {
+      step.article.classList.add("questline-stage--branch");
+      step.article.style.setProperty("--quest-depth", String(path.length));
     }
   }
-  card.append(labels);
-  return card;
-}
-
-function drawRoute(parts: Step[][][]) {
-  const route = node("div", "quest-flow__route");
-  for (const [index, rows] of parts.entries()) {
-    const component = node("div", "quest-flow__component");
-    if (index) component.append(node("p", "quest-flow__separate", t("独立记录 · 未收录衔接步骤", "Separate record · No connection recorded")));
-    for (const [i, row] of rows.entries()) {
-      const group = node("div", "quest-flow__row");
-      group.style.setProperty("--count", String(row.length));
-      if (row.length > 3) group.classList.add("quest-flow__row--many");
-      for (const step of row) group.append(shape(step, false));
-      component.append(group);
-      const next = rows[i + 1];
-      if (next && row.length <= 3 && next.length <= 3) component.append(wires(row, next));
+  const rows = steps.map(step => ({
+    article: step.article,
+    depth: paths.get(step)!.length,
+    childCount: children.get(step)?.length ?? 0,
+    sources: [...step.sources].map(source => steps.indexOf(source)),
+  }));
+  for (const [index, row] of rows.entries()) {
+    for (const source of row.sources) {
+      const earlier = steps[source];
+      if (!earlier || canTrace(rows, source, index)) continue;
+      const order = earlier.data.display_order;
+      const label = row.sources.length > 1 ? `也可从第 ${order} 步到达` : `从第 ${order} 步分出`;
+      const link = stepLink(entry, earlier.article, t(label, `From step ${order}`));
+      row.article.querySelector(".questline-stage__heading")?.append(link);
     }
-    route.append(component);
   }
-  return route;
-}
-
-function addEntry(parent: HTMLElement, entity: QuestEntityLink, key: string, suffix = "") {
-  const link = node("a", "questline-link", name(entity) + suffix);
-  link.href = entryHash(entity.entity_id);
-  link.dataset.flowKey = key;
-  parent.append(link);
-}
-
-function assets(step: Step) {
-  const area = node("div", "quest-flow__assets");
-  const { data } = step;
-  if (step.places.length) {
-    const line = node("div", "quest-flow__line");
-    line.append(node("span", "muted", t("本步地点", "Location")));
-    step.places.forEach((place, i) => addEntry(line, place, "place-" + i));
-    line.append(node("small", "muted", evidence(data.field_evidence.filter(item => item.field_path === "location_entity_ids"), data)));
-    area.append(line);
-  }
-  for (const [i, reward] of data.rewards.entries()) {
-    const entity = rewardLink(reward);
-    const line = node("div", "quest-flow__line");
-    line.append(node("span", "muted", t("奖励", "Reward")));
-    if (entity) {
-      addEntry(line, entity, "reward-" + i, reward.amount != null && reward.amount > 1 ? " × " + reward.amount : "");
-      const fields = reward.field_evidence.filter(item => ["entity_id", "mapping_status"].includes(item.field_path));
-      line.append(node("small", "muted", evidence(fields, data)));
-    } else {
-      const label = localized(reward.name_zh, reward.name_en);
-      line.append(node("span", "muted", [label, t("对应物品待确认", "Item unconfirmed")].filter(Boolean).join(" · ")));
-    }
-    area.append(line);
-  }
-  return area;
-}
-
-function conditionLine(stage: QuestStageData, condition?: QuestConditionData, branch = false) {
-  const text = localized(condition?.summary_zh, condition?.summary_en);
-  const line = node("p", "quest-flow__condition");
-  if (text && condition) {
-    const label = condition.condition_type === "guide_instruction" ? t("攻略提示", "Guide note")
-      : branch ? t("条件", "Condition") : t("前置", "Prerequisite");
-    line.append(label + " · " + short(text), node("small", "muted", " · " + evidence(condition.field_evidence, stage)));
-  } else if (branch) line.textContent = t("分支条件尚未核实", "Branch condition unverified");
-  return line;
-}
-
-function inspect(step: Step, entry: EntryIdentity, select: (target: Step) => void) {
-  const panel = node("section", "quest-flow__inspector");
-  panel.dataset.flowOrigin = step.article.id;
-  const heading = node("h4", "quest-flow__heading", numbered(step));
-  heading.setAttribute("aria-live", "polite");
-  const jump = node("a", "quest-flow__jump text-link", t("阅读本步正文 ↓", "Read full step ↓"));
-  jump.dataset.questAnchor = step.article.id;
-  jump.href = entryHash(entry.entity_id) + "?anchor=" + encodeURIComponent(step.article.id);
-  panel.append(heading, jump);
-  if (step.sources.size) {
-    const inputs = node("div", "quest-flow__line");
-    inputs.append(node("span", "muted", t("前序步骤", "Preceding steps")));
-    for (const source of step.sources) {
-      const label = `← ${numbered(source)}`;
-      const place = placeNames(source);
-      inputs.append(control(place ? `${label} · ${place}` : label, () => select(source), "quest-flow__walk"));
-    }
-    panel.append(inputs);
-  }
-  const { data, routes } = step;
-  if (data.script_verification_status === "conflicted") {
-    panel.append(node("p", "quest-flow__danger", t("资料有分歧，触发条件待核实。", "Sources disagree about this step.")));
-  }
-  if (warning(step)) panel.append(node("p", "quest-flow__danger", t("提示 · ", "Note · ") + short(warning(step))));
-  const used = new Set(routes.flatMap(route => route.edge.condition_ids));
-  for (const condition of data.conditions) {
-    if (condition.condition_type === "guide_instruction" || used.has(condition.condition_id)) continue;
-    const line = conditionLine(data, condition);
-    if (line.textContent) panel.append(line);
-  }
-  const items = assets(step);
-  if (items.childElementCount) panel.append(items);
-  const outcomes = node("div", "quest-flow__outcomes");
-  if (!routes.length) outcomes.append(node("p", "muted", t("后续走向尚无记录。", "No follow-up documented.")));
-  if (routes.some(route => risk(route.edge.transition_type))) {
-    outcomes.append(node("p", "quest-flow__danger",
-      t("选择可能影响其他路线或奖励，补救办法尚未核实。", "Choices may affect other paths or rewards. Recovery is unverified.")));
-  }
-  for (const route of routes) {
-    const { edge, target } = route;
-    const option = node("div", "quest-flow__option");
-    option.dataset.flowKind = edge.transition_type;
-    const basis = evidence(edge.field_evidence, data);
-    option.append(node("strong", "quest-flow__kind", kindName(route)), node("small", "muted", basis));
-    const action = localized(edge.label_zh, edge.label_en);
-    if (action) option.append(node("p", "quest-flow__action", short(action)));
-    else if (risk(edge.transition_type)) option.append(node("p", "muted", t("触发动作未记录", "Trigger unknown")));
-    for (const id of new Set(edge.condition_ids)) {
-      const condition = data.conditions.find(item => item.condition_id === id);
-      option.append(conditionLine(data, condition, true));
-    }
-    if (target === step) option.append(node("p", "muted", t("仍在本步", "Stay on this step")));
-    else if (target) {
-      const label = `→ ${numbered(target)}`;
-      const place = placeNames(target);
-      const next = control(place ? `${label} · ${place}` : label, () => select(target), "quest-flow__walk");
-      next.dataset.flowTarget = target.article.id;
-      const rewards = rewardNames(target);
-      if (rewards) option.append(node("p", "quest-flow__preview",
-        t("下一步记录的奖励 · ", "Rewards listed for the next step · ") + rewards));
-      option.append(next);
-    }
-    outcomes.append(option);
-  }
-  panel.append(outcomes);
-  return panel;
+  registerQuestLines(rows);
 }
 
 export function mountQuestFlow(shell: HTMLElement, entry: EntryIdentity, data: QuestlineData) {
-  if (shell.querySelector(".quest-flow")) return;
+  if (shell.dataset.questId || !data.quest_id?.trim()) return;
   const steps = visibleSteps(shell, data);
   if (!steps.length) return;
-  const flow = node("section", "quest-flow");
-  const toolbar = node("div", "quest-flow__toolbar");
-  const body = node("div", "quest-flow__body");
-  const viewport = node("div", "quest-flow__viewport");
-  const parts = layers(steps);
-  const route = drawRoute(parts);
-  const stops = node("div", "quest-flow__stops");
-  const showStops = steps.some(step => step.places.length || step.data.rewards.length);
-  const decisions = steps.filter(isChoice);
-  let current: Step | undefined;
-  let itinerary = false;
-  const routeBtn = control(t("流程图", "Flow"), () => view(false));
-  const stopsBtn = control(t("行踪与奖励", "Locations & rewards"), () => view(true));
-  routeBtn.dataset.flowView = "route";
-  stopsBtn.dataset.flowView = "stops";
-  toolbar.append(routeBtn);
-  if (showStops) {
-    toolbar.append(stopsBtn);
-    stops.append(node("p", "quest-flow__note", t("按步骤列出有记录的地点。具体站位以步骤说明为准。",
-      "Locations are recorded by step. Check the step for the exact position.")));
-    for (const step of steps) stops.append(shape(step, true));
-  }
-  if (decisions.length) {
-    const cycle = control(t(`跳到选择 · ${decisions.length}`, `Decision points · ${decisions.length}`), () => {
-      view(false);
-      select(decisions.find(step => step.data.display_order > (current?.data.display_order ?? -1)) ?? decisions[0]!);
-    });
-    cycle.dataset.flowView = "decisions";
-    toolbar.append(cycle);
-  }
-  viewport.append(route, stops);
-  body.append(viewport);
-  flow.append(toolbar, body);
-  const before = shell.querySelector(".questline-directory, .questline-stages");
-  if (before) before.before(flow);
-  else shell.append(flow);
-
-  function focusCurrent(focus: boolean) {
-    const selected = (itinerary ? stops : route).querySelector<HTMLElement>('[aria-current="step"]');
-    if (!selected) return;
-    if (focus) selected.focus({ preventScroll: true });
-    const viewportRect = viewport.getBoundingClientRect();
-    const rect = selected.getBoundingClientRect();
-    if (rect.top < viewportRect.top || rect.bottom > viewportRect.bottom) {
-      viewport.scrollTop += rect.top - viewportRect.top - (viewportRect.height - rect.height) / 2;
+  shell.dataset.questId = data.quest_id;
+  const stages = new Map(steps.map(step => [step.data.stage_id, step]));
+  for (const [index, step] of steps.entries()) {
+    if (index && !step.sources.size) {
+      step.article.classList.add("questline-stage--aside");
+      step.article.querySelector(".questline-stage__heading")?.append(
+        node("small", "quest-step__separate", t("补充", "Separate record")),
+      );
     }
+    sharedWarning(step);
+    describeQuestChoices(step.article, step.data, stages);
+    appendItemChecks(step, entry);
   }
-
-  function markReturnLinks() {
-    if (!current) return;
-    for (const link of body.querySelectorAll<HTMLAnchorElement>("a[data-flow-key]")) {
-      link.id = flowLinkId(current.article.id, link.dataset.flowKey!, itinerary);
-    }
-  }
-
-  function view(useStops: boolean) {
-    itinerary = useStops;
-    route.hidden = itinerary;
-    stops.hidden = !itinerary;
-    routeBtn.setAttribute("aria-pressed", String(!itinerary));
-    stopsBtn.setAttribute("aria-pressed", String(itinerary));
-    markReturnLinks();
-    focusCurrent(false);
-  }
-
-  function select(step: Step) {
-    visit(step);
-    focusCurrent(true);
-  }
-
-  function sync(anchor: string) {
-    const step = steps.find(item => item.article.id === anchor);
-    if (!step || current === step) return;
-    current = step;
-    for (const target of viewport.querySelectorAll<HTMLElement>("[data-flow-step]")) {
-      if (target.dataset.flowStep === anchor) target.setAttribute("aria-current", "step");
-      else target.removeAttribute("aria-current");
-    }
-    const old = body.querySelector(".quest-flow__inspector");
-    const next = inspect(step, entry, select);
-    if (old) old.replaceWith(next);
-    else body.append(next);
-    markReturnLinks();
-    focusCurrent(false);
-  }
-
-  flow.addEventListener("quest-stage-change", event => sync((event as CustomEvent<string>).detail));
-  for (const step of steps) {
-    const back = control(t("↑ 在流程图中查看", "↑ Show in flow"), () => {
-      view(false);
-      select(step);
-      flow.scrollIntoView?.({ block: "start", behavior: "instant" });
-    }, "quest-flow__return");
-    step.article.querySelector(".quest-step__content")?.append(back);
-  }
-  view(false);
-  const initial = steps.find(step => step.article.querySelector(".quest-step[open]")) ?? steps[0]!;
-  sync(initial.article.id);
+  arrangeBranches(steps, entry);
 }

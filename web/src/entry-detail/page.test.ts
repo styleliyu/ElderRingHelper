@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ApiClient, ApiClientError } from "../api/client";
 import { fixtureEntryDetail } from "../api/fixtures";
+import type { ReadingMentions } from "../api/reading-mentions";
 import type { EntryDetailResponse } from "../api/types";
+import { setLocale } from "../i18n";
 import { mountEntryDetailPage } from "./page";
 
 function mount(
@@ -27,11 +29,84 @@ async function rendered(container: HTMLElement): Promise<void> {
   await vi.waitFor(() => expect(container.querySelector(".entry-heading h1")).not.toBeNull());
 }
 
+function openWorkshop(container: HTMLElement) {
+  const workshop = container.querySelector<HTMLDetailsElement>("#section-weapon > details.weapon-workshop")!;
+  if (!workshop.open) workshop.querySelector<HTMLElement>(":scope > summary")!.click();
+  expect(workshop.open).toBe(true);
+  return workshop;
+}
+
+function guideEntry(datasetId: string, slug: string, next: string) {
+  const detail = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword")!);
+  const id = (key: string) => "er:weapon:" + datasetId + "-" + key;
+  detail.entry = { ...detail.entry, entity_id: id(slug), name_zh: slug, description: null };
+  detail.links = { self: "#", legacy_entity: "#" };
+  detail.sections = [{ kind: "overview", availability: "restricted_by_profile", context: {}, source_refs: [] }];
+  detail.catalog_navigation = {
+    filters: [{ facet: "types", value: "weapon" }],
+    peers: [{ id: id(next), name: next }],
+  };
+  return detail;
+}
+
+function renderGuide(datasetId: string, detail: EntryDetailResponse, peer?: EntryDetailResponse,
+  mentions?: { enabled?: boolean; query?: URLSearchParams; data?: ReadingMentions }) {
+  const guide = { id: datasetId, label: "图鉴", available: true, scope: "excerpt" as const,
+    capabilities: { guide_mentions: mentions?.enabled } };
+  const api = { datasetId, entryDetail: vi.fn(async (id: string) => id === detail.entry.entity_id ? detail : peer),
+    readingMentions: vi.fn().mockResolvedValue(mentions?.data) };
+  const main = document.createElement("main");
+  document.body.append(main);
+  const compareEntry = vi.fn(() => document.createElement("button"));
+  const dispose = mountEntryDetailPage(main, { api: api as unknown as ApiClient, guide, dataset: guide, compareEntry,
+    entityId: detail.entry.entity_id, query: mentions?.query ?? new URLSearchParams(), linksAvailable: Promise.resolve(true),
+    navigate: vi.fn(), currentUrl: () => location.href });
+  return { main, api, compareEntry, dispose: () => { dispose(); main.remove(); } };
+}
+
+function mentionedGuide(dataset: string, language: "zh" | "en" = "zh") {
+  const detail = guideEntry(dataset, "first", "second");
+  delete detail.catalog_navigation;
+  detail.profile = "local-full";
+  detail.sections[0]!.availability = "available";
+  detail.entry.description = "原始引文中的双头剑";
+  detail.mod_item = { summary_zh: "🌙与双头剑。", summary_en: "🌙 Twinblade.", facts: [], sources: [] };
+  const peer = guideEntry(dataset, "second", "third");
+  const text = language === "zh" ? "双头剑" : "Twinblade";
+  const data: ReadingMentions = {
+    dataset_id: dataset, entity_id: detail.entry.entity_id, build_id: detail.build_id, availability: "available",
+    outgoing: [{ id: peer.entry.entity_id, language, text, start: 3 }],
+    incoming: { total: 1, next_cursor: null, items: [
+      { id: "er:weapon:" + dataset + "-third", name: "第三条", name_en: "Third", entity_type: "weapon" },
+    ] },
+  };
+  const query = new URLSearchParams({ anchor: "section-overview", mention: peer.entry.entity_id });
+  return { detail, peer, text, data, query };
+}
+
 describe("entry detail page", () => {
+  it.each([["eldenring", "区域", true, false], ["eldenring", "城内 · 区域", true, true],
+    ["another", "区域", false, true]] as const)("routes approved place roles only on the original %s (%s)", async (datasetId, hint, visible, badge) => {
+    const detail = structuredClone(fixtureEntryDetail("er:location:moonlight-altar"));
+    detail.entry.entity_id = "er:place:10";
+    detail.entry.disambiguation_hint = hint;
+    detail.place_variants = [{ entity_id: detail.entry.entity_id, kind: "region" }, { entity_id: "er:place:11", kind: "grace" }];
+    const api = { datasetId, entryDetail: vi.fn().mockResolvedValue(detail) } as unknown as ApiClient;
+    const { container, dispose } = mount(api, detail.entry.entity_id);
+    try {
+      await rendered(container);
+      expect(Boolean(container.querySelector(".entry-heading .place-variants a"))).toBe(visible);
+      expect(Boolean(container.querySelector(".entry-badges .detail-tag--location"))).toBe(badge);
+    } finally { dispose(); container.remove(); }
+  });
+
   it("keeps public catalog links independent and limits editorial reading to public topics", async () => {
     const detail = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword")!);
     detail.entry.description = null;
-    detail.sections = [{ kind: "overview", availability: "restricted_by_profile", context: {}, source_refs: [] }];
+    detail.sections = [
+      { kind: "overview", availability: "restricted_by_profile", context: {}, source_refs: [] },
+      { kind: "acquisition", availability: "no_data", context: {}, source_refs: [] },
+    ];
     detail.links = { self: "#", legacy_entity: "#" };
     detail.catalog_navigation = {
       filters: [{ facet: "types", value: "weapon" }, { facet: "weapon_types", value: "5" },
@@ -42,6 +117,7 @@ describe("entry detail page", () => {
       readTopic: vi.fn(), wikiCollections: vi.fn().mockResolvedValue({
         dataset_id: "eldenring", build_id: detail.build_id, items: [
           { slug: "demo", title: "主题样例", chapters: [{ entries: [detail.entry.entity_id], blurb: "引读样例" }] },
+          { slug: "other", title: "另一主题", chapters: [{ entries: [detail.entry.entity_id], blurb: "另一段引读" }] },
         ],
       }) };
     const main = document.createElement("main");
@@ -51,14 +127,178 @@ describe("entry detail page", () => {
       currentUrl: () => location.href, topicsAvailable: Promise.resolve("reading") });
     try {
       await vi.waitFor(() => expect(main.textContent).toContain("引读样例"));
+      expect(main.textContent).not.toContain("暂未确认获取方式");
+      expect(main.querySelector(".entry-catalog .catalog-notice")?.textContent).toContain("暂无词条说明");
+      expect(main.textContent).toContain("不能据此确定获取路线");
+      expect(main.textContent!.indexOf("引读样例")).toBeLessThan(main.textContent!.indexOf("同类词条"));
+      expect(main.querySelectorAll(".catalog-reading")).toHaveLength(1);
+      expect(main.querySelectorAll(".catalog-reading a")).toHaveLength(2);
+      expect(main.querySelector(".catalog-reading")?.textContent).toContain("另一段引读");
+      const preview = main.querySelector<HTMLButtonElement>(".catalog-peers [data-preview-id]")!;
+      expect(preview.dataset.previewId).toBe("er:weapon:3");
+      expect(preview.getAttribute("aria-label")).toBe("预览同类样例");
       const links = [...main.querySelectorAll<HTMLAnchorElement>(".entry-catalog a")];
       expect(links.map(link => link.hash)).toEqual(expect.arrayContaining([
         "#/search?type=weapon&weapon_types=5", "#/search?type=weapon&regions=Caelid",
         "#/search?type=weapon&acquisition_types=pickup", "#/entry/er%3Aweapon%3A3",
       ]));
-      expect(api.wikiCollections).toHaveBeenCalledWith(expect.anything(), detail.build_id, true);
+      expect(links.every(link => !link.hash.includes("regions=") || !link.hash.includes("acquisition_types="))).toBe(true);
+      expect(api.wikiCollections).toHaveBeenCalledWith(expect.anything(), detail.build_id, true, detail.entry.entity_id);
       expect(api.readTopic).not.toHaveBeenCalled();
     } finally { dispose(); main.remove(); }
+  });
+
+  it.each(["age-of-night-guide", "golden-age-guide", "erte-guide"])(
+    "keeps same-library reading open for restricted entries in %s", async dataset => {
+      const detail = guideEntry(dataset, "first", "second");
+      const peer = guideEntry(dataset, "second", "third");
+      detail.catalog_navigation!.filters.push({ facet: "regions", value: "Caelid" });
+      const peers = detail.catalog_navigation!.peers;
+      peers.push(peers[0]!, { id: detail.entry.entity_id, name: "自己" },
+        { id: "er:weapon:reforged-guide-foreign", name: "跨库" }, { id: "er:weapon:42", name: "原版" },
+        { id: "er:shield:" + dataset + "-shield", name: "其他类型" });
+      const { main, api, compareEntry, dispose } = renderGuide(dataset, detail, peer);
+      try {
+        await rendered(main);
+        expect(main.querySelectorAll("#section-overview")).toHaveLength(1);
+        expect(main.querySelector(".guide-profile")).toBeNull();
+        expect(main.querySelector(".catalog-notice")?.textContent).toContain("暂无词条说明");
+        expect(main.querySelectorAll(".catalog-tags a")).toHaveLength(1);
+        expect(main.querySelector<HTMLAnchorElement>(".catalog-tags a")?.hash).toBe("#/search?type=weapon");
+        expect(main.querySelectorAll(".catalog-peers a")).toHaveLength(1);
+        expect(main.querySelector(".catalog-peers a")?.textContent).toBe("second");
+        expect(compareEntry).not.toHaveBeenCalled();
+        main.querySelector<HTMLButtonElement>(".catalog-peers [data-preview-id]")!.click();
+        await vi.waitFor(() => expect(main.querySelector(".wiki-reader .catalog-peers a")?.textContent).toBe("third"));
+        expect(main.querySelector(".wiki-reader .catalog-notice")).not.toBeNull();
+        expect(main.querySelector(".wiki-reader header small")?.textContent).toContain("图鉴");
+        expect(main.querySelector(".wiki-reader header small")?.textContent).not.toContain(dataset);
+        expect(main.querySelector(".wiki-reader [data-promote]")?.textContent).toBe("打开词条");
+        expect(api.entryDetail.mock.calls.map(call => call[0])).toEqual([detail.entry.entity_id, peer.entry.entity_id]);
+      } finally { dispose(); }
+    },
+  );
+
+  it("links guide NPC identities under the catalog's other_npc filter", async () => {
+    const dataset = "age-of-night-guide";
+    const detail = guideEntry(dataset, "first", "second");
+    detail.entry.entity_id = "er:npc:age-of-night-guide-kale";
+    detail.entry.entity_type = detail.entry.detail_kind = "npc";
+    detail.catalog_navigation = {
+      filters: [{ facet: "types", value: "other_npc" }],
+      peers: [{ id: "er:npc:age-of-night-guide-finger-reader-enia", name: "解指恩雅" }],
+    };
+    const { main, dispose } = renderGuide(dataset, detail);
+    try {
+      await rendered(main);
+      expect(main.querySelector<HTMLAnchorElement>(".catalog-tags a")?.hash).toBe("#/search?type=other_npc");
+      expect(main.querySelector(".catalog-peers a")?.textContent).toBe("解指恩雅");
+    } finally { dispose(); }
+  });
+
+  it.each([true, false])("keeps an exit from a restricted guide with no peers (has type: %s)", async hasType => {
+    const dataset = "age-of-night-guide";
+    const detail = guideEntry(dataset, "first", "second");
+    if (hasType) detail.catalog_navigation!.peers = [];
+    else delete detail.catalog_navigation;
+    const { main, dispose } = renderGuide(dataset, detail);
+    try {
+      await rendered(main);
+      expect(main.querySelector(".catalog-notice")).not.toBeNull();
+      expect(main.querySelector<HTMLAnchorElement>(".entry-catalog > a")?.hash).toBe("#/search");
+      expect(Boolean(main.querySelector(".catalog-tags a"))).toBe(hasType);
+      expect(main.querySelector(".guide-profile, .catalog-peers")).toBeNull();
+    } finally { dispose(); }
+  });
+
+  it("does not displace local guide text with catalog navigation", async () => {
+    const dataset = "age-of-night-guide";
+    const detail = guideEntry(dataset, "first", "second");
+    detail.entry.description = "本机可读的图鉴说明";
+    detail.sections[0]!.availability = "available";
+    const { main, dispose } = renderGuide(dataset, detail);
+    try {
+      await rendered(main);
+      expect(main.querySelector(".guide-profile .detail-description")?.textContent).toBe(detail.entry.description);
+      expect(main.querySelector(".entry-catalog, .catalog-notice")).toBeNull();
+      expect(main.querySelectorAll(".guide-profile#guide-excerpt")).toHaveLength(1);
+    } finally { dispose(); }
+  });
+
+  it("uses only the readable summary of an illustrated peer, never its search terms", async () => {
+    const dataset = "golden-age-guide";
+    const detail = guideEntry(dataset, "first", "second");
+    const peer = guideEntry(dataset, "second", "third");
+    peer.sections[0]!.availability = "available";
+    peer.entry.description = "本机摘要 索引关键词";
+    peer.mod_item = { summary_zh: "本机摘要", summary_en: "Summary", facts: [], sources: [] };
+    const { main, dispose } = renderGuide(dataset, detail, peer);
+    try {
+      await rendered(main);
+      main.querySelector<HTMLButtonElement>(".catalog-peers [data-preview-id]")!.click();
+      await vi.waitFor(() => expect(main.querySelector(".wiki-reader .detail-description")?.textContent).toBe("本机摘要"));
+      expect(main.querySelector(".wiki-reader")?.textContent).not.toContain("索引关键词");
+      expect(main.querySelector(".wiki-reader .catalog-notice, .wiki-reader .catalog-tags")).toBeNull();
+    } finally { dispose(); }
+  });
+
+  it.each([["zh", true], ["en", false]] as const)(
+    "links only the visible %s guide summary, with a backlink and a working preview", async (language, hero) => {
+      setLocale(language, false);
+      const dataset = "age-of-night-guide";
+      const { detail, peer, text, data, query } = mentionedGuide(dataset, language);
+      if (hero) detail.mod_item!.facts.push({ label_zh: "武器", label_en: "Weapon", value_zh: "双头剑", value_en: "Twinblade" });
+      const { main, api, dispose } = renderGuide(dataset, detail, peer, { enabled: true, query, data });
+      try {
+        const selector = (hero ? ".entry-heading" : ".guide-profile") + " .detail-description";
+        await vi.waitFor(() => expect(main.querySelector("#section-mentions")).not.toBeNull());
+        const summary = main.querySelector(selector)!;
+        expect(summary.querySelector('a.reading-mention[aria-current="location"]')?.textContent).toBe(text);
+        expect(summary.textContent).toBe(language === "zh" ? detail.mod_item!.summary_zh : detail.mod_item!.summary_en);
+        if (hero) expect(document.activeElement).toBe(summary);
+        expect(main.querySelector(".guide-excerpt .reading-mention, .mod-facts .reading-mention")).toBeNull();
+        expect(main.querySelector(".guide-excerpt .detail-description")?.textContent).toBe(detail.entry.description);
+        expect(main.querySelector('.entry-nav-bar .detail-directory button[aria-controls="section-mentions"]')).not.toBeNull();
+        expect(main.querySelector(".reading-mentions li a")?.getAttribute("href")).toContain(
+          "?anchor=section-overview&mention=" + encodeURIComponent(detail.entry.entity_id));
+        expect(api.readingMentions).toHaveBeenCalledTimes(1);
+        expect(api.entryDetail).toHaveBeenCalledTimes(1);
+        summary.querySelector<HTMLButtonElement>("[data-preview-id]")!.click();
+        await vi.waitFor(() => expect(main.querySelector(".wiki-reader .wiki-reader__body")).not.toBeNull());
+        expect(api.entryDetail.mock.calls[1]![0]).toBe(peer.entry.entity_id);
+      } finally { dispose(); setLocale("zh", false); }
+    },
+  );
+
+  it.each(["reforged-guide", "clever-guide", "graceborne-guide"])(
+    "keeps table summaries and keycaps intact while receiving backlinks in %s", async dataset => {
+      const { detail, peer, data } = mentionedGuide(dataset);
+      const summary = dataset === "reforged-guide" ? "解锁双头剑的制作配方。" : "按下 L1 使用双头剑。";
+      detail.mod_item!.summary_zh = summary;
+      detail.mod_item!.facts.push({ label_zh: "新增或调整配方", label_en: "Recipe", value_zh: "双头剑", value_en: "Twinblade" });
+      detail.entry.description = summary;
+      data.outgoing[0]!.start = summary.indexOf("双头剑");
+      const { main, dispose } = renderGuide(dataset, detail, peer, { enabled: true, data });
+      try {
+        await vi.waitFor(() => expect(main.querySelector(".reading-mentions li")).not.toBeNull());
+        expect(main.querySelector(".reading-mention")).toBeNull();
+        expect(main.querySelector(".mod-facts dd")?.textContent).toBe("双头剑");
+        if (dataset === "reforged-guide") expect(main.querySelector(".detail-description")).toBeNull();
+        else expect(main.querySelector(".detail-description kbd")?.textContent).toBe("L1");
+      } finally { dispose(); }
+    },
+  );
+
+  it.each([false, true])("does not request guide mentions without both capability and local metadata (%s)", async enabled => {
+    const dataset = "age-of-night-guide";
+    const { detail, peer, data } = mentionedGuide(dataset);
+    if (enabled) delete detail.mod_item;
+    const { main, api, dispose } = renderGuide(dataset, detail, peer, { enabled, data });
+    try {
+      await rendered(main);
+      expect(api.readingMentions).not.toHaveBeenCalled();
+      expect(main.querySelector(".reading-mentions, .reading-mention")).toBeNull();
+    } finally { dispose(); }
   });
 
   it("compares only loaded weapon values against the pinned configuration and keeps known zeroes", async () => {
@@ -82,24 +322,39 @@ describe("entry detail page", () => {
     const url = location.href;
     try {
       await rendered(container);
-      const toggle = container.querySelector<HTMLButtonElement>(".stat-reference-toggle")!;
-      const upgrade = container.querySelector<HTMLSelectElement>(".weapon-upgrade-selector select")!;
-      const changeLevel = (level: string) => {
-        upgrade.value = level;
-        upgrade.dispatchEvent(new Event("change"));
-      };
+      const workshop = openWorkshop(container);
+      const toggle = workshop.querySelector<HTMLButtonElement>(".stat-reference-toggle")!;
+      const upgrade = workshop.querySelector<HTMLInputElement>(".weapon-upgrade-selector input")!;
+      const key = (key: string) => upgrade.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
       toggle.click();
       expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      upgrade.focus();
+      upgrade.value = "2";
+      key("Escape");
+      expect(upgrade.value).toBe("0");
+      expect(document.activeElement).toBe(upgrade);
       expect(entryDetail).toHaveBeenCalledTimes(1);
-      changeLevel("1");
-      await vi.waitFor(() => expect(container.querySelectorAll(".stat-delta")).toHaveLength(3));
-      expect([...container.querySelectorAll(".stat-delta")].map(node => node.textContent)).toEqual(["+20", "+7", "−2.4 百分点"]);
-      expect(container.querySelector(".stat-reference-note")?.textContent).toContain("3 项变化");
-      changeLevel("2");
+      upgrade.value = "1";
+      upgrade.blur();
+      const deltas = () => [...container.querySelectorAll<HTMLElement>(".stat-delta")].map(node => [
+        node.closest(".detail-stat")?.querySelector("dt")?.textContent, node.textContent, node.title,
+      ]);
+      const expected = [
+        ["物理", "+20", "基准值 139"], ["火", "+7", "基准值 0"], ["火", "−2.4 百分点", "基准值 34.6%"],
+      ];
+      await vi.waitFor(() => expect(deltas()).toEqual(expected));
+      expect(container.querySelector(".mechanic-card")?.textContent).toContain("火7");
+      expect(container.querySelector(".mechanic-card")?.textContent).toContain("魔力15");
+      expect(container.querySelector(".stat-reference-note")?.textContent).toContain("已对照 5 项，3 项变化");
+      upgrade.focus();
+      key("ArrowUp");
       await vi.waitFor(() => expect(container.querySelector(".stat-refresh-status")?.textContent).toContain("恢复上次选择"));
-      expect(container.querySelectorAll(".stat-delta")).toHaveLength(3);
-      changeLevel("2");
+      expect(upgrade.value).toBe("1");
+      expect(document.activeElement).toBe(upgrade);
+      expect(deltas()).toEqual(expected);
+      key("ArrowUp");
       await vi.waitFor(() => expect(container.querySelector(".stat-reference-note")?.textContent).toContain("数值条件不同"));
+      expect(entryDetail).toHaveBeenCalledTimes(4);
       expect(container.querySelector(".stat-delta")).toBeNull();
       toggle.click();
       expect(container.querySelector(".stat-reference-note")?.textContent).toBe("");
@@ -125,6 +380,9 @@ describe("entry detail page", () => {
       const first = container.querySelector<HTMLButtonElement>(".detail-directory button")!;
       const last = container.querySelector<HTMLButtonElement>(".detail-directory button:last-child")!;
       expect(first.getAttribute("aria-controls")).toBe("section-weapon");
+      expect(first.textContent).toBe("武器数值");
+      expect(container.querySelector("#section-weapon h2")?.textContent).toBe("武器数值");
+      expect(container.querySelector("#section-weapon :is(.stat-toolbar, .weapon-workshop)")).toBeNull();
       expect(document.activeElement).toBe(container.querySelector("#section-acquisition"));
       expect(container.querySelector(".detail-directory [aria-current]")?.textContent).toBe("获取");
       first.focus();
@@ -133,7 +391,7 @@ describe("entry detail page", () => {
       last.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
       expect(document.activeElement).toBe(first);
       first.click();
-      expect(updateQuestAnchor).toHaveBeenLastCalledWith("section-weapon");
+      expect(updateQuestAnchor).toHaveBeenLastCalledWith("section-weapon", undefined);
       expect(document.activeElement).toBe(container.querySelector("#section-weapon"));
     } finally { dispose(); container.remove(); }
   });
@@ -161,39 +419,57 @@ describe("entry detail page", () => {
       .mockResolvedValueOnce({ ...weapon("heavy", 5, 155), sections: [] })
       .mockResolvedValueOnce(weapon("standard", 5, 160))
       .mockResolvedValueOnce(delayed)
-      .mockResolvedValueOnce(weapon("standard", 5, 165));
+      .mockResolvedValueOnce(weapon("standard", 5, 165))
+      .mockRejectedValueOnce(new Error("offline"));
     const { container, dispose } = mount({ entryDetail } as unknown as ApiClient);
     const original = window.location.href;
     try {
       await rendered(container);
-      const affinity = container.querySelector<HTMLSelectElement>(".weapon-affinity-selector select")!;
-      const level = container.querySelector<HTMLSelectElement>(".weapon-upgrade-selector select")!;
+      const workshop = openWorkshop(container);
+      const affinity = () => workshop.querySelector<HTMLInputElement>(".weapon-affinity-selector input[type=radio]:checked")?.value;
+      const pick = (value: string) => workshop.querySelector<HTMLInputElement>(
+        '.weapon-affinity-selector label input[type=radio][value="' + value + '"]',
+      )!.click();
+      const level = workshop.querySelector<HTMLInputElement>(".weapon-upgrade-selector input")!;
       const status = container.querySelector<HTMLElement>(".stat-refresh-status")!;
-      const change = (field: HTMLSelectElement, value: string) => {
-        field.value = value;
-        field.dispatchEvent(new Event("change"));
+      const changeLevel = (value: string) => {
+        level.value = value;
+        level.dispatchEvent(new Event("change"));
       };
-      change(affinity, "heavy");
+      expect(affinity()).toBe("standard");
+      pick("heavy");
       await vi.waitFor(() => expect(container.textContent).toContain("135"));
       const confirmed = location.hash;
       expect(confirmed).toContain("affinity=heavy");
+      changeLevel("2");
+      expect(level.value).toBe("0");
+      expect(entryDetail).toHaveBeenCalledTimes(2);
+      expect(location.hash).toBe(confirmed);
       for (let i = 0; i < 3; i++) {
-        change(level, "5");
+        changeLevel("5");
         await vi.waitFor(() => expect(status.textContent).toContain("恢复上次选择"));
-        expect([affinity.value, level.value]).toEqual(["heavy", "0"]);
+        expect([affinity(), level.value]).toEqual(["heavy", "0"]);
         expect(container.textContent).toContain("135");
         expect(location.hash).toBe(confirmed);
       }
-      change(level, "5");
-      change(affinity, "standard");
+      changeLevel("5");
+      pick("standard");
       await vi.waitFor(() => expect(container.textContent).toContain("165"));
       stale(weapon("heavy", 5, 155));
       await delayed;
       expect(status.textContent).toBe("");
-      expect([affinity.value, level.value]).toEqual(["standard", "5"]);
+      expect([affinity(), level.value]).toEqual(["standard", "5"]);
       expect(container.textContent).toContain("165");
       expect(location.hash).toContain("upgrade=5");
       expect(location.hash).not.toContain("affinity=heavy");
+      expect(entryDetail).toHaveBeenCalledTimes(7);
+      const latest = location.hash;
+      pick("heavy");
+      await vi.waitFor(() => expect(status.textContent).toContain("恢复上次选择"));
+      expect([affinity(), level.value]).toEqual(["standard", "5"]);
+      expect(container.textContent).toContain("165");
+      expect(location.hash).toBe(latest);
+      expect(entryDetail).toHaveBeenCalledTimes(8);
     } finally {
       dispose();
       history.replaceState(null, "", original);
@@ -208,7 +484,10 @@ describe("entry detail page", () => {
     const api={entryDetail:vi.fn().mockResolvedValue(detail)} as unknown as ApiClient;
     const {container,navigate,dispose}=mount(api,detail.entry.entity_id);
     await rendered(container);
-    const select=container.querySelector<HTMLSelectElement>(".weapon-affinity-selector select")!;
+    const select = openWorkshop(container).querySelector<HTMLSelectElement>(".weapon-affinity-selector select")!;
+    expect(container.querySelector('.detail-directory [aria-controls="section-weapon"]')?.textContent).toBe("武器工坊");
+    expect(container.querySelector("#section-weapon h2")?.textContent).toBe("武器工坊");
+    expect(container.querySelector(".weapon-upgrade-selector")).toBeNull();
     expect(select.selectedOptions[0]?.textContent).toBe("龙人");
     select.value="er:weapon:1000000";
     select.dispatchEvent(new Event("change"));
@@ -523,7 +802,9 @@ describe("entry detail page", () => {
     expect((section as HTMLDetailsElement).open).toBe(false);
     section.querySelector<HTMLElement>("summary")!.click();
     expect((section as HTMLDetailsElement).open).toBe(true);
-    expect(section.textContent).toContain("支线流程");
+    const heading = section.querySelector<HTMLElement>(":scope > summary")!;
+    expect(heading.textContent).toBe("支线 · 菈妮的旅程");
+    expect(heading.title).toBe("Ranni's Journey");
     expect(section.textContent).not.toContain("部分验证");
     expect(section.textContent).toContain("与菈妮相会");
     expect(section.textContent).not.toContain("攻略提示");

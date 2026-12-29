@@ -1,19 +1,19 @@
 import { datasetIds, linkedDatasets } from "./dataset-selection";
 import {
-  ACQUISITION_LABELS_EN, ENTITY_TYPE_LABELS_EN, FACET_LABELS_EN, FACTION_LABELS_EN, ITEM_CATEGORY_LABELS_EN,
+  ACQUISITION_LABELS_EN, ENTITY_TYPE_LABELS_EN, SEARCH_TYPE_LABELS_ZH, FACET_LABELS_EN, FACTION_LABELS_EN, ITEM_CATEGORY_LABELS_EN,
   MOD_DIFF_BADGE_LABELS_EN, STAT_FILTER_LABELS_EN, isEn, t,
 } from "./i18n";
 import { entryHash, selectionHref } from "./router";
 import type { SavedItem } from "./saved";
 import { entryLabel } from "./saved-label";
 import type { SavedPageOptions } from "./saved-context";
-import { LABELS, MOD_DIFF_LABELS, weaponTypeLabel } from "./search/catalog";
+import { filterLabel, LABELS, MOD_DIFF_LABELS, weaponTypeLabel } from "./search/catalog";
 import { STAT_LABELS } from "./search/filters";
 import { GROUP_SIZE, groupSize } from "./search/multi-state";
 import { CATALOG_FILTER_KEYS, ENTITY_TYPES, parseSearchState, serializeSearchState, type SearchState } from "./search/state";
 
 const TYPE_LABELS: Record<string, string> = {
-  ...Object.fromEntries(ENTITY_TYPES),
+  ...SEARCH_TYPE_LABELS_ZH,
   npc: "人物与生物", spell: "法术",
 };
 
@@ -36,6 +36,11 @@ function filterTerm(value: string, labels: Record<string, string>): string {
   return /^[a-z\d]+(?:[_:.][a-z\d]+)+$/iu.test(value) ? t("其他条件", "Other filter") : value;
 }
 
+function acquisitionTerm(value: string): string {
+  const labels = isEn() ? ACQUISITION_LABELS_EN : LABELS;
+  return Object.hasOwn(labels, value) ? filterLabel("acquisition_types", { value, count: 1 }) : filterTerm(value, labels);
+}
+
 function describeFilters(state: SearchState): string {
   const parts: string[] = [];
   const catalog = state.catalogFilters;
@@ -44,10 +49,10 @@ function describeFilters(state: SearchState): string {
     if (!selected?.length) continue;
     const terms = selected.map(value => {
       if (key === "weapon_types") return weaponTypeLabel(Number(value)) ?? t("其他武器", "Other weapon");
+      if (key === "acquisition_types") return acquisitionTerm(value);
       if (!isEn()) return filterTerm(value, LABELS);
       if (key === "factions") return filterTerm(value, FACTION_LABELS_EN);
       if (key === "subcategories") return filterTerm(value, ITEM_CATEGORY_LABELS_EN);
-      if (key === "acquisition_types") return filterTerm(value, ACQUISITION_LABELS_EN);
       return filterTerm(value, FACET_LABELS_EN);
     });
     parts.push(terms.join(key === "effects" && catalog?.effect_match === "all" ? " + " : " / "));
@@ -69,8 +74,8 @@ function describeFilters(state: SearchState): string {
   const { stat_field: field, stat_min: min, stat_max: max, ...filters } = state.filters;
   if (field) parts.push([stat(field), min !== undefined && `≥ ${min}`, max !== undefined && `≤ ${max}`].filter(Boolean).join(" "));
   for (const [key, value] of Object.entries(filters)) {
-    const labels = key === "acquisition_type" ? ACQUISITION_LABELS_EN : FACET_LABELS_EN;
-    if (typeof value === "string" && value) parts.push(filterTerm(value, isEn() ? labels : LABELS));
+    if (typeof value !== "string" || !value) continue;
+    parts.push(key === "acquisition_type" ? acquisitionTerm(value) : filterTerm(value, isEn() ? FACET_LABELS_EN : LABELS));
   }
   if (state.nameOnly) parts.push(t("按名称", "Name only"));
   else if (state.visual) parts.push(t("按外观", "Appearance"));

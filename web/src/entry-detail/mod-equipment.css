@@ -1,0 +1,63 @@
+.mod-equipment, .mod-guide-equipment { clear: both; min-width: 0; }
+.mod-equipment > summary, .mod-guide-equipment > summary, .mod-points > summary { width: fit-content; }
+.mod-table, .mod-guide-equipment, .mod-points { min-width: 0; font-size: .88rem; }
+.mod-table { padding-bottom: .7rem; }
+.mod-table__controls, .mod-table__slot, .mod-points__hint, .mod-skill-origin {
+  display: flex;
+  align-items: center;
+  gap: .35rem .65rem;
+  flex-wrap: wrap;
+  margin-block: .4rem;
+}
+.mod-table__slot:empty, .mod-table__controls[hidden], .mod-skill-origin[hidden] { display: none; }
+.mod-skill-origin { color: var(--color-accent); }
+.mod-skill-origin small { flex-basis: 100%; }
+.mod-table select, .mod-guide-equipment select, .mod-points input {
+  min-height: 2.4rem;
+  min-width: 0;
+  max-width: 100%;
+  font: inherit;
+}
+.mod-table__controls select { flex: 1 1 8em; }
+.mod-table__scroll { max-height: 19rem; overflow: auto; position: relative; margin-block: .4rem; }
+.mod-table table {
+  width: 100%;
+  border-spacing: 0;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  font-size: .84rem;
+}
+.mod-table :is(th, td) {
+  text-align: right;
+  border-bottom: 1px solid var(--color-line);
+  padding: .35rem .4rem;
+  font-weight: normal;
+}
+.mod-table th:first-child { text-align: left; padding-left: 0; }
+.mod-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  color: var(--color-muted);
+  background: var(--color-surface);
+}
+.mod-table tr:has([aria-pressed=true]) { background: color-mix(in srgb, var(--color-accent) 10%, transparent); }
+.mod-table button.text-link { min-height: 2.05rem; padding: 0; font: inherit; color: var(--color-accent); }
+.mod-table button[aria-pressed=true] { font-weight: 700; }
+.mod-points__fields { display: grid; gap: .5rem; grid-template-columns: repeat(auto-fit, minmax(min(4.3rem, 100%), 1fr)); }
+.mod-points__fields label { display: grid; gap: .3rem; min-width: 0; }
+.mod-points input { width: 100%; padding: .35rem; }
+.mod-points__fields small, .mod-points__hint { color: var(--color-muted); font-size: .8rem; }
+.mod-points__fields .mod-points__short { color: var(--color-accent); }
+.mod-points__hint { justify-content: space-between; }
+.mod-points__hint button.text-link { background: none; border: none; cursor: pointer; }
+.mod-side-by-side > div {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .25rem 1rem;
+  padding-block: .55rem;
+  border-bottom: 1px solid var(--color-line);
+  overflow-wrap: anywhere;
+}
+.mod-side-by-side small { grid-column: 1 / -1; }
+.mod-side-by-side p { margin: .6rem 0; }

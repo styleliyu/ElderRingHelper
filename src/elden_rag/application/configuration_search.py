@@ -8,7 +8,7 @@ from typing import Any
 
 from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate, matches_selection
 from elden_rag.domain.weapon_scaling import ScalingUnavailable, requires_source_rows
-from elden_rag.retrieval.base import SearchRequest, allowed_stat_contexts
+from elden_rag.retrieval.base import SearchRequest, allowed_stat_contexts, shared_game_search
 from elden_rag.retrieval.conditions import conditions_conflict
 from elden_rag.retrieval.equipment_language import form_affinity
 from elden_rag.retrieval.fusion import FusedCandidate
@@ -20,14 +20,22 @@ _Rows = tuple[dict[str, Any], ...]
 _Branches = tuple[tuple[NumericPredicate, ...], ...]
 
 
-def _member_affinities(ids: frozenset[str], structured: StructuredRetriever, detail: Any) -> dict[str, str]:
-    repository = getattr(structured, "repository", None)
-    baseline = getattr(detail, "manifest", {}).get("rag_baseline") or {}
-    if (getattr(repository, "public_only", True) or getattr(detail, "public_only", True)
-            or not isinstance(baseline, Mapping) or not baseline.get("database_sha256")
-            or baseline.get("build_id") != repository.build_id
-            or baseline["database_sha256"] != repository.manifest.get("database_sha256")):
-        return {}
+def _paired_projection(repository: Any, detail: Any) -> bool:
+    rag, manifest = getattr(repository, "manifest", None), getattr(detail, "manifest", None)
+    if not isinstance(rag, Mapping) or not isinstance(manifest, Mapping):
+        return False
+    baseline = manifest.get("rag_baseline")
+    return bool(
+        isinstance(baseline, Mapping) and baseline.get("build_id") and baseline.get("database_sha256")
+        and baseline["build_id"] == getattr(repository, "build_id", None)
+        and rag.get("active_build_id", baseline["build_id"]) == baseline["build_id"]
+        and baseline["database_sha256"] == rag.get("database_sha256")
+        and ("manifest_sha256" not in baseline or baseline["manifest_sha256"] == rag.get("manifest_sha256"))
+        and ("active_build_id" not in manifest or manifest["active_build_id"] == getattr(detail, "build_id", None))
+    )
+
+
+def _member_affinities(ids: frozenset[str], structured: StructuredRetriever) -> dict[str, str]:
     forms = {}
     for eid in ids:
         member = structured.entity_metadata(eid)
@@ -71,6 +79,11 @@ def restrict_equipment_subjects(
 
 
 def configuration_issue(error: ScalingUnavailable) -> tuple[str, str]:
+    if str(error) == "public_equipment_unavailable":
+        return (
+            "公开资料无法核实这项配置。可撤销条件后按名称查找。",
+            "The public catalogue cannot verify this configuration. Remove the configuration filter to search by name.",
+        )
     if str(error) == "unsupported_scaling_grade":
         return (
             "当前库的补正分级表没有该等级，请更换等级或撤销补正条件。",
@@ -205,7 +218,14 @@ class ConfigurationMatches:
     def find(self, request: SearchRequest, structured: StructuredRetriever) -> None:
         query = self.query
         allowed = structured.eligible_entity_ids(request)
-        forms = _member_affinities(allowed, structured, self.detail) if query.selected else {}
+        repository = getattr(structured, "repository", None)
+        public = shared_game_search(request, repository) or getattr(repository, "public_only", False)
+        paired = _paired_projection(repository, self.detail)
+        # A mounted projection must match before reading even a single +N row.
+        # Public readers can still supply their own structured numeric records.
+        if public or getattr(self.detail, "public_only", False) or (hasattr(self.detail, "manifest") and not paired):
+            self.detail = None
+        forms = _member_affinities(allowed, structured) if query.selected and paired and self.detail is not None else {}
         if forms and (affinity := query.selected.get("affinity")):
             # The primary's aggregate table may repeat configurations owned by other forms.
             allowed = frozenset(eid for eid in allowed if eid not in forms or forms[eid] == affinity)
@@ -239,6 +259,8 @@ class ConfigurationMatches:
         if query.selected:
             matches = {eid: selected for eid, rows in matches.items()
                        if eid in allowed and (selected := query.selected_rows(rows, forms.get(eid)))}
+            if public and not matches:
+                raise ScalingUnavailable("public_equipment_unavailable")
         self.rows = {eid: query.label_rows(rows) for eid, rows in matches.items()}
 
     def load_groups(

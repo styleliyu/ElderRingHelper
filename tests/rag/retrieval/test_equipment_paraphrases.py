@@ -73,7 +73,7 @@ def test_absent_at_base_is_not_absent_on_any_later_upgrade(query):
 
 
 @pytest.mark.parametrize("query", [
-    "Longbows excluding madness buildup", "Longbows, exclude madness", "排除发狂的长弓",
+    "Longbows excluding madness buildup", "Longbows, exclude madness", "排除已知带发狂的长弓",
 ])
 def test_explicit_exclusion_retains_unknown_configurations_but_warns(query):
     parsed = parse_conditions(query)
@@ -83,6 +83,17 @@ def test_explicit_exclusion_retains_unknown_configurations_but_warns(query):
     assert predicate.matches({"status_buildup": {}})
     assert not predicate.matches({"status_buildup": {"madness": 3}})
     assert parsed.notices
+
+
+@pytest.mark.parametrize("query", ["排除发狂的长弓", "不要带发狂的长弓", "长弓，发狂不要"])
+def test_chinese_absence_requires_recorded_zero_buildup(query):
+    parsed = parse_conditions(query)
+    assert not parsed.issues and not parsed.notices
+    ((predicate,),) = parsed.branches
+    assert predicate.field == "status_buildup.madness"
+    assert predicate.matches({"status_buildup": {"madness": 0}})
+    assert not predicate.matches({"status_buildup": {}})
+    assert not predicate.matches({"status_buildup": {"madness": 3}})
 
 
 @pytest.mark.parametrize("query", [

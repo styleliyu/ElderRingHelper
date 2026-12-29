@@ -1,0 +1,180 @@
+.weapon-workshop {
+  min-width: 0;
+  border-bottom: 1px solid var(--color-line);
+}
+.weapon-workshop > summary {
+  display: flex;
+  gap: .65rem;
+  align-items: center;
+  min-height: 2.6rem;
+  padding: .2rem 0 .45rem;
+  cursor: pointer;
+}
+.weapon-workshop > summary::-webkit-details-marker { display: none; }
+.weapon-workshop > summary .text-link { margin-inline-start: auto; font-size: .9rem; }
+.weapon-workshop > summary > :empty { display: none; }
+.weapon-workshop[hidden], .weapon-workshop [hidden], .weapon-workshop .text-link[hidden] { display: none; }
+.weapon-workshop button.text-link, .weapon-effects-notice button.text-link {
+  background: transparent;
+  border: none;
+  padding-inline: 0;
+  cursor: pointer;
+}
+.weapon-workshop button.text-link:not(:disabled):hover { text-decoration: underline; text-underline-offset: .25em; }
+.weapon-workshop button.text-link:disabled { opacity: .55; cursor: default; }
+.weapon-workshop > summary strong, .weapon-workshop > summary .text-link { flex: none; }
+.workshop-coating, .workshop-ash { color: var(--color-muted); font-size: .88rem; overflow-wrap: anywhere; }
+.weapon-workshop .stat-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .45rem;
+  margin: .2rem 0 .6rem;
+}
+.weapon-workshop .stat-toolbar__field {
+  display: grid;
+  grid-template-columns: 2.6em minmax(0, 1fr);
+  align-items: start;
+  gap: .35rem;
+}
+.weapon-workshop .stat-toolbar__label { line-height: 2.5rem; }
+.weapon-affinity-selector[role] { display: flex; flex-wrap: wrap; gap: 0 .35rem; }
+.weapon-affinity-selector label {
+  position: relative;
+  min-width: 2.75rem;
+  text-align: center;
+  line-height: 2.5rem;
+  font-size: .88rem;
+  color: var(--color-muted);
+  cursor: pointer;
+}
+.weapon-affinity-selector input {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+  margin: 0;
+}
+.weapon-affinity-selector label:has(:checked) {
+  color: var(--color-accent-strong);
+  box-shadow: inset 0 -2px;
+  font-weight: 700;
+}
+.weapon-affinity-selector label:has(:focus-visible) { outline: 2px solid var(--color-accent); }
+.weapon-affinity-selector label:hover { color: var(--color-text); }
+.weapon-affinity-selector label[data-compatibility="blocked"] {
+  text-decoration: line-through;
+  text-decoration-color: var(--color-muted);
+}
+.weapon-affinity-selector label[data-compatibility="unknown"] {
+  text-decoration: underline dotted;
+  text-underline-offset: .32em;
+}
+.weapon-workshop ~ .mechanic-list .mechanic-card:only-child > h3 { display: none; }
+.weapon-workshop ~ .mechanic-list .weapon-buildup:not(:has(.detail-stat:not(.detail-stat--zero), .stat-delta)),
+.weapon-workshop ~ .mechanic-list .weapon-buildup .detail-stat--zero:not(:has(.stat-delta)) { display: none; }
+.weapon-workshop ~ .mechanic-list .weapon-buildup:has(.detail-stat) { grid-column: auto; }
+.weapon-workshop ~ .mechanic-list .weapon-buildup .detail-stat-grid:has(.detail-stat) {
+  grid-template-columns: repeat(auto-fit, minmax(min(5.5rem, 100%), 1fr));
+}
+.weapon-workshop ~ .mechanic-list .mechanic-card:only-child > .detail-stat-grid { grid-column: 1 / -1; justify-content: start; margin-top: 0; }
+.weapon-workshop .weapon-matrix { padding: 0; border: 0; background: transparent; }
+.weapon-workshop .weapon-matrix > summary, .entry-detail-content .weapon-workshop .stat-reference-toggle {
+  font-size: .85rem;
+  color: var(--color-accent);
+  font-weight: 500;
+  background: none;
+  border: 0;
+  line-height: 2.5rem;
+  padding: 0;
+}
+.weapon-workshop .weapon-matrix > summary { width: fit-content; }
+.weapon-workshop .stat-reference-toggle { float: right; }
+.weapon-workshop .weapon-matrix[open] { container-type: normal; }
+.weapon-workshop .weapon-matrix[open] .weapon-matrix__body { clear: both; }
+.weapon-workshop .upgrade-control .button { border-color: transparent; background: none; }
+
+.workshop-extra > summary {
+  display: flex;
+  align-items: center;
+  gap: .8rem;
+  min-height: 2.55rem;
+  color: var(--color-accent);
+  font-size: .88rem;
+  cursor: pointer;
+}
+.workshop-extra > summary::before { content: "＋"; }
+.workshop-extra[open] > summary::before { content: "－"; }
+.workshop-plans > small { margin-inline-start: .7rem; }
+.workshop-plans > button + button { margin-inline-start: 1rem; }
+.workshop-equipped { flex-wrap: wrap; }
+.workshop-grip:not(.workshop-equipped) { margin-inline-end: 1.25rem; }
+.workshop-grip small:empty { display: none; }
+.workshop-equipped-value { color: var(--color-accent-strong); }
+.workshop-equipped-value:empty { display: none; }
+.workshop-plans > div > div { display: flex; align-items: center; gap: 1rem; max-width: 30rem; }
+.workshop-plans .text-link { font-size: .88rem; padding: .45rem 0; }
+.workshop-plans > div > div > :first-child { flex: 1; overflow-wrap: anywhere; text-align: start; }
+.workshop-plans .text-link small { display: block; }
+.smithing { max-width: 29rem; font-size: .9rem; }
+.smithing__range, .smithing li { display: flex; align-items: center; gap: .6rem; }
+.smithing__range { flex-wrap: wrap; }
+.smithing__range input { width: 4.3rem; padding: .35rem; text-align: center; min-height: 2.5rem; }
+.smithing :is(ul,ol) { list-style: none; margin: .5rem 0; padding: 0; }
+.smithing li { justify-content: space-between; min-height: 2.35rem; border-bottom: 1px solid var(--color-line); }
+.smithing details > summary { padding-block: .55rem; cursor: pointer; }
+.workshop-stats { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: .35rem; max-width: 27rem; }
+.workshop-stats label { display: grid; align-content: start; gap: .3rem; text-align: center; font-size: .85rem; color: var(--color-muted); }
+@supports (grid-template-rows: subgrid) {
+  .workshop-stats { grid-template-rows: repeat(5, auto); row-gap: 0; }
+  .workshop-stats label { grid-row: 1 / -1; grid-template-rows: subgrid; row-gap: 0; }
+  .workshop-stats input, .workshop-stats small:not(:empty) { margin-top: .3rem; }
+  .workshop-stats .workshop-equipped-value { grid-row: 3; }
+  .workshop-stats .workshop-equipped-value + small { grid-row: 4; }
+  .workshop-stats .workshop-gain { grid-row: 5; }
+}
+.workshop-stats input { text-align: center; min-width: 0; width: 100%; min-height: 2.5rem; padding: .25rem; }
+.workshop-stats small.is-short { color: var(--color-accent-strong); }
+.workshop-stats .workshop-gain { color: var(--color-positive); font-variant-numeric: tabular-nums; }
+.workshop-stats .workshop-gain:empty { display: none; }
+.workshop-estimate h4 { display: flex; flex-wrap: wrap; gap: .6rem; align-items: baseline; }
+.workshop-estimate h4 strong { color: var(--color-accent-strong); font-variant-numeric: tabular-nums; }
+.workshop-estimate .attack-bonus, .status-estimate .attack-bonus { display: block; font-size: .76rem; color: var(--color-muted); font-weight: 400; }
+.workshop-stats__actions { display: flex; gap: .9rem; align-items: center; flex-wrap: wrap; font-size: .87rem; }
+.workshop-stats__actions .text-link { padding-block: .6rem; }
+.workshop-grip {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  min-height: 2.5rem;
+  font-size: .87rem;
+  cursor: pointer;
+}
+.workshop-grip[hidden] { display: none; }
+.workshop-grip input[type="checkbox"] {
+  width: 1.05rem;
+  height: 1.05rem;
+  flex: none;
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--color-accent);
+}
+.workshop-grip small { font-size: .83rem; }
+.workshop-attributes summary { flex-wrap: wrap; gap: .15rem .55rem; }
+.workshop-attributes summary .muted { min-width: 0; font-weight: 400; }
+.workshop-investment { font-size: .9rem; max-width: 38rem; }
+.workshop-investment [hidden], .workshop-investment[hidden] { display: none; }
+.workshop-investment > .text-link { display: inline-block; padding-block: .55rem; }
+.workshop-investment > summary.text-link { display: list-item; cursor: pointer; }
+.workshop-investment__controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .45rem;
+}
+.workshop-investment__controls input { width: 4.5rem; min-height: 2.5rem; }
+.workshop-investment select { min-width: 0; max-width: 100%; min-height: 2.5rem; }
+.workshop-investment > select { margin-top: .55rem; width: 100%; font-variant-numeric: tabular-nums; }
+.workshop-investment > p { margin: .45rem 0 0; font-variant-numeric: tabular-nums; }
+.workshop-investment > small { display: block; }

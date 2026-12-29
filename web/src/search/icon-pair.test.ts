@@ -78,7 +78,9 @@ it("matches both skills on the same member regardless of which page contains it"
   expect(entryLinks).toHaveBeenCalledWith(c.id, build, {
     kind: "ash_compatible", direction: "in", limit: 100, cursor: "next",
   }, expect.any(AbortSignal));
-  expect(rows.map(row => row.href)).toEqual([entryHash("er:weapon:301") + "?anchor=section-skill-links"]);
+  expect(rows.map(row => row.href)).toEqual([
+    entryHash("er:weapon:301") + "?anchor=section-skill&skill=er%3Askill%3A1&skill=er%3Askill%3A2&edition=detail-1",
+  ]);
   expect(rows[0]!.related?.map(link => link.href)).toEqual([entryHash("er:gem:1"), entryHash("er:gem:2")]);
 });
 
@@ -90,6 +92,10 @@ it("rejects the same article, cross-edition or mixed pairs before making request
   await expect(find({ crafting, datasetId: "convergence" })).rejects.toThrow();
   await expect(find({ crafting }, a, b, AbortSignal.abort())).rejects.toThrow();
   expect(crafting).not.toHaveBeenCalled();
+  const entryLinks = vi.fn();
+  await expect(find({ entryLinks }, c, { ...d, id: "er:gem:2" })).rejects.toThrow();
+  await expect(find({ entryLinks }, { ...c, build: "?" }, { ...d, build: "?" })).rejects.toThrow();
+  expect(entryLinks).not.toHaveBeenCalled();
 });
 
 it("never converts an incomplete or inconsistent recipe into an empty result", async () => {
@@ -194,7 +200,9 @@ function picker() {
   return { ...picker, api, upload, search, pin };
 }
 
-it("pins a confirmed image choice, restricts the second name search and returns to single lookup", async () => {
+it.each(["zh", "en"] as const)("pins an image, scopes the next name search and returns to single lookup (%s)", async locale => {
+  setLocale(locale, false);
+  const zh = locale === "zh";
   const p = picker();
   p.upload(a);
   await p.pin();
@@ -203,18 +211,22 @@ it("pins a confirmed image choice, restricts the second name search and returns 
   expect(p.api.suggestions).toHaveBeenCalledWith(b.name, [owner], expect.any(AbortSignal));
   expect(p.panel.querySelectorAll(".icon-lookup__option")).toHaveLength(1);
   await vi.waitFor(() => expect(p.panel.textContent).toContain("蘑菇 × 2 + 火星蝶 × 1"));
-  expect(p.panel.textContent).toContain("可能还需其他材料");
+  expect(p.panel.querySelector(".icon-lookup__related > strong")?.textContent).toBe(zh ? "共同配方 · 1" : "Shared recipes · 1");
+  expect(p.panel.textContent).toContain(zh ? "可能还需其他材料" : "Recipes may require other materials");
   const product = p.panel.querySelector<HTMLAnchorElement>(".icon-lookup__related li a")!;
+  expect(product.textContent).toBe(zh ? "火焰壶 × 3" : "Fire Pot × 3");
   expect(product.href).toContain("dataset=eldenring" + entryHash("er:goods:10") + "?anchor=section-crafting");
   p.panel.querySelector<HTMLButtonElement>(".icon-lookup__pair button")!.click();
   expect(p.panel.querySelector(".icon-lookup__pair")).toBeNull();
   await p.search(c);
-  await vi.waitFor(() => expect(p.panel.textContent).toContain("可安装此战灰"));
+  await vi.waitFor(() => expect(p.panel.querySelector('[data-kind="ash_compatible"] > strong')?.textContent)
+    .toBe(zh ? "可安装此战灰 · 1" : "Compatible equipment · 1"));
   p.dispose();
 });
 
-it("accepts a second image after a name and distinguishes alternatives from simultaneous use", async () => {
-  setLocale("en", false);
+it.each(["zh", "en"] as const)("pairs a name with an image and shows mutually exclusive skills (%s)", async locale => {
+  setLocale(locale, false);
+  const zh = locale === "zh";
   const p = picker();
   await p.search(c);
   await p.pin();
@@ -223,9 +235,14 @@ it("accepts a second image after a name and distinguishes alternatives from simu
   p.upload(b);
   expect(p.api.entryDetail).toHaveBeenCalledTimes(1);
   p.upload(d);
-  await vi.waitFor(() => expect(p.panel.textContent).toContain("one at a time"));
+  await vi.waitFor(() => expect(p.panel.textContent).toContain(zh ? "一次只能选一种" : "one at a time"));
+  expect(p.panel.querySelector(".icon-lookup__related > strong")?.textContent)
+    .toBe(zh ? "两种战技均适用的武器 · 1" : "Weapons compatible with either skill · 1");
+  expect(p.panel.querySelector(".icon-lookup__related li > a")?.textContent).toBe(zh ? "同名剑" : "Same sword");
   expect(p.panel.querySelectorAll(".icon-lookup__also a")).toHaveLength(2);
-  expect(p.panel.querySelector("li a")?.getAttribute("href")).toContain("?anchor=section-skill-links");
+  expect(p.panel.querySelector("li a")?.getAttribute("href")).toContain(
+    "?anchor=section-skill&skill=er%3Askill%3A1&skill=er%3Askill%3A2&edition=detail-1",
+  );
   p.resetScope();
   expect(p.panel.querySelector(".icon-lookup__pair")).toBeNull();
   expect(p.panel.querySelector(".icon-lookup__result")?.childElementCount).toBe(0);
@@ -240,7 +257,9 @@ it("distinguishes complete empty lists, version changes and late responses after
   p.upload(b);
   await vi.waitFor(() => expect(p.panel.textContent).toContain("没有同时使用"));
   p.upload({ ...b, build: "stale" });
-  await vi.waitFor(() => expect(p.panel.textContent).toContain("无法确认交集"));
+  await vi.waitFor(() => expect(p.panel.textContent).toContain("资料不完整或版本不一致，无法核实共同配方。"));
+  expect(p.panel.textContent).not.toContain("没有同时使用");
+  expect(p.panel.querySelector("[role=status] button")?.textContent).toBe("重试");
   let finish!: () => void;
   p.api.crafting.mockImplementationOnce(() => new Promise(resolve => {
     finish = () => resolve(craftPage(a.id));

@@ -1,6 +1,15 @@
+.entry-detail-content--guide { container: guide-article / inline-size; }
+
 .entry-detail-content--guide .detail-sections--linked {
   grid-template-columns: minmax(0, 2fr) minmax(19rem, 1fr);
   align-items: start;
+}
+
+.detail-sections--linked:has(> .guide-links:not(.guide-links--recipes)):has(
+  > .guide-profile .mod-fact-group:nth-child(3),
+  > .guide-profile > .guide-stock
+) {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .detail-sections--linked > :not(.guide-profile, .guide-links) { grid-column: 1 / -1; }
@@ -155,7 +164,14 @@
   font-size: 0.9rem;
 }
 .guide-link__source { color: var(--color-accent-strong); }
-.guide-links__cards { min-width: 0; }
+.guide-links__cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
+  column-gap: 1.5rem;
+  align-items: start;
+  min-width: 0;
+}
+.guide-links__tools, .guide-links__more { grid-column: 1 / -1; }
 .guide-links__cards [hidden] { display: none; }
 .guide-links__tools {
   display: grid;
@@ -190,13 +206,16 @@
   font-size: 0.88rem;
 }
 
-@media (max-width: 53rem) {
+@container guide-article (max-width: 53rem) {
   .entry-detail-content--guide .detail-sections--linked {
     grid-template-columns: minmax(0, 1fr);
   }
   .entry-detail-content--guide .entry-nav-bar .detail-directory {
     position: static;
     gap: 0.1rem;
+    order: 1;
+    flex: 1 0 100%;
+    margin-inline: 0;
   }
 }
 

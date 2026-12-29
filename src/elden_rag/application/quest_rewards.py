@@ -4,16 +4,19 @@ from __future__ import annotations
 import sqlite3
 from typing import Literal
 
+from pydantic import Field
+
 from elden_rag.application.catalog import CatalogService
 from elden_rag.application.facade import KnowledgeFacadeError
 from elden_rag.application.quest_labels import _basis, _label
 from elden_rag.application.quest_places import (
     QuestDetailReader, QuestPlaceIndex, QuestStepLink, reachable_actors, reachable_step,
 )
-from elden_rag.domain.p0 import QuestEvidenceLevel, StrictModel
+from elden_rag.domain.p0 import QuestEvidenceLevel, QuestTransition, StrictModel
 from elden_rag.storage import RepositoryVersionError
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
 from elden_rag.storage.quest_item_mentions import QuestItemMentionIndex
+from elden_rag.storage.quest_item_mentions_review import Interaction
 from elden_rag.storage.quest_places import BODY_FIELDS
 from elden_rag.storage.quest_rewards import QuestRewardIndex, RewardBinding, vanilla_rewards_available
 
@@ -27,16 +30,27 @@ class UnknownRewardEntry(LookupError):
     pass
 
 
-class RewardBranch(StrictModel):
-    stage_id: str
+class RewardChoice(StrictModel):
     kind: Literal["optional", "exclusive", "failure"]
     label_zh: str | None
     label_en: str | None
     evidence_level: QuestEvidenceLevel
 
 
+class RewardBranch(RewardChoice):
+    stage_id: str
+
+
+class RewardCheck(StrictModel):
+    stage_id: str
+    display_order: int
+    has_warning: bool
+    alternatives: tuple[RewardChoice, ...]
+
+
 class RewardStep(StrictModel):
     reward_id: str
+    relation: Literal["guide_item", "reward"]
     amount: int | None
     character_id: str
     character_name: str
@@ -52,12 +66,14 @@ class RewardStep(StrictModel):
     evidence_level: QuestEvidenceLevel
     has_warning: bool
     branches: tuple[RewardBranch, ...]
+    checks: tuple[RewardCheck, ...]
 
 
 class QuestItemMention(QuestStepLink):
     item_id: str
     relation: Literal["text_mention"] = "text_mention"
     evidence_level: Literal["guide"] = "guide"
+    interaction: Interaction | None = Field(default=None, exclude_if=lambda value: value is None)
     mention_fields: tuple[Literal["next", "warning", "hint", "recap"], ...]
 
 
@@ -99,15 +115,25 @@ class ItemMentionReader:
             step, fields = verified
             result.append(QuestItemMention(
                 **step.model_dump(), item_id=row.member_id,
+                interaction=row.interaction_for(fields),
                 mention_fields=tuple(field for field in BODY_FIELDS if field in fields),
             ))
         return tuple(sorted(result, key=lambda item: (item.quest_id, item.display_order, item.stage_id, item.item_id)))
 
 
+def _choice(edge: QuestTransition) -> RewardChoice:
+    return RewardChoice(
+        kind=edge.transition_type,
+        label_zh=_label(edge.label_zh), label_en=_label(edge.label_en),
+        evidence_level=_basis(edge.field_evidence, "from_stage_id", "to_stage_id", "transition_type",
+                              "label_zh", "label_en", "condition_ids"),
+    )
+
+
 def _step(catalog: CatalogService, center: str, row: RewardBinding) -> RewardStep | None:
     member, actor = row.reward.entity_id, row.character_id
     # Character details resolve quests by the exact owner ID, not interchangeable forms.
-    if (not member or catalog.article_for_member(member) != center
+    if (not member or member not in catalog.member_ids.get(center, ()) or catalog.article_for_member(member) != center
             or catalog.article_types.get(center) != [row.member_type]
             or catalog.article_for_member(actor) != actor or catalog.article_types.get(actor) != ["character"]):
         return None
@@ -122,21 +148,30 @@ def _step(catalog: CatalogService, center: str, row: RewardBinding) -> RewardSte
     quest = _label(row.quest.name_zh) or quest_en
     stage = row.stage
     zh, en = _label(stage.title_zh), _label(stage.title_en)
-    if not character or not quest or not (zh or en):
+    if not character or not quest or not (zh or en) or stage.display_order >= 2**53:
         return None
+    # Tracker lists may include purchases or drops. The stage identifies where to
+    # read, but does not establish that the character handed over this item.
+    tracked = any(
+        ref.source_id == "er_quest_tracker" for field in row.reward.field_evidence
+        if field.field_path in {"entity_id", "mapping_status"} for ref in field.source_refs
+    )
     return RewardStep(
-        reward_id=member, amount=row.reward.amount, character_id=actor,
+        reward_id=member, relation="guide_item" if tracked else "reward",
+        amount=None if tracked else row.reward.amount, character_id=actor,
         character_name=character, character_name_en=character_en,
         quest_id=row.quest.quest_id, quest_name=quest, quest_name_en=quest_en,
         stage_id=stage.stage_id, display_order=stage.display_order, title_zh=zh, title_en=en,
         script_verification_status=stage.script_verification_status,
         evidence_level=_basis(row.reward.field_evidence, "entity_id", "mapping_status", "amount"),
         has_warning=bool(stage.warning_zh or stage.warning_en),
-        branches=tuple(RewardBranch(
-            stage_id=edge.from_stage_id, kind=edge.transition_type,
-            label_zh=_label(edge.label_zh), label_en=_label(edge.label_en),
-            evidence_level=_basis(edge.field_evidence, "from_stage_id", "to_stage_id", "transition_type"),
-        ) for edge in row.branches),
+        branches=tuple(RewardBranch(stage_id=edge.from_stage_id, **_choice(edge).model_dump())
+                       for edge in row.branches),
+        checks=tuple(RewardCheck(
+            stage_id=check.stage.stage_id, display_order=check.stage.display_order,
+            has_warning=bool(check.stage.warning_zh or check.stage.warning_en),
+            alternatives=tuple(_choice(edge) for edge in check.alternatives),
+        ) for check in row.checks if check.stage.display_order < 2**53),
     )
 
 

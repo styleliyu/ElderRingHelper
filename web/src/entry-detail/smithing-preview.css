@@ -1,0 +1,14 @@
+.smithing-preview {
+  width: 100%;
+  margin-block: .6rem;
+  border-collapse: collapse;
+  font-size: .88rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.smithing-preview caption { text-align: start; color: var(--color-muted); font-size: .82rem; }
+.smithing-preview :is(th, td) { padding: .25rem .2rem; text-align: end; }
+.smithing-preview th:first-child { text-align: start; }
+.smithing-preview th[scope="row"] { font-weight: 400; }
+.smithing-preview th[scope="col"] { border-bottom: 1px solid var(--color-line); padding-top: .55rem; }
+.smithing-preview .smithing-preview__total :is(th, td) { font-weight: 650; }

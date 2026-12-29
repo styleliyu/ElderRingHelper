@@ -1,3 +1,4 @@
+import { element, button as makeButton } from "../dom";
 import type { ApiClient } from "../api/client";
 import type { RouteClue } from "../api/map-routes";
 import type { DetailSection, EntryDetailResponse } from "../api/types";
@@ -99,9 +100,8 @@ function renderRoute(container: HTMLElement, result: Result, member: string, id:
     container.textContent = t("这条线索暂无可展示的取得说明。", "No acquisition instructions are available for this clue.");
     return;
   }
-  const target = document.createElement("p");
-  target.className = "map-route-detail__item";
-  const link = document.createElement("a");
+  const target = element("p", "map-route-detail__item");
+  const link = element("a");
   link.className = "text-link";
   link.href = entryHash(member);
   link.textContent = result.name || t("查看词条", "View entry");
@@ -119,13 +119,10 @@ export function mountRouteDetail(
   if (signal.aborted || !buildId || row.source_kind !== "acquisition" || row.evidence_scope !== "member"
     || !member?.trim() || !id || !/^[A-Za-z0-9._:-]{1,192}$/.test(id)) return;
   const owner = api.datasetId;
-  const panel = document.createElement("details");
-  panel.className = "map-route-detail";
-  const summary = document.createElement("summary");
-  summary.textContent = row.guide_source ? t("展开词条原文", "Show entry text") : t("查看取得条件与路线", "View conditions and route");
+  const panel = element("details", "map-route-detail");
+  const summary = element("summary", undefined, row.guide_source ? t("展开词条原文", "Show entry text") : t("查看取得条件与路线", "View conditions and route"));
   summary.setAttribute("aria-label", `${summary.textContent} · ${displayEntryNames(row.name, row.name_en).primary}`);
-  const body = document.createElement("div");
-  body.className = "map-route-detail__body";
+  const body = element("div", "map-route-detail__body");
   body.setAttribute("aria-live", "polite");
   panel.append(summary, body);
   host.append(panel);
@@ -145,10 +142,7 @@ export function mountRouteDetail(
       rendered = true;
     } catch {
       if (!current()) return;
-      const retry = document.createElement("button");
-      retry.type = "button";
-      retry.className = "button button--quiet";
-      retry.textContent = t("重试", "Retry");
+      const retry = makeButton(t("重试", "Retry"));
       retry.onclick = () => void show();
       body.replaceChildren(t("暂时无法读取这条记录。", "This record could not be loaded."), retry);
     } finally {

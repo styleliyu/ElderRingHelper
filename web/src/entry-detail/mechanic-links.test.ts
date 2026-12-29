@@ -5,6 +5,7 @@ import { fixtureEntryDetail } from "../api/fixtures";
 import type { DetailStat, EntryDetailResponse, EntryLinks, SkillLinkKind } from "../api/types";
 import { setLocale } from "../i18n";
 import { entryHash } from "../router";
+import { mechanics } from "./mechanic-evidence";
 import { mountMechanicLinks } from "./mechanic-links";
 
 const ruleId = "er:mechanic:vanilla-weapon-scaling";
@@ -52,7 +53,9 @@ function weapon(id = first, configure: DetailStat = stat) {
     is_default: false, resolution_status: "resolved",
   };
   value.sections = [
-    { kind: "weapon", availability: "available", context: {}, source_refs: [ref],
+    { kind: "weapon", availability: "available", context: {
+      context: "shared", game_version: version, affinity: configure.affinity, upgrade_level: configure.upgrade_level,
+    }, source_refs: [ref],
       data: { detail_kind: "weapon", equipment_type: "weapon", stats: [configure] } },
     { kind: "skill", availability: "available", context: { context: "shared" }, source_refs: [ref],
       data: { active_slot: {
@@ -70,7 +73,7 @@ function links(id: string, kind: SkillLinkKind): EntryLinks {
   return {
     dataset_id: "eldenring", build_id: "detail-build", entity_id: id, kind, direction: "out",
     availability: available ? "available" : "empty", total: Number(available), weapon_types: [1], next_cursor: null,
-    items: available ? [{ id: skill, name: compatible ? "候选" : "默认", name_en: "Example skill", entity_type: "skill",
+    items: available ? [{ id: skill, name: compatible ? "战吼" : "碎步", name_en: "Example skill", entity_type: "skill",
       weapon_type: 1, bindings: [{ edge_id: "binding", weapon_id: id, skill_id: skill, ash_id: compatible ? "er:gem:12" : null,
         source_kind: "equipment_binding", slot_role: compatible ? "compatible_candidate" : "default_active",
         replaceable: id !== second, replacement_basis: "slot", weapon_type: 1 }] }] : [],
@@ -79,24 +82,23 @@ function links(id: string, kind: SkillLinkKind): EntryLinks {
 
 function mount(source: EntryDetailResponse, pages: EntryDetailResponse[], query?: URLSearchParams, enabled = true, dataset = "eldenring") {
   const api = new ApiClient({ datasetId: dataset });
-  const load = vi.spyOn(api, "entryDetail");
+  const load = vi.spyOn(api, "entryDetail").mockRejectedValue(new Error("Unexpected detail request"));
   for (const page of pages) load.mockResolvedValueOnce(page);
   const read = vi.spyOn(api, "entryLinks").mockImplementation(async (id, _, filter) => links(id, filter.kind));
   const root = document.createElement("div");
-  root.innerHTML = '<section data-section-kind="weapon"></section><section data-section-kind="mechanic">'
-    + '<ul class="mechanic-rule-list"></ul><div><table class="mechanic-threshold-table"></table></div></section>';
+  root.innerHTML = source.entry.entity_type === "mechanic"
+    ? '<section data-section-kind="mechanic"><ul class="mechanic-rule-list"></ul>'
+      + '<div><table class="mechanic-threshold-table"></table></div></section>'
+    : '<section data-section-kind="weapon"></section>';
   document.body.append(root);
   const abort = new AbortController();
   const actions = mountMechanicLinks(root, {
     api, detail: source, query, signal: abort.signal, linksAvailable: Promise.resolve(enabled),
   });
-  async function open() {
-    await vi.waitFor(() => expect(root.querySelector("details")).not.toBeNull());
-    root.querySelector("details")!.open = true;
-    await vi.waitFor(() => expect(root.querySelector(".mechanic-links__slot")).not.toBeNull());
-  }
-  return { root, api, read, load, actions, open, abort };
+  return { root, read, load, actions, abort };
 }
+
+const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -104,71 +106,121 @@ afterEach(() => {
 });
 
 describe("base game weapon rules", () => {
-  it("checks the stored slot and links to the actual Ash only on demand", async () => {
-    const { root, read, load, open, actions } = mount(weapon(), [mechanic()]);
-    await vi.waitFor(() => expect(root.querySelector("summary")?.textContent).toContain("普通 +0"));
+  it.each([first, second])("leaves weapon %s free of duplicate rules and slot requests", async id => {
+    const { root, load, read } = mount(weapon(id), [mechanic()]);
+    await settle();
+    expect(root.querySelector('[data-section-kind="weapon"]')!.childNodes).toHaveLength(0);
+    expect(load).not.toHaveBeenCalled();
     expect(read).not.toHaveBeenCalled();
-    expect(load.mock.calls[0]?.[0]).toBe(ruleId);
-    expect(root.textContent).toContain("测试触发");
-    expect(root.querySelector("b")).toBeNull();
-    await open();
-    expect(read).toHaveBeenCalledTimes(2);
-    expect(root.querySelector('[data-state="replaceable"]')).not.toBeNull();
-    expect(root.querySelector(".mechanic-links__ashes a")?.getAttribute("href"))
+  });
+
+  it("keeps the equip load link in sync without requesting scaling rules on a weapon", async () => {
+    const config = { ...stat, weight: 3, projection_version: "p10-equipment-v1" };
+    const source = weapon(first, config);
+    source.entry.subcategory = "weapon";
+    source.sections[0]!.context = { context: "shared", game_version: version };
+    const loadRule = mechanics.find(item => item.id === "er:mechanic:vanilla-equip-load")!;
+    const page = mechanic();
+    page.entry.entity_id = loadRule.id;
+    page.sections[0]!.source_refs = loadRule.sources.map(source_id => ({
+      source_id, kind: "fact", revision: version, game_version: version,
+    }));
+    page.sections[0]!.data!.rules = Array.from({ length: loadRule.rules }, () => ({ title: "重量", description: "负重" }));
+    const { root, load, read, actions } = mount(source, [page]);
+    actions!.update({ ...config, affinity: "heavy", upgrade_level: 13 });
+    await settle();
+    expect(load.mock.calls.map(([id]) => id)).toEqual([loadRule.id]);
+    expect(read).not.toHaveBeenCalled();
+    expect(root.querySelector("details")).toBeNull();
+    const link = root.querySelector<HTMLAnchorElement>(".mechanic-links--related a")!;
+    expect(link.hash).toContain(entryHash(loadRule.id));
+    expect(link.hash).toContain("from_affinity=heavy&from_upgrade=13");
+    actions!.update({ ...config, game_version: "different" });
+    expect(root.querySelector(".mechanic-links--related:not([hidden])")).toBeNull();
+  });
+
+  it("keeps verified replaceable and fixed skills on the mechanic article", async () => {
+    const origin = new URLSearchParams({ from_weapon: first, from_affinity: "heavy", from_upgrade: "13" });
+    const selected = weapon(first, { ...stat, affinity: "heavy", upgrade_level: 13 });
+    const { root, load, read } = mount(mechanic(), [selected, weapon(second)], origin);
+    await settle();
+    expect(load.mock.calls.map(([id]) => id)).toEqual([first, second]);
+    expect(read).toHaveBeenCalledTimes(4);
+    const examples = root.querySelectorAll(".mechanic-rule-list + .mechanic-links .mechanic-links__example");
+    expect(examples).toHaveLength(2);
+    expect(examples[0]!.querySelector("a")?.getAttribute("href"))
+      .toBe(entryHash(first) + "?context=shared&upgrade=13&affinity=heavy&anchor=section-weapon");
+    expect(examples[0]!.querySelector("[data-state=replaceable]")?.textContent).toContain("默认 · 碎步");
+    expect(examples[0]!.querySelector(".mechanic-links__ashes a")?.getAttribute("href"))
       .toBe(entryHash("er:gem:12") + "?anchor=section-skill-links");
-    actions?.update({ ...stat, affinity: "heavy", upgrade_level: 13 });
-    expect(root.querySelector("summary")?.textContent).toContain("厚重 +13");
-    const jump = root.querySelector<HTMLAnchorElement>(".mechanic-links__body > a")!;
-    expect(jump.hash).toContain(entryHash(ruleId));
-    expect(jump.hash).toContain("from_affinity=heavy&from_upgrade=13");
-    actions?.update({ ...stat, game_version: "different" });
-    expect(root.querySelector("details")?.hidden).toBe(true);
+    expect(examples[1]!.querySelector("[data-state=fixed]")?.textContent).toContain("固定战技");
+    expect(examples[1]!.querySelector(".mechanic-links__ashes")).toBeNull();
+    const search = root.querySelector(".mechanic-links__search")!;
+    const query = () => new URLSearchParams(search.querySelector("a")!.hash.split("?")[1]).get("q");
+    expect(query()).toContain("补正C 厚重质变 +13");
+    search.querySelector("input")!.click();
+    expect(query()).toMatch(/补正C$/);
+    expect(root.querySelector("b")).toBeNull();
+    expect(root.textContent).not.toContain("测试触发");
   });
 
-  it("requires an explicit nonreplaceable slot and a matching binding for fixed skills", async () => {
-    const view = mount(weapon(second), [mechanic()]);
-    await view.open();
-    expect(view.root.querySelector("[data-state=fixed]")?.textContent).toContain("固定战技");
-    expect(view.root.querySelector(".mechanic-links__ashes")).toBeNull();
+  it.each(["wrong member", "missing Ash", "no records"])("keeps the article slot unknown for %s", async issue => {
+    const { read, root } = mount(mechanic(), [weapon(), weapon(second)]);
+    read.mockImplementation(async (id, _, { kind }) => {
+      const page = links(id, kind);
+      if (id === first && kind === "ash_compatible") {
+        if (issue === "wrong member") page.items[0]!.bindings[0]!.weapon_id = second;
+        if (issue === "missing Ash") page.items[0]!.bindings[0]!.ash_id = null;
+        if (issue === "no records") throw new Error();
+      }
+      return page;
+    });
+    await settle();
+    expect(root.querySelector("[data-state=unknown]")?.textContent).toBe("暂不确定能否更换战技。");
+    expect(root.querySelector(".mechanic-links__ashes")).toBeNull();
+    expect(root.querySelector("[data-state=fixed]")).not.toBeNull();
   });
 
-  it("leaves the slot unknown when the matching member, compatible Ash or source is missing", async () => {
-    for (const issue of ["wrong member", "missing Ash", "no records"]) {
-      const { read, root, open } = mount(weapon(), [mechanic()]);
-      read.mockImplementation(async (id, _, { kind }) => {
-        const page = links(id, kind);
-        if (kind === "ash_compatible") {
-          if (issue === "wrong member") page.items[0]!.bindings[0]!.weapon_id = second;
-          if (issue === "missing Ash") page.items[0]!.bindings[0]!.ash_id = null;
-          if (issue === "no records") throw new Error();
-        }
-        return page;
-      });
-      await open();
-      expect(root.querySelector("[data-state=unknown]")?.textContent).toContain("未知");
-      expect(root.querySelector(".mechanic-links__ashes")).toBeNull();
-    }
-  });
-
-  it("hides unverified links when capabilities, build, source or context do not match", async () => {
-    const denied = mount(weapon(), [mechanic()], undefined, false);
-    const mod = mount(weapon(), [mechanic()], undefined, true, "convergence");
-    const closed = mount(weapon(), [mechanic()]);
+  it("does not request examples without capabilities or a verified live base game rule", async () => {
+    const closed = mount(mechanic(), []);
     closed.abort.abort();
-    const invalid = mount(weapon(first, { ...stat, context: "pvp" }), [mechanic()]);
-    const missing = mount(weapon(first, { ...stat, source_refs: [] }), [mechanic()]);
     const wrongRule = mechanic();
     wrongRule.sections[0]!.source_refs[0]!.kind = "opinion";
     const other = mechanic();
     other.sections[0]!.data!.dataset_id = "convergence";
-    const blocked = [wrongRule, other, { ...mechanic(), build_id: "new-build" }, { ...mechanic(), data_version: "other" }]
-      .map(page => mount(weapon(), [page]));
-    await new Promise(resolve => setTimeout(resolve, 0));
-    for (const view of [denied, mod, closed, invalid, missing]) expect(view.load).not.toHaveBeenCalled();
-    for (const view of blocked) {
-      expect(view.load).toHaveBeenCalledOnce();
-      expect(view.root.querySelector(".mechanic-links")).toBeNull();
-      expect(view.read).not.toHaveBeenCalled();
+    const blank = mechanic();
+    blank.sections[0]!.data!.rules = [{ trigger: "测试触发", effect: " " }];
+    const views = [
+      closed, mount(mechanic(), [], undefined, false), mount(mechanic(), [], undefined, true, "convergence"),
+      mount(wrongRule, []), mount(other, []), mount(blank, []),
+    ];
+    await settle();
+    for (const { load, read, root } of views) {
+      expect(load).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+      expect(root.querySelector(".mechanic-links, .mechanic-links__search")).toBeNull();
+    }
+  });
+
+  it("rejects examples from a different edition or without verified shared stats", async () => {
+    const invalid = [
+      weapon(first, { ...stat, context: "pvp" }), weapon(first, { ...stat, source_refs: [] }),
+      { ...weapon(), build_id: "new-build" }, { ...weapon(), data_version: "other" },
+    ];
+    for (const context of [{ context: "pvp" }, { game_version: "1.10" }, { affinity: "heavy" }, { upgrade_level: 1 }]) {
+      const mismatched = weapon();
+      Object.assign(mismatched.sections[0]!.context, context);
+      invalid.push(mismatched);
+    }
+    const missing = weapon();
+    missing.sections[0]!.context = {};
+    invalid.push(missing);
+    for (const entry of invalid) {
+      const { root, read } = mount(mechanic(), [entry, weapon(second)]);
+      await settle();
+      expect(read.mock.calls.map(([id]) => id)).toEqual([second, second]);
+      expect(root.querySelectorAll(".mechanic-links__example")).toHaveLength(1);
+      expect(root.querySelector("[data-state=fixed]")).not.toBeNull();
     }
   });
 

@@ -237,6 +237,24 @@ def test_existing_entity_projection_routes_to_typed_sections(
     assert detail.data_version == "sha256:" + "a" * 64
 
 
+@pytest.mark.parametrize(("build", "members", "linked"), [
+    ("fixture-build", frozenset({"er:fixture:1"}), True),
+    ("fixture-build", frozenset({"er:fixture:2"}), False),
+    ("fixture-build", frozenset(), False),
+    ("fixture-build", None, True),
+    ("old-build", frozenset(), True),
+])
+def test_crafting_link_requires_a_known_empty_result_to_be_omitted(build, members, linked):
+    fake = _response("material")
+    fake.repository.build_id = build
+    fake.repository.crafting_members = members
+    fake.api_prefix = "/datasets/fixture"
+    detail = EntryDetailService(fake).get_detail("er:fixture:1")
+    path = "/datasets/fixture/v1/entries/er%3Afixture%3A1"
+    assert detail.links.crafting == (path + "/crafting" if linked else None)
+    assert detail.links.relations == path + "/relations"
+
+
 def test_existing_numeric_and_boolean_values_are_not_treated_as_missing() -> None:
     fake = _response(
         "weapon",
@@ -405,6 +423,74 @@ def test_aliases_exclude_formal_names_and_normalized_duplicates() -> None:
     )
 
     assert values == ("别称", "月之剑")
+
+
+def test_linked_evidence_preserves_missing_chunks_and_individual_fallback() -> None:
+    fake = _response("weapon")
+    service = EntryDetailService(fake)
+    rows = [{"chunk_id": "first"}, {}, {"chunk_id": "empty"}, {"chunk_id": "first"}]
+    linked = ({"entity_id": "related"},)
+    calls = []
+
+    def batch(keys, *, limit):
+        assert list(keys) == ["first", "empty", "first"] and limit == 12
+        return {"first": linked, "empty": ()}
+
+    def single(key, *, limit):
+        calls.append(key)
+        assert limit == 12
+        if key == "empty":
+            raise ValueError("unavailable")
+        return linked
+
+    fake.repository.entities_for_chunk = single
+    fake.repository.entities_for_chunks = batch
+    assert list(service._linked_evidence_rows(rows)) == [linked, (), (), linked]
+    assert not calls
+
+    def unavailable(keys, *, limit):
+        raise ValueError("unavailable")
+
+    fake.repository.entities_for_chunks = unavailable
+    assert list(service._linked_evidence_rows(rows)) == [linked, (), (), linked]
+    assert calls == ["first", "empty"]
+
+
+def test_evidence_validates_each_row_once_before_display_reordering(monkeypatch) -> None:
+    from elden_rag.domain.entry_detail import EntryIdentity
+
+    fake = _response("weapon")
+    service = EntryDetailService(fake)
+    request = EntryDetailRequest(entity_id="er:fixture:1")
+    entry = EntryIdentity(entity_id=request.entity_id, entity_type="weapon", subcategory="weapon",
+                          detail_kind="weapon", name_en="Fixture Entry", name_zh="测试词条")
+    rows = [
+        {"evidence_id": key, "evidence_type": "chunk", "text": text,
+         "source_refs": [{"source_id": "shared", "usage_restrictions": key}]}
+        for key, text in (("a", "Fixture Entry\nSame prose."), ("b", "测试词条\n同文"),
+                          ("c", "Fixture Entry\nSame prose."))
+    ]
+    read = service._source_refs
+    calls = []
+
+    def tracked(row):
+        calls.append(row["evidence_id"])
+        return read(row)
+
+    monkeypatch.setattr(service, "_source_refs", tracked)
+    section = service._evidence_section(request, rows, entry, response_build_id=fake.build_id)
+    assert [ref.usage_restrictions for ref in section.source_refs] == ["a", "b", "c"]
+    assert section.data is not None
+    assert [item.merged_evidence_count for item in section.data.items] == [1, 2]
+    assert [ref.usage_restrictions for item in section.data.items for ref in item.source_refs] == ["b", "a", "c"]
+    assert calls == ["a", "b", "c"]
+
+    fake.repository.public_only = True
+    calls.clear()
+    public = service._evidence_section(request, rows, entry, response_build_id=fake.build_id)
+    assert not calls
+    assert [ref.source_id for ref in public.source_refs] == ["release:fixture-release"]
+    assert public.data is not None and all(not item.source_refs for item in public.data.items)
 
 
 def test_evidence_explains_owner_language_source_and_navigation() -> None:

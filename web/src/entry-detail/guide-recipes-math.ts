@@ -74,10 +74,11 @@ export function fixedRecipe(entry: EntryIdentity, edges: GuideLink[]): Ingredien
   return rows.every((row, index) => row.position === index) ? rows : null;
 }
 
-export function batchTotals(rows: Ingredient[], target: string) {
+export function batchTotals(rows: readonly Pick<Ingredient, "input" | "output">[], target: string) {
   const wanted = Number(target);
   if (!rows.length || !/^\d+$/.test(target) || !positive(wanted)) return null;
   const output = rows[0]!.output;
+  if (!positive(output) || rows.some(row => row.output !== output || !positive(row.input))) return null;
   const batches = Math.floor((wanted - 1) / output) + 1;
   const produced = output * batches;
   const required = rows.map(row => row.input * batches);

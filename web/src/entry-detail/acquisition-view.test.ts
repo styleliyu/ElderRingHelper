@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { DetailSection } from "../api/types";
 import { setLocale } from "../i18n";
-import { acquisitionLocationLabel, renderPublicAcquisitionSection, revealAcquisition } from "./acquisition-view";
+import { acquisitionLocationLabel, isActionableAcquisitionRecord, renderPublicAcquisitionSection, revealAcquisition, trackerRegion } from "./acquisition-view";
 
 afterEach(() => setLocale("zh", false));
 
@@ -12,6 +12,96 @@ function acquisition(records: unknown[]): DetailSection {
 function render(records: unknown[], dataset = "eldenring") {
   return renderPublicAcquisitionSection(acquisition(records), dataset);
 }
+
+it.each(["zh", "en"] as const)("only labels verified dialogue rewards (%s)", locale => {
+  setLocale(locale, false);
+  const record = { acquisition_type: "quest_reward", region: "Caelid" };
+  const label = locale === "zh" ? "对话奖励" : "Dialogue reward";
+  const title = (row: object) => render([row]).querySelector(".acquisition-card strong")?.textContent;
+  expect(title({ ...record, via_dialogue: true })).toBe(label);
+  expect(title(record)).not.toBe(label);
+  expect(title({ ...record, via_dialogue: "true" })).not.toBe(label);
+  expect(title({ ...record, acquisition_type: "pickup", via_dialogue: true })).not.toBe(label);
+});
+
+it.each(["zh", "en"] as const)("only identifies an NPC drop from the verified acquisition (%s)", locale => {
+  setLocale(locale, false);
+  const row = { acquisition_type: "enemy_drop", region: "Limgrave", via_npc: true };
+  const text = locale === "zh" ? "NPC 掉落" : "NPC drop";
+  const title = (item: object) => render([item]).querySelector(".acquisition-card strong")?.textContent;
+  expect(title(row)).toBe(text);
+  expect(title({ ...row, via_npc: "true" })).not.toBe(text);
+  expect(title({ ...row, acquisition_type: "pickup" })).not.toBe(text);
+  expect(title({ ...row, via_npc: undefined })).toBe(locale === "zh" ? "敌人掉落" : "Enemy Drop");
+});
+
+describe("guide-derived quest regions", () => {
+  const guide = {
+    acquisition_id: "er:quest-acquisition:demo.s99.a1", acquisition_type: "quest_reward",
+    region: "Lake District", region_zh: "湖区", earliest_stage: "er:quest:demo:stage:s99",
+    source_entity_id: "er:npc:20", source_refs: [
+      { source_id: "er_quest_tracker", kind: "fact" }, { source_id: "p9_full_mapping", kind: "fact" },
+    ],
+  };
+
+  it.each(["zh", "en"] as const)("points to the exact step before showing a tracker region (%s)", locale => {
+    setLocale(locale, false);
+    const root = render([guide, ...Array.from({ length: 5 }, (_, i) => ({
+      acquisition_type: "pickup", location: `Place ${i}`,
+    }))]);
+    const card = revealAcquisition(root, guide.acquisition_id)!;
+    const zh = locale === "zh";
+    const label = zh ? "支线获取线索" : "Quest clues";
+    expect(card.querySelector("strong")?.textContent).toBe(label);
+    expect(root.querySelector("option[value=quest_reward]")?.textContent).toContain(label);
+    expect(card.querySelector(".acquisition-caveat")?.textContent)
+      .toContain(zh ? "攻略关联地区 · 湖区" : "Guide region · Lake District");
+    expect(card.querySelector("a")?.getAttribute("href"))
+      .toBe("#/entry/er%3Anpc%3A20?anchor=quest-stage-er%3Aquest%3Ademo%3Astage%3As99");
+    expect(card.querySelector("a")?.textContent).toContain(zh ? "查看步骤" : "quest step");
+    expect(card.textContent).not.toMatch(/奖励|reward|99|具体位置待确认/i);
+    expect(card.textContent).toContain("mhogeveen");
+  });
+
+  it.each(["zh", "en"] as const)("keeps the tracker step and caveat when a conflicting region is withheld (%s)", locale => {
+    setLocale(locale, false);
+    const root = render([{ ...guide, region: null, region_zh: null }]);
+    const card = revealAcquisition(root, guide.acquisition_id)!;
+    const zh = locale === "zh";
+    expect(card.querySelector("strong")?.textContent).toBe(zh ? "支线获取线索" : "Quest clues");
+    expect(card.querySelector(".acquisition-caveat")?.textContent)
+      .toBe(zh ? "地点待核实，请查看步骤说明。" : "Location unconfirmed. Check the quest step.");
+    expect(card.querySelector("a")?.getAttribute("href"))
+      .toBe("#/entry/er%3Anpc%3A20?anchor=quest-stage-er%3Aquest%3Ademo%3Astage%3As99");
+    expect(card.textContent).not.toMatch(/奖励|reward|99|攻略关联地区|Guide region/i);
+    expect(card.textContent).toContain("mhogeveen");
+  });
+
+  it("does not downgrade a specific location, another dataset, or evidence outside the tracker mapping", () => {
+    for (const [record, dataset] of [
+      [{ ...guide, location: "North gate", location_zh: "北门" }, "eldenring"],
+      [{ ...guide, acquisition_id: "p10-placement:sample" }, "eldenring"],
+      [{ ...guide, source_refs: [guide.source_refs[0]] }, "eldenring"],
+      [{ ...guide, source_refs: [guide.source_refs[0], { ...guide.source_refs[1], kind: "opinion" }] }, "eldenring"],
+      [guide, "convergence"],
+    ] as const) {
+      const root = render([record], dataset);
+      expect(root.textContent).not.toContain("攻略关联地区");
+      expect(root.textContent).toContain("任务奖励");
+      if ("location" in record) expect(root.textContent).toContain("湖区 · 北门");
+    }
+  });
+
+  it("uses only matching catalog region names for Chinese-only tracker zones in English", () => {
+    setLocale("en", false);
+    const zone = (region: string) => trackerRegion({ ...guide, region, region_zh: null });
+    expect(zone("湖之利耶尼亚")).toBe("Liurnia of the Lakes");
+    expect(zone("逐渐崩毁的法姆·亚兹拉")).toBe("Crumbling Farum Azula");
+    expect(zone("王城罗德尔")).toBe("Leyndell, Royal Capital");
+    expect(zone("王城罗德尔外城的一处商铺")).toBe("王城罗德尔外城的一处商铺");
+    expect(zone("支线奖励")).toBe("支线奖励");
+  });
+});
 
 const source = { source_id: "local_regulation", game_version: "1.1", revision: "r1" };
 const bare = {
@@ -103,6 +193,58 @@ describe("shop rows and route identity", () => {
   });
 });
 
+describe("unlocated shop menus", () => {
+  const rows = [2, 12, 22, 32].map(n => ({
+    acquisition_type: "merchant", acquisition_id: `er-ap:7770457:${900000 + n}:er:goods:7010`,
+    unconfirmed_merchant: true, source_refs: [{ source_id: "local_regulation", revision: "r1", game_version: "1.2" }],
+  }));
+
+  it.each(["zh", "en"] as const)("retains every menu target under one notice after located offers (%s)", locale => {
+    setLocale(locale, false);
+    const root = render([...rows, located]);
+    expect(root.querySelectorAll(".acquisition-card")).toHaveLength(2);
+    expect(root.querySelector(".acquisition-card")).toBe(revealAcquisition(root, located.acquisition_id));
+    const notice = revealAcquisition(root, rows[0]!.acquisition_id)!;
+    expect(notice.querySelector("strong")?.textContent).toBe(locale === "zh" ? "待核商店菜单" : "Unverified shop menu");
+    expect(notice.textContent).not.toMatch(/条待核记录|unverified records/);
+    expect(notice.textContent).toContain(locale === "zh" ? "商人与出售地点待确认" : "Merchant and location unconfirmed");
+    expect(notice.querySelector(".acquisition-price, .acquisition-location-links")).toBeNull();
+    expect(JSON.parse(notice.dataset.acquisitionIds!)).toEqual(rows.map(row => row.acquisition_id));
+    for (const row of rows) {
+      expect(isActionableAcquisitionRecord(row)).toBe(false);
+      expect(revealAcquisition(root, row.acquisition_id)).toBe(notice);
+    }
+  });
+
+  it("does not merge distinct sources, members or game versions", () => {
+    const row = rows[0]!;
+    const root = render([row, { ...rows[1], game_version: "1.3" },
+      { ...row, acquisition_id: "er-ap:7770459:900002:er:goods:7010" },
+      { ...row, acquisition_id: "er-ap:7770457:900002:er:goods:7030" },
+      { ...rows[2], source_refs: [{ ...row.source_refs[0], revision: "r2" }] }]);
+    expect(root.querySelectorAll(".acquisition-card")).toHaveLength(5);
+  });
+
+  it("ignores unsupported rows and filters unverified menus separately from purchases", () => {
+    const row = rows[0]!;
+    expect(render([row], "convergence").querySelector(".acquisition-card")).toBeNull();
+    expect(render([{ ...row, unconfirmed_merchant: "true" }, { ...row, source_refs: [] },
+      { ...row, acquisition_id: "p10-shop:900002:er:goods:7010" }, { ...row, acquisition_type: "pickup" },
+    ]).querySelector(".acquisition-card")).toBeNull();
+    const root = render([...rows, located, ...Array(4).fill({ acquisition_type: "pickup", location: "Place" })]);
+    expect(root.querySelector('option[value="merchant"]')?.textContent).toBe("商人购买");
+    expect(root.querySelector('option[value="pending_menu"]')?.textContent).toBe("待核菜单");
+    const filter = root.querySelector("select")!;
+    expect(filter.textContent).not.toMatch(/[（）\d]/);
+    filter.value = "merchant";
+    filter.dispatchEvent(new Event("change"));
+    expect(root.querySelectorAll(".acquisition-card")).toHaveLength(1);
+    expect(root.textContent).not.toContain("待核商店菜单");
+    expect(revealAcquisition(root, rows[3]!.acquisition_id)?.textContent).toContain("待核商店菜单");
+    expect(filter.value).toBe("");
+  });
+});
+
 describe("reading acquisition routes", () => {
   it("lets an exact ID reveal a filtered, collapsed route without guessing a missing target", () => {
     const pickups = Array.from({ length: 7 }, (_, i) => ({
@@ -112,6 +254,7 @@ describe("reading acquisition routes", () => {
     const filter = root.querySelector("select")!;
     const more = root.querySelector<HTMLButtonElement>(".acquisition-more-toggle")!;
     expect(root.querySelectorAll(".acquisition-card")).toHaveLength(5);
+    expect(more.textContent).toBe("展开更多获取记录");
     filter.value = "merchant";
     filter.dispatchEvent(new Event("change"));
     expect(more.hidden).toBe(true);
@@ -181,7 +324,8 @@ describe("reading acquisition routes", () => {
     const root = renderPublicAcquisitionSection(acquisition([drop, second, qualified, located]), "eldenring", [restricted]);
     const combined = root.querySelector(".acquisition-card--aggregated");
     expect(root.querySelectorAll(".acquisition-card")).toHaveLength(3);
-    expect(root.textContent).toContain("2 条掉落线索");
+    expect(root.querySelector(".acquisition-aggregate-summary")?.textContent).toBe("距离按直线估算。");
+    expect(combined?.textContent).not.toContain("2 处");
     expect(root.textContent).not.toContain("不可见敌人");
     expect(combined?.textContent).toContain("30–50 米");
     expect(combined?.textContent).toContain("drops.example");
@@ -192,12 +336,15 @@ describe("reading acquisition routes", () => {
     expect(blocked.querySelector(".acquisition-card")).toBeNull();
   });
 
-  it("keeps a multi-site route addressable once and counts distinct references", () => {
+  it("keeps a multi-site route addressable with distances instead of record totals", () => {
     const first = { acquisition_type: "enemy_drop", location: "距赐福「甲」约 11 米", acquisition_id: "route-1" };
     const both = { ...first, location: `${first.location}；距赐福「乙」约 12 米`, acquisition_id: "route-2" };
     const root = render([first, both]);
-    expect(root.textContent).toContain("2 条掉落线索，分布在 2 处赐福附近");
+    expect(root.textContent).not.toMatch(/条掉落线索|处赐福附近/);
+    expect(root.querySelectorAll(".acquisition-card")).toHaveLength(2);
     const target = revealAcquisition(root, "route-2");
+    expect(target?.textContent).toContain("11 米");
+    expect(target?.textContent).toContain("12 米");
     expect(target?.textContent).toContain("甲");
     expect(target?.textContent).toContain("乙");
   });

@@ -37,9 +37,15 @@ it("routes a bare visit through the Wiki home, then mounts search on submit", as
   expect(location.hash).toBe("#/home");
   expect(document.querySelector(".brand")?.getAttribute("href")).toBe("#/home");
   expect(document.querySelector("h1")?.textContent).toBe("艾尔登法环");
-  expect(document.querySelector<HTMLAnchorElement>('.wiki-home a[href*="category=weapons"]')?.textContent).toContain("4");
+  expect(document.querySelector(".wiki-home__edition p")?.textContent).toBe("原版图鉴 · 1.17.1");
+  expect(document.querySelector('.wiki-home__edition button[aria-haspopup="dialog"]')?.textContent).toBe("收录范围");
+  expect(document.querySelector('.wiki-home a[href="#/search?category=weapons"]')?.textContent).toBe("武器");
+  expect(document.querySelector(".wiki-home__directory li small")).toBeNull();
   expect(document.querySelector('.wiki-home a[href*="category=armor"]')).toBeNull();
   const input = document.querySelector<HTMLInputElement>(".wiki-home input")!;
+  expect(input.form?.getAttribute("role")).toBe("search");
+  expect(input.getAttribute("aria-keyshortcuts")).toBe("/");
+  expect(input.form?.querySelector("kbd")?.getAttribute("aria-hidden")).toBe("true");
   document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
   expect(document.activeElement).toBe(input);
   input.value = "Moon +12";
@@ -47,6 +53,419 @@ it("routes a bare visit through the Wiki home, then mounts search on submit", as
   expect(location.hash).toBe("#/search?q=Moon+%2B12");
   expect(document.querySelector(".wiki-home")).toBeNull();
   await vi.waitFor(() => expect(document.querySelector(".result-link")).not.toBeNull());
+});
+
+function follow(source: Element, options: MouseEventInit = {}) {
+  document.body.addEventListener("click", event => event.preventDefault(), { once: true });
+  source.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...options }));
+}
+
+it("keeps links inside nested dialogs out of the home history entry", () => {
+  history.replaceState({ p10Navigation: 7 }, "", "/ui/#/home");
+  dispose = mountHome(document.body, new ApiClient({ mode: "fixture" }), [choice], [choice.id], vi.fn());
+  const directory = document.querySelector(".wiki-home__directory")!;
+  follow(directory.querySelector("a")!);
+  const saved = history.state;
+  const dialog = document.createElement("dialog");
+  dialog.open = true;
+  dialog.innerHTML = '<a class="icon-lookup__entry" href="#/entry/er%3Aweapon%3A5"><span>刀</span></a>';
+  directory.append(dialog);
+  follow(dialog.querySelector("span")!);
+  expect(history.state).toEqual(saved);
+});
+
+it("keeps map and catalog links in order and allows browsing a category missing from one library's summary", () => {
+  const mod = { ...choice, id: "convergence", catalog_summary: undefined };
+  const base = { ...choice, capabilities: { map_routes: true } };
+  const ids = [base.id, mod.id];
+  dispose = mountHome(document.body, new ApiClient({ mode: "fixture" }), [base, mod], ids, vi.fn());
+  const section = document.querySelector(".wiki-home__directory")!;
+  expect([...section.querySelectorAll(".wiki-home__line a")].map(a => a.getAttribute("href")))
+    .toEqual([selectionHref(base.id, ids, "#/map"), "#/search"]);
+  expect(section.querySelector('a[href*="category=weapons"]')?.textContent).toBe("武器");
+  expect(section.querySelector('a[href*="category=armor"]')?.textContent).toBe("防具");
+  expect(section.querySelector("li small")).toBeNull();
+  expect(document.querySelector(".wiki-home__edition p")?.textContent).not.toContain("篇词条");
+});
+
+it("shows the selected library names without adding their catalog sizes or reserving an empty edition row", () => {
+  const books = [choice, { ...choice, id: "convergence", label: "法魂" }];
+  const ids = books.map(book => book.id);
+  const api = new ApiClient({ mode: "fixture" });
+  dispose = mountHome(document.body, api, books, ids, vi.fn());
+  expect(document.querySelector(".wiki-home__edition p")?.textContent).toBe("游戏原版 · 法魂");
+  expect(document.querySelector('.wiki-home a[href*="category=weapons"]')?.textContent).toBe("武器");
+  expect(document.querySelector('.wiki-home a[href*="category=armor"]')).toBeNull();
+  dispose();
+  document.body.replaceChildren();
+  dispose = mountHome(document.body, api, [{ ...choice, available: false }], [choice.id], vi.fn());
+  expect(document.querySelector(".wiki-home__intro h1")?.textContent).toBe("交界地手记");
+  expect(document.querySelector(".wiki-home__edition")).toBeNull();
+});
+
+it("restores the original home link even when a dialog offers the same destination first", async () => {
+  const api = new ApiClient({ mode: "fixture" });
+  const mount = () => {
+    dispose = mountHome(document.body, api, [choice], [choice.id], vi.fn());
+    return document.querySelector<HTMLAnchorElement>('.wiki-home__directory a[href*="category=weapons"]')!;
+  };
+  follow(mount());
+  dispose?.();
+  document.body.replaceChildren();
+  const link = mount();
+  const panel = document.createElement("div");
+  panel.setAttribute("role", "dialog");
+  panel.append(link.cloneNode(true));
+  link.before(panel);
+  await Promise.resolve();
+  expect(document.activeElement).toBe(link);
+});
+
+it.each(["none", "wheel", "touchstart", "keydown", "scroll"])(
+  "keeps the category in place as recent reading arrives unless the user intervenes (%s)", async action => {
+    history.replaceState({ p10Navigation: 9 }, "", "/ui/#/home");
+    const api = new ApiClient({ mode: "fixture" });
+    const mount = () => {
+      dispose = mountHome(document.body, api, [choice], [choice.id], vi.fn());
+      const link = document.querySelector<HTMLAnchorElement>('a[href*="category=weapons"]')!;
+      vi.spyOn(link, "getBoundingClientRect").mockImplementation(() => {
+        const y = document.querySelector(".wiki-home__recent a") ? 545 : 400;
+        return new DOMRect(0, y - window.scrollY, 120, 52);
+      });
+      return link;
+    };
+    vi.stubGlobal("scrollY", 230);
+    const source = mount().querySelector(".entry-sigil")!;
+    follow(source, { ctrlKey: true });
+    expect(history.state).toEqual({ p10Navigation: 9 });
+    follow(source);
+    expect(history.state.p10Navigation).toBe(9);
+    expect(location.hash).toBe("#/home");
+    dispose?.();
+    document.body.replaceChildren();
+
+    const detail = fixtureEntryDetail("er:weapon:dark-moon-greatsword");
+    recordVisit(choice.id, detail, new URLSearchParams());
+    let finish!: (data: Map<string, EntrySummaryItem>) => void;
+    vi.spyOn(api, "entrySummaries").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    vi.stubGlobal("scrollY", 0);
+    vi.stubGlobal("scrollTo", ({ top }: ScrollToOptions) => vi.stubGlobal("scrollY", top));
+    const target = mount();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(target);
+    expect(target.getBoundingClientRect().top).toBe(170);
+    window.dispatchEvent(new Event("scroll"));
+    const input = document.querySelector<HTMLInputElement>("[name=query]")!;
+    if (action !== "none") {
+      if (action === "scroll") vi.stubGlobal("scrollY", 70);
+      window.dispatchEvent(new Event(action));
+      input.focus();
+    }
+    const id = detail.entry.entity_id;
+    finish(new Map([[id, { entity_id: id, entity_type: "weapon", name_zh: "暗月大剑" }]]));
+    await vi.waitFor(() => expect(document.querySelector(".wiki-home__recent a")).not.toBeNull());
+    expect(document.activeElement).toBe(action === "none" ? target : input);
+    expect(window.scrollY).toBe(action === "none" ? 375 : action === "scroll" ? 70 : 230);
+  },
+);
+
+it.each(["click", "no click", "pointercancel", "blur", "unmount"])(
+  "keeps the directory stable while holding a link until %s", async end => {
+    const api = new ApiClient({ mode: "fixture" });
+    const detail = fixtureEntryDetail("er:weapon:dark-moon-greatsword");
+    recordVisit(choice.id, detail, new URLSearchParams());
+    const entry = detail.entry;
+    vi.spyOn(api, "entrySummaries").mockResolvedValue(new Map([[entry.entity_id, entry]]));
+    const edition = { dataset_id: "eldenring", build_id: detail.build_id } as const;
+    vi.spyOn(api, "wikiCollections").mockResolvedValue({ ...edition, items: [] });
+    vi.spyOn(api, "wikiTopics").mockResolvedValue({ ...edition, items: [
+      { id: "remembrances", availability: "available", total: 2, article_total: 4, relation_total: 4 },
+    ] });
+    const book = { ...choice, capabilities: { wiki_topics: true } };
+    dispose = mountHome(document.body, api, [book], [book.id], vi.fn());
+    const all = document.querySelector<HTMLAnchorElement>('.wiki-home__directory a[href="#/search"]')!;
+    const loaded = () => document.querySelectorAll(".wiki-home__recent button, .home-topic");
+    const pointer = (type: string) => all.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, isPrimary: true, pointerId: 7,
+    }));
+    pointer("pointerdown");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(loaded()).toHaveLength(0);
+    if (end === "click") {
+      pointer("pointerup");
+      await Promise.resolve();
+      expect(loaded()).toHaveLength(0);
+      follow(all, { detail: 1 });
+      expect(history.state.homeView.key).toContain("#/search");
+    } else if (end === "no click") {
+      vi.useFakeTimers();
+      try {
+        pointer("pointerup");
+        pointer("pointerdown");
+        vi.runOnlyPendingTimers();
+        expect(loaded()).toHaveLength(0);
+        pointer("pointerup");
+        vi.runOnlyPendingTimers();
+      } finally {
+        vi.useRealTimers();
+      }
+    } else if (end === "unmount") {
+      dispose();
+      follow(all);
+    } else {
+      window.dispatchEvent(new Event(end));
+    }
+    await Promise.resolve();
+    expect([...loaded()].map(node => node.className)).toEqual(
+      end === "unmount" ? [] : ["recent-more", "recent-clear", "home-topic"],
+    );
+    expect(recentVisits()).toHaveLength(1);
+  },
+);
+
+function openRecentControls() {
+  const manage = document.querySelector<HTMLButtonElement>(".wiki-home__recent .recent-more")!;
+  const clear = document.querySelector<HTMLButtonElement>(".wiki-home__recent .recent-clear")!;
+  expect(manage.getAttribute("aria-expanded")).toBe("false");
+  expect(clear.closest("[hidden]")).not.toBeNull();
+  manage.click();
+  expect(manage.getAttribute("aria-expanded")).toBe("true");
+  expect(clear.closest("[hidden]")).toBeNull();
+  return clear;
+}
+
+it.each(["pointer", "keyboard"])("rejects a retargeted clear but accepts deliberate %s activation", async method => {
+  const { id, detail, mount, links } = recentHome();
+  recordVisit(choice.id, detail, new URLSearchParams());
+  mount();
+  await vi.waitFor(() => expect(links()).toHaveLength(1));
+  const clear = openRecentControls();
+  expect(recentVisits().map(v => v.id)).toEqual([id]);
+  const all = document.querySelector<HTMLAnchorElement>('.wiki-home__directory a[href="#/search"]')!;
+  const press = (target: HTMLElement) => {
+    for (const type of ["pointerdown", "pointerup"]) {
+      target.dispatchEvent(new PointerEvent(type, { bubbles: true, isPrimary: true, pointerId: 1 }));
+    }
+  };
+  press(all);
+  clear.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  clear.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+  expect(recentVisits().map(v => v.id)).toEqual([id]);
+  expect(clear.isConnected).toBe(true);
+  if (method === "pointer") {
+    press(clear);
+    clear.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+  } else clear.click();
+  expect(recentVisits()).toHaveLength(0);
+  expect(document.activeElement).toBe(document.querySelector(".wiki-home__query input"));
+});
+
+it.each(["en", "zh", "other library"])("restores a category across language changes only in the same scope (%s)", async mode => {
+  const mount = (book = choice) => {
+    dispose?.();
+    document.body.replaceChildren();
+    const api = new ApiClient({ mode: "fixture", datasetId: book.id });
+    dispose = mountHome(document.body, api, [book], [book.id], vi.fn());
+    return document.querySelector<HTMLAnchorElement>('.wiki-home__directory a[href*="category=weapons"]')!;
+  };
+  setLocale(mode === "zh" ? "en" : "zh", false);
+  history.replaceState(null, "", mode === "zh" ? "/ui/?lang=en#/home" : "/ui/#/home");
+  follow(mount());
+  setLocale(mode === "en" ? "en" : "zh", false);
+  const query = mode === "other library" ? "?dataset=convergence" : mode === "en" ? "?lang=en" : "";
+  history.replaceState(history.state, "", "/ui/" + query + "#/home");
+  const category = mount(mode === "other library" ? { ...choice, id: "convergence" } : choice);
+  await Promise.resolve();
+  expect(category.textContent).toBe(mode === "en" ? "Weapons" : "武器");
+  if (mode === "en") expect(document.querySelector(".wiki-home__edition p")?.textContent).toBe("Base game · 1.17.1");
+  expect(document.activeElement).toBe(mode === "other library" ? document.body : category);
+});
+
+function topicHome() {
+  const api = new ApiClient({ mode: "fixture" });
+  const enabled = { ...choice, capabilities: { wiki_topics: true } };
+  const edition = { dataset_id: "eldenring", build_id: "base" } as const;
+  vi.spyOn(api, "wikiCollections").mockResolvedValue({ ...edition, items: [] });
+  vi.spyOn(api, "wikiTopics").mockResolvedValue({ ...edition, items: [
+    { id: "remembrances", availability: "available", total: 2, article_total: 4, relation_total: 4 },
+  ] });
+  return { api, enabled };
+}
+
+it("keeps a playstyle page and its focused tile on return only in the same edition", async () => {
+  history.replaceState({ p10Navigation: 7 }, "", "/ui/#/home");
+  const { api, enabled } = topicHome();
+  const slugs = ["shield-offense", "whip-tricks", "katanas", "twinblades", "storm-skills"];
+  const items = slugs.map((slug, i) => ({
+    slug, title: slug, title_en: slug, lead: "导读", lead_en: "Guide", target: 0,
+    chapters: [{ label: "起点", label_en: "Start", blurb: "入口", blurb_en: "Intro", entries: ["er:weapon:" + i] }],
+  }));
+  const group = () => document.querySelector<HTMLSelectElement>(".topic-picks__select")!;
+  const tiles = () => [...document.querySelectorAll<HTMLAnchorElement>(".topic-picks__list a")];
+  const titles = () => tiles().map(a => a.querySelector("h3")!.textContent);
+  const mount = async (build_id: string) => {
+    dispose?.();
+    document.body.replaceChildren();
+    vi.mocked(api.wikiCollections).mockResolvedValue({ dataset_id: "eldenring", build_id, items });
+    vi.mocked(api.wikiTopics).mockResolvedValue({ dataset_id: "eldenring", build_id, items: [] });
+    dispose = mountHome(document.body, api, [enabled], [enabled.id], vi.fn());
+    await vi.waitFor(() => expect(group()).not.toBeNull());
+  };
+  await mount("one");
+  expect(titles()).toEqual(["shield-offense", "storm-skills"]);
+  expect(document.querySelector<HTMLAnchorElement>(".topic-picks__title a")!.hash).toBe("#/topic/collections");
+  group().value = "melee";
+  group().dispatchEvent(new Event("change"));
+  expect(titles()).toEqual(slugs.slice(0, 3));
+  expect(document.querySelector<HTMLAnchorElement>(".topic-picks__title a")!.hash).toBe("#/topic/collections?group=melee");
+  document.querySelector<HTMLButtonElement>('.topic-picks__pages [aria-label="下一页专题"]')!.click();
+  expect(titles()).toEqual(["twinblades"]);
+  expect(api.wikiCollections).toHaveBeenCalledOnce();
+  expect(api.wikiTopics).toHaveBeenCalledOnce();
+  follow(tiles()[0]!);
+  expect(history.state.p10Navigation).toBe(7);
+  await mount("one");
+  expect(group().value).toBe("melee");
+  expect(titles()).toEqual(["twinblades"]);
+  expect(document.activeElement).toBe(tiles()[0]);
+  await mount("two");
+  expect(group().value).toBe("");
+  expect(titles()).toEqual(["shield-offense", "storm-skills"]);
+});
+
+it("does not revisit a topic after scrolling back to the top and translating home", async () => {
+  const { api, enabled } = topicHome();
+  vi.spyOn(api, "datasets").mockResolvedValue({ default: choice.id, datasets: [enabled] });
+  history.replaceState({ p10Navigation: 7, homeView: { key: "#/topic/remembrances", top: 140 } }, "", "/ui/#/home");
+  vi.stubGlobal("scrollY", 0);
+  vi.stubGlobal("scrollTo", ({ top }: ScrollToOptions) => vi.stubGlobal("scrollY", top));
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return this.matches(".home-topic") ? new DOMRect(0, 840 - scrollY, 300, 60) : new DOMRect();
+  });
+  dispose = createApp(document.body, { api });
+  await vi.waitFor(() => expect(window.scrollY).toBe(700));
+  expect(document.activeElement).toBe(document.querySelector(".home-topic"));
+  window.dispatchEvent(new Event("scroll"));
+  expect(history.state.homeView.key).toBe("#/topic/remembrances");
+  vi.stubGlobal("scrollY", 0);
+  window.dispatchEvent(new Event("scroll"));
+  document.querySelector<HTMLButtonElement>(".lang-toggle")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".home-topic")?.textContent).toBe("Remembrance exchanges"));
+  expect(window.scrollY).toBe(0);
+  expect(document.activeElement).not.toBe(document.querySelector(".home-topic"));
+  expect(history.state.p10Navigation).toBe(7);
+});
+
+it("keeps a newer home destination when a delayed scroll arrives", async () => {
+  const key = "#/search?category=weapons";
+  history.replaceState({ homeView: { key, top: 0 } }, "", "/ui/#/home");
+  dispose = mountHome(document.body, new ApiClient({ mode: "fixture" }), [choice], [choice.id], vi.fn());
+  await Promise.resolve();
+  expect(document.activeElement).toBe(document.querySelector(`a[href="${key}"]`));
+  follow(document.querySelector('.wiki-home__directory a[href="#/search"]')!);
+  vi.stubGlobal("scrollY", 40);
+  window.dispatchEvent(new Event("scroll"));
+  expect(history.state.homeView.key).toBe("#/search");
+});
+
+it("waits for the original topic link after changing language and ignores a fresh home history entry", async () => {
+  history.replaceState(null, "", "/ui/#/home");
+  const { api, enabled } = topicHome();
+  const mount = async () => {
+    dispose = mountHome(document.body, api, [enabled], [choice.id], vi.fn());
+    await vi.waitFor(() => expect(document.querySelector(".home-topic")).not.toBeNull());
+    return document.querySelector<HTMLAnchorElement>(".home-topic")!;
+  };
+  const first = await mount();
+  follow(first.querySelector("h3")!);
+  const saved = history.state;
+  dispose?.();
+  document.body.replaceChildren();
+  history.replaceState(null, "", "/ui/#/home");
+  expect(await mount()).not.toBe(document.activeElement);
+  dispose?.();
+  document.body.replaceChildren();
+  setLocale("en", false);
+  history.replaceState(saved, "", "/ui/?lang=en#/home");
+  const restored = await mount();
+  expect(restored).toBe(document.activeElement);
+  expect(restored.textContent).toBe("Remembrance exchanges");
+});
+
+function recentHome() {
+  history.replaceState({ p10Navigation: 9 }, "", "/ui/#/home");
+  const api = new ApiClient({ mode: "fixture" });
+  const detail = fixtureEntryDetail("er:weapon:dark-moon-greatsword");
+  const id = detail.entry.entity_id;
+  const other = { ...choice, id: "convergence", label: "法魂" };
+  const ids = [choice.id, other.id];
+  const summaries = vi.spyOn(ApiClient.prototype, "entrySummaries").mockImplementation(async keys =>
+    new Map(keys.map(entity_id => [entity_id, { entity_id, entity_type: "weapon", name_zh: "同名", name_en: "Same" }])));
+  const mount = () => {
+    dispose?.();
+    document.body.replaceChildren();
+    dispose = mountHome(document.body, api, [choice, other], ids, vi.fn());
+  };
+  const links = () => [...document.querySelectorAll<HTMLAnchorElement>(".wiki-home__recent a")];
+  const open = async () => {
+    recordVisit(choice.id, detail, new URLSearchParams("upgrade=4"));
+    mount();
+    await vi.waitFor(() => expect(links()).toHaveLength(1));
+    const source = links()[0]!;
+    vi.spyOn(source, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 160, 180, 54));
+    follow(source.querySelector("small")!);
+    expect(history.state.p10Navigation).toBe(9);
+    return source.href;
+  };
+  return { detail, id, ids, other, summaries, open, mount, links };
+}
+
+it("restores the same library, edition and article at its new position with its latest configuration", async () => {
+  const { detail, id, ids, other, open, mount, links } = recentHome();
+  await open();
+  const latest = "context=pve&upgrade=5&affinity=heavy";
+  recordVisit(choice.id, detail, new URLSearchParams(latest + "&q=private"));
+  recordVisit(other.id, detail, new URLSearchParams("upgrade=4"));
+  recordVisit(choice.id, { ...detail, entry: { ...detail.entry, entity_id: "er:weapon:99" } }, new URLSearchParams());
+  setLocale("en", false);
+  vi.spyOn(HTMLAnchorElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 420, 180, 54));
+  const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  mount();
+  await vi.waitFor(() => expect(links()).toHaveLength(3));
+  const target = links()[2]!;
+  expect(target.getAttribute("href")).toBe(selectionHref(choice.id, ids, entryHash(id) + "?" + latest));
+  expect(document.activeElement === target).toBe(true);
+  expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ top: 260 }));
+});
+
+it.each(["edition", "owner", "article", "focus", "wheel"])(
+  "does not redirect focus or scroll when continuing a visit after a change of %s", async change => {
+    const { detail, other, open, mount, links } = recentHome();
+    const original = await open();
+    forgetVisits([choice.id]);
+    const next = change === "edition" ? { ...detail, build_id: detail.build_id + "-2" }
+      : change === "article" ? { ...detail, entry: { ...detail.entry, entity_id: "er:weapon:99" } } : detail;
+    recordVisit(change === "owner" ? other.id : choice.id, next, new URLSearchParams("upgrade=4"));
+    const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    mount();
+    if (change === "focus") document.querySelector<HTMLInputElement>("[name=query]")!.focus();
+    if (change === "wheel") window.dispatchEvent(new Event("wheel"));
+    const active = document.activeElement;
+    await vi.waitFor(() => expect(links()).toHaveLength(1));
+    if (change === "edition") expect(links()[0]!.href).toBe(original);
+    expect(document.activeElement === active).toBe(true);
+    expect(scroll).not.toHaveBeenCalled();
+  },
+);
+
+it("cannot render a second edition's configuration using the same article's current summary", async () => {
+  const { id, detail, mount, links, summaries } = recentHome();
+  const row = { owner: choice.id, id, build: detail.build_id, config: "upgrade=5" };
+  localStorage.setItem("atlas.recent", JSON.stringify([row, { ...row, build: "old", config: "upgrade=4" }]));
+  mount();
+  await vi.waitFor(() => expect(links().length).toBeGreaterThan(0));
+  expect(summaries).toHaveBeenCalledWith([id], expect.any(AbortSignal), detail.build_id);
+  expect(links().map(a => a.hash)).toEqual([entryHash(id) + "?upgrade=5"]);
 });
 
 it("shows only available topic indexes and keeps history scoped to the exact edition", async () => {
@@ -80,19 +499,24 @@ it("shows only available topic indexes and keeps history scoped to the exact edi
   expect(document.querySelector<HTMLAnchorElement>(".wiki-home__recent a")?.hash).toContain("upgrade=12&affinity=heavy");
   expect(document.querySelectorAll(".wiki-home__topics a")).toHaveLength(1);
   expect(document.querySelector<HTMLAnchorElement>(".home-topic")?.hash).toBe("#/topic/remembrances");
-  expect(document.querySelector(".home-topic")?.textContent).toContain("2 份追忆 · 4 件奖励");
+  expect(document.querySelector(".home-topic")?.textContent).toBe("追忆兑换表");
+  expect(document.querySelector(".home-topic small")).toBeNull();
   expect(document.querySelector(".wiki-home__topics")?.textContent).not.toMatch(/战灰适用与质变|米莉森/);
   expect(localStorage.getItem("atlas.recent")).not.toContain("private");
-  document.querySelector<HTMLButtonElement>(".wiki-home__recent button")!.click();
+  const clear = openRecentControls();
+  expect(recentVisits().map(v => v.id)).toEqual([detail.entry.entity_id]);
+  clear.click();
   expect(recentVisits()).toHaveLength(0);
+  expect(document.activeElement).toBe(document.querySelector(".wiki-home__query input"));
 });
 
 it("loads only public collections and binds their covers to the reading edition", async () => {
-  const id = "er:weapon:3";
+  const id = "er:goods:7240";
   const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
     dataset_id: "eldenring", build_id: "detail-1", items: [{
-      slug: "stars", title: "群星", title_en: "Stars", lead: "阅读", lead_en: "Read", target: 0,
-      chapters: [{ label: "起点", label_en: "Start", blurb: "入口", blurb_en: "Intro", entries: [id] }],
+      slug: "scarlet-rot", title: "猩红腐败武器与祷告", title_en: "Scarlet Rot Weapons and Incantations",
+      lead: "阅读", lead_en: "Read", target: 0,
+      chapters: [{ label: "起点", label_en: "Start", blurb: "入口", blurb_en: "Intro", entries: ["er:weapon:3", id] }],
     }],
   }));
   const api = new ApiClient({ fetcher });
@@ -102,7 +526,10 @@ it("loads only public collections and binds their covers to the reading edition"
   await vi.waitFor(() => expect(covers).toHaveBeenCalledWith([id], expect.any(AbortSignal), "detail-1"));
   expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/v1/reading/collections"]);
   expect([...document.querySelectorAll<HTMLAnchorElement>(".wiki-home__topics a")].map(a => a.hash))
-    .toEqual(["#/topic/collections", "#/topic/collections?set=stars"]);
+    .toEqual(["#/topic/collections", "#/topic/collections?set=scarlet-rot"]);
+  expect(document.querySelector(".wiki-home__topics")?.textContent).not.toContain("→");
+  expect(document.querySelector(".home-topic .entry-sigil")).toBeNull();
+  expect(document.querySelector(".home-topic small")?.textContent).toBe("阅读");
 });
 
 it("does not fall back to private indexes when the public edition is empty", async () => {
@@ -111,9 +538,13 @@ it("does not fall back to private indexes when the public edition is empty", asy
   }));
   const api = new ApiClient({ fetcher });
   const library = vi.spyOn(api, "wikiCollections");
+  const index = vi.spyOn(api, "wikiTopics");
   const reading = { ...choice, capabilities: { reading_collections: true, wiki_topics: false } };
   dispose = mountHome(document.body, api, [reading], [choice.id], vi.fn());
+  await vi.waitFor(() => expect(library).toHaveBeenCalledOnce());
   await expect(library.mock.results[0]?.value).rejects.toMatchObject({ kind: "invalid-response" });
+  expect(library).toHaveBeenCalledWith(expect.any(AbortSignal), undefined, true);
+  expect(index).not.toHaveBeenCalled();
   expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/v1/reading/collections"]);
   expect(document.querySelector<HTMLElement>(".wiki-home__topics")!.hidden).toBe(true);
 });
@@ -165,6 +596,34 @@ function imageHome(books: DatasetChoice[], ids = books.map(book => book.id)) {
   return { api, navigate, actions, upload, input: document.querySelector<HTMLInputElement>(".wiki-home [name=query]")!,
     trigger: document.querySelector<HTMLButtonElement>(".wiki-home .icon-trigger") };
 }
+
+it("positions the home lookup button without taking focus from the returned dialog", async () => {
+  const mount = () => {
+    imageHome([indexed]);
+    return document.querySelector<HTMLButtonElement>(".wiki-home__tools > .icon-lookup-trigger")!;
+  };
+  const opener = mount();
+  vi.spyOn(opener, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 265, 120, 44));
+  opener.click();
+  expect(history.state.homeView).toEqual({ key: "lookup", top: 265 });
+  dispose?.();
+  document.body.replaceChildren();
+
+  vi.stubGlobal("scrollY", 151);
+  const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  const trigger = mount();
+  vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 114, 120, 44));
+  const dialog = document.createElement("dialog");
+  dialog.open = true;
+  const result = document.createElement("a");
+  result.href = "#/entry/er%3Aweapon%3A5";
+  dialog.append(result);
+  document.body.append(dialog);
+  result.focus();
+  await Promise.resolve();
+  expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ top: 0 }));
+  expect(document.activeElement).toBe(result);
+});
 
 async function crop(trigger: HTMLButtonElement) {
   const bitmap = { width: 128, height: 128, close: vi.fn() };

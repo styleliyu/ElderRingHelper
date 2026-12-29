@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
@@ -162,6 +163,66 @@ def _detail(source: str) -> EntryDetail:
              ]}},
         ],
     })
+
+
+@pytest.mark.parametrize("public", [False, True], ids=["local", "public"])
+def test_mounted_reader_entries_never_cache_private_results_or_denials(site, public):
+    child, _ = site
+    parent = FastAPI()
+    prefix = "/datasets/convergence"
+    parent.mount(prefix, child)
+    with TestClient(parent, headers=PROXY.copy() if public else None, **DIRECT) as client:
+        base = f"{prefix}/v1/entries/{WEAPON}"
+        graph = client.get(base + "/relations")
+        recipes = client.get(base + "/crafting")
+        missing = client.get(f"{prefix}/v1/entries/demo:weapon:missing/detail")
+        assert graph.status_code == (404 if public else 200)
+        assert recipes.status_code == 200
+        assert missing.status_code == 404
+        if public:
+            assert recipes.json()["status"] == "restricted_by_profile"
+        invalid = client.get(base + "/relations", params={"limit": 0})
+        assert invalid.status_code == 422
+        for response in (graph, recipes, missing, invalid):
+            assert response.headers.get("cache-control") == "private, no-store"
+
+
+@pytest.mark.parametrize("exposure", ["proxy", "public_base", "external", "public_repository"])
+def test_graph_and_recipe_data_require_a_local_reader_before_lookup(site, monkeypatch, exposure):
+    app, local = site
+    facade = app.state.knowledge_facade
+    original = _detail("display-source")
+    base = f"/v1/entries/{WEAPON}"
+    links = original.links.model_copy(update={"relations": base + "/relations", "crafting": base + "/crafting"})
+    original = original.model_copy(update={"links": links})
+    monkeypatch.setattr(facade, "get_entry_detail", lambda _: original)
+    monkeypatch.setattr(facade, "get_entry_graph", lambda _: pytest.fail("private graph lookup"))
+    monkeypatch.setattr(facade, "get_crafting_links", lambda _: pytest.fail("private recipe lookup"))
+    assert local.get(base + "/detail").json()["links"] == links.model_dump()
+    with monkeypatch.context() as patch:
+        if exposure == "public_base":
+            patch.setenv("ELDEN_RAG_PUBLIC_BASE_URL", "https://wiki.example")
+        elif exposure == "public_repository":
+            patch.setattr(app.state.search_service.repository, "public_only", True)
+        peer = ("192.0.2.10", 3210) if exposure == "external" else DIRECT["client"]
+        remote = TestClient(app, base_url=DIRECT["base_url"], client=peer,
+                            headers=PROXY if exposure == "proxy" else {})
+        try:
+            exposed = remote.get(base + "/detail").json()["links"]
+            assert {k for k, v in exposed.items() if v} == {"self"}
+            for params in ({}, {"depth": 2, "limit": 1, "cursor": "stale"}):
+                graph = remote.get(links.relations, params=params)
+                assert graph.status_code == 404 and "no-store" in graph.headers["cache-control"]
+            for direction in ("inputs", "outputs", "both"):
+                recipes = remote.get(links.crafting, params={"direction": direction, "limit": 1})
+                assert recipes.status_code == 200 and "no-store" in recipes.headers["cache-control"]
+                data = recipes.json()
+                assert data["status"] == "restricted_by_profile" and data["relationship_state"] == "restricted"
+                assert not data["links"] and data["total_links"] == 0 and not data["next_cursor"]
+            assert remote.get("/v1/entries/demo:weapon:missing/crafting").status_code == 404
+        finally:
+            remote.close()
+    assert local.get(base + "/detail").json()["links"] == links.model_dump()
 
 
 @pytest.mark.parametrize("source", ["display-source", "local_game_zh_text", "eldenring-local-game-en"])

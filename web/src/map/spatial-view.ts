@@ -1,3 +1,4 @@
+import { button as control, element as el } from "../dom";
 import { itemScopes, itemTypes, type RouteClue } from "../api/map-routes";
 import { entryTypeLabel } from "../entry-detail/entry-controls";
 import { displayEntryNames, t } from "../i18n";
@@ -34,22 +35,11 @@ const clamp = (value: number, low: number, high: number) => Math.max(low, Math.m
 const methodLabel = (method: SpatialRoute["method"]) => method === "pickup" ? t("拾取", "Pickup") : t("宝箱", "Chest");
 const scopeLabel = (scope: SpatialRoute["scope"]) =>
   scope === "base" ? t("本篇", "Base game") : scope === "dlc" ? "DLC" : t("归属待核实", "Scope unknown");
-const itemCount = (count: number) => t(count + " 件物品", count + (count === 1 ? " item" : " items"));
 const siteCount = (count: number) => t(count + " 个地点", count + (count === 1 ? " site" : " sites"));
 const title = (route: SpatialRoute) => displayEntryNames(route.name, route.name_en).primary;
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string) {
-  const element = document.createElement(tag);
-  element.className = cls;
-  if (text) element.textContent = text;
-  return element;
-}
-
 function button(label: string, action: () => void, cls = "spatial-tool") {
-  const control = el("button", cls, label);
-  control.type = "button";
-  control.onclick = action;
-  return control;
+  return control(label, action, cls);
 }
 
 function filter<T extends string>(
@@ -131,8 +121,7 @@ function renderList(
         continue;
       }
       const group = el("li", "spatial-site");
-      const count = new Set(site.targets.map(target => target.entity_id)).size;
-      group.append(el("small", "", t("地点 ", "Site ") + siteNumber + " · " + itemCount(count)));
+    group.append(el("small", "", t("地点 ", "Site ") + siteNumber));
       for (const target of site.targets.slice(offset, offset + remaining)) {
         const route = routes.get(target.route_id)!;
         const row = el("div", "spatial-item");
@@ -217,8 +206,7 @@ export function mountSpatialView(host: HTMLElement, options: SpatialViewOptions)
   )));
 
   const panel = el("section", "spatial-panel");
-  const summary = el("h3", "spatial-summary");
-  summary.setAttribute("aria-live", "polite");
+  panel.setAttribute("aria-label", t("地点物品", "Items at these sites"));
   const selection = el("p", "spatial-selection");
   selection.setAttribute("aria-live", "polite");
   const list = el("ol", "spatial-sites");
@@ -227,7 +215,7 @@ export function mountSpatialView(host: HTMLElement, options: SpatialViewOptions)
   const previous = button(t("上一页", "Previous"), () => turn(-1));
   const next = button(t("下一页", "Next"), () => turn(1));
   pager.append(previous, pageLabel, next);
-  panel.append(summary, selection, list, pager);
+  panel.append(selection, list, pager);
   layout.append(map, panel);
 
   const choices = Array.from(routes.values());
@@ -327,7 +315,7 @@ export function mountSpatialView(host: HTMLElement, options: SpatialViewOptions)
       const sites = cluster.sites.length;
       const text = sites > 1 ? String(Math.min(99, sites)) + (sites > 99 ? "+" : "") : "◆";
       const pin = button(text, () => choose(target, false), "spatial-pin");
-      const label = [title(routes.get(target.route_id)!), siteCount(sites), itemCount(cluster.item_count)].join(" · ");
+      const label = title(routes.get(target.route_id)!) + (sites > 1 ? " · " + siteCount(sites) : "");
       pin.title = label;
       pin.setAttribute("aria-label", label);
       pin.setAttribute("aria-pressed", String(target === result.selected));
@@ -346,7 +334,6 @@ export function mountSpatialView(host: HTMLElement, options: SpatialViewOptions)
     center.setAttribute("aria-disabled", String(!state.selected_marker_id));
     pages = Math.max(1, Math.ceil(result.target_count / PAGE));
     state.page = Math.min(pages - 1, state.page);
-    summary.textContent = siteCount(result.site_count) + " · " + itemCount(result.item_ids.length);
     const chosen = selected();
     selection.hidden = !chosen;
     selection.textContent = chosen ? t("已选 ", "Selected ") + title(routes.get(chosen.route_id)!)

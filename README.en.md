@@ -23,11 +23,11 @@ A weapon can keep its name while its stats, skill or location change. Pick the v
 | The Convergence | [Search](https://rag.still-fantasy.com/ui/?dataset=convergence&lang=en) · [Directory](https://rag.still-fantasy.com/datasets/convergence/entries/?lang=en) | 5,772 |
 | The Hollow Throne, standard mode | [Search](https://rag.still-fantasy.com/ui/?dataset=the-hollow-throne&lang=en) · [Directory](https://rag.still-fantasy.com/datasets/the-hollow-throne/entries/?lang=en) | 4,301 |
 
-**The ten libraries in v0.9.0 contain 17,608 entries.** The three game databases cover 14,034 entries and seven bilingual mod guides add 3,574. Check the [live registry](https://rag.still-fantasy.com/v1/datasets) for active editions.
+**The ten libraries in v0.15.0 contain 17,608 entries.** The three game databases cover 14,034 entries and seven bilingual mod guides add 3,574. Check the [live registry](https://rag.still-fantasy.com/v1/datasets) for active editions.
 
-**On the public site**, explore [four legendary collections and eight themed guides](https://rag.still-fantasy.com/ui/?dataset=eldenring&lang=en#/topic/collections) linking 144 distinct entries. If a library lacks a verified match, you can keep reading the original page. Where descriptions are unavailable, use catalog filters and related entries.
+**On the public site**, explore [95 collections and guides](https://rag.still-fantasy.com/ui/?dataset=eldenring&lang=en#/topic/collections) linking 2,814 distinct entries. If a library lacks a verified match, you can keep reading the original page. Where descriptions are unavailable, use catalog filters and related entries.
 
-**With verified local data**, the reader also supports weapon and shield tables, interactive maps, boss phase comparisons and quest lookups. The examples below depend on the active library and its permissions. Game data and map tiles are excluded from the repository. See the [v0.9.0 release notes](docs/releases/v0.9.0/EXECUTION.md).
+**With verified local data**, the reader also supports weapon and shield tables, interactive maps, boss phase comparisons and quest lookups. The examples below depend on the active library and its permissions. Game data and map tiles are excluded from the repository. See the [v0.15.0 release notes](docs/releases/v0.15.0/EXECUTION.md).
 
 ### Search across seven mod guides
 

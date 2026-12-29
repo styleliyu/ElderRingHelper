@@ -181,7 +181,9 @@ describe("Catalog UX Repair V3 Phase 2", () => {
     const renderedZh = renderDetailSection(skillSection, weaponEntry);
     const disclosure = renderedZh.querySelector<HTMLDetailsElement>(".skill-candidates-disclosure")!;
     expect(disclosure.open).toBe(false);
-    expect(renderedZh.querySelectorAll(".skill-candidates-preview .skill-preview-chip").length).toBe(9); // 8 preview + 1 expand
+    expect(renderedZh.querySelector(".skill-candidates-preview, .skill-preview-chip")).toBeNull();
+    disclosure.querySelector("summary")!.click();
+    expect(disclosure.open).toBe(true);
 
     // Filter inside candidates narrows cards live.
     const filterInput = renderedZh.querySelector<HTMLInputElement>(".skill-candidates-filter__input")!;
@@ -253,7 +255,13 @@ describe("Catalog UX Repair V3 Phase 2", () => {
       ],
     });
     const diffEl = renderPublicDatasetDiffSection(diffSection);
-    expect(diffEl.querySelector(".dataset-diff-more")?.textContent).toBe("Show 1 more change");
+    const more = diffEl.querySelector<HTMLButtonElement>(".dataset-diff-more")!;
+    const initial = diffEl.querySelectorAll("tbody tr").length;
+    expect(more.textContent).toBe("Show more changes");
+    more.click();
+    expect(diffEl.querySelectorAll("tbody tr")).toHaveLength(initial + 1);
+    more.click();
+    expect(diffEl.querySelectorAll("tbody tr")).toHaveLength(initial);
     expect(diffEl.querySelector(".diff-long-text")).not.toBeNull();
     expect(diffEl.querySelector(".dataset-diff-table")?.textContent).not.toContain("Original multi-line");
   });
@@ -299,7 +307,7 @@ describe("Catalog UX Repair V3 Phase 2", () => {
     const onSwitch = vi.fn();
     renderSavedPage(savedHost, lib, "convergence", undefined, undefined, { onSwitchDataset: onSwitch });
     expect(savedHost.querySelector(".saved-context-banner")?.textContent).toContain("当前显示：法魂 Mod 的收藏");
-    expect(savedHost.querySelector(".saved-context-banner")?.textContent).toContain("游戏原版中还有 2 条收藏");
+    expect(savedHost.querySelector(".saved-other-dataset")?.textContent).toBe("游戏原版的收藏 · 切换查看");
     expect(savedHost.querySelector(".saved-empty-cta")?.getAttribute("href")).toBe("#/search");
     savedHost.querySelector<HTMLButtonElement>(".saved-switch-dataset")!.click();
     expect(onSwitch).toHaveBeenCalledWith("eldenring");

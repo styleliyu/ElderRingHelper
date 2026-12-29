@@ -36,8 +36,19 @@ it("separates an empty projection from invalid or other-edition layers", () => {
 it.each([{ name: "" }, { name_en: [] }, { x: NaN }, { y: Infinity }, { x: -1 }, { layer: "M99" },
   { kind: "pickup" }, { kind: "item_reference" }, { entity_id: "no" }, { entity_type: "weapon" },
   { scope: "live" }, { region: [] }, { named_only: true }, { named_references: [{}] }, { route_total: -1 },
+  { disambiguation_hint: "高原" }, { disambiguation_hint_en: "Plateau" },
+  { disambiguation_hint: {}, disambiguation_hint_en: "Plateau" },
+  { disambiguation_hint: "高原", disambiguation_hint_en: " " },
 ])("ignores corrupted references %j", patch => {
   expect(positions(data({ ...place, ...patch }), testMap)).toBeUndefined();
+});
+
+it("keeps verified place labels off graces and item references", () => {
+  const hints = { disambiguation_hint: "高原", disambiguation_hint_en: "Plateau" };
+  const labeled = { ...place, ...hints };
+  expect(positions(data(labeled), testMap)).toEqual([labeled]);
+  expect(positions(data({ ...item, ...hints }), testMap)).toBeUndefined();
+  expect(positions(data({ ...grace, ...hints }), testMap, true)).toBeUndefined();
 });
 
 it("never clamps off-sheet positions or collapses same-name references across layers", () => {
@@ -49,17 +60,24 @@ it("never clamps off-sheet positions or collapses same-name references across la
 });
 
 it("targets the actual reference, its group, or its cited acquisition record", () => {
-  const link = (row: Landmark) => markerLink(row, "version").querySelectorAll("a")[1]!.hash;
+  const action = (row: Landmark) => markerLink(row, "version").querySelectorAll("a")[1]!;
+  const link = (row: Landmark) => action(row).hash;
   expect(link(place)).toBe("#/entry/er%3Aplace%3A123");
   expect(link(grace)).toBe("#/map?grace_id=" + grace.grace_id);
   expect(link(item)).toBe("#/map?entity_id=er%3Aweapon%3A540");
   const ref = { entity_id: "er:weapon:400", member_id: "er:weapon:420", route_id: "0".repeat(64),
     acquisition_id: "er-ac:1", name: "剑", name_en: null, method: "pickup", region: "Limgrave", evidence_scope: "member" } as const;
-  expect(link({ ...grace, named_only: true, named_references: [ref] }))
+  const source = action({ ...grace, named_only: true, named_references: [ref] });
+  expect(source.hash)
     .toBe("#/entry/er%3Aweapon%3A420?anchor=section-acquisition&record=er-ac%3A1&edition=version");
+  expect(source.dataset).toMatchObject({ acquisitionId: "er-ac:1", build: "version" });
+  const invalid = action({ ...grace, named_only: true, named_references: [{ ...ref, acquisition_id: "bad id" }] });
+  expect(invalid.hash).not.toContain("record=");
+  expect(invalid.dataset.acquisitionId).toBeUndefined();
   const article = { ...ref, member_id: ref.entity_id, evidence_scope: "article", acquisition_id: null } as const;
   const location = { ...grace, named_only: true, named_references: [article] };
   expect(link(location)).toBe("#/entry/er%3Aweapon%3A400");
+  expect(action(location).dataset.acquisitionId).toBeUndefined();
   expect(positions(data(location), testMap, true)).toEqual([location]);
   expect(positions(data({ ...place, named_only: true, named_references: [ref] }), testMap)).toHaveLength(1);
   for (const invalid of [{ ...article, member_id: ref.member_id }, { ...article, acquisition_id: "abc" },
@@ -102,8 +120,8 @@ it("keeps the directory and no projected pins when the underlying map is unavail
 it("starts with regions, then expands a tight cluster into two clickable entries", () => {
   start();
   expect(get(".world-label")).not.toBeNull();
-  get(".world-step + output + button").click();
-  get(".world-step + output + button").click();
+  get(".world-step + button").click();
+  get(".world-step + button").click();
   const group = get('.world-pin[data-kind="group"]');
   expect(group.textContent).toBe("2");
   group.click();
@@ -117,6 +135,59 @@ it("starts with regions, then expands a tight cluster into two clickable entries
   expect(get(".world-panel").textContent).toContain(item.name);
   get(".world-dismiss").click();
   expect(get(".world-panel").hidden).toBe(true);
+});
+
+it("shows a single hover or focus label and dismisses the card on a blank tap", () => {
+  start({ filtered: true });
+  const hint = get(".world-pin-name");
+  const pin = get('.world-pin[data-kind="place"]');
+  pin.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+  expect(hint.hidden).toBe(false);
+  expect(hint.textContent).toContain(place.name);
+  expect(get(".world-panel").hidden).toBe(true);
+  const second = get('.world-pin[data-kind="item_reference"]');
+  second.focus();
+  expect(hint.textContent).toContain(item.name);
+  expect(root.querySelectorAll(".world-pin-name")).toHaveLength(1);
+  second.click();
+  expect(get(".world-panel").hidden).toBe(false);
+  const viewport = get(".world-viewport");
+  for (const type of ["pointerdown", "pointerup"]) {
+    viewport.dispatchEvent(new MouseEvent(type, { clientX: 10, clientY: 10 }));
+  }
+  expect(get(".world-panel").hidden).toBe(true);
+  expect(last.point).toBeUndefined();
+});
+
+it("orders visible pins by distance to the center after a drag, without rebuilding the list mid-gesture", () => {
+  const onView = vi.fn();
+  const initial = { layer: "lands_between", x: place.x, y: place.y, zoom: 32 } as const;
+  start({ initial, onView });
+  expect(onView.mock.lastCall![0]).toEqual([place, item]);
+  expect(get(".world-pin-name").textContent).toContain(place.name);
+  onView.mockClear();
+  const view = get(".world-viewport");
+  for (const [type, x] of [["pointerdown", 400], ["pointermove", 330], ["pointerup", 330]] as const) {
+    expect(onView).not.toHaveBeenCalled();
+    view.dispatchEvent(new MouseEvent(type, { clientX: x, clientY: 300 }));
+  }
+  expect(onView.mock.lastCall![0]).toEqual([item, place]);
+  expect(get(".world-pin-name").textContent).toContain(item.name);
+});
+
+it("keeps the search scale when returning to an expanded map without manual zoom", () => {
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function (this: Element) {
+    return this.closest(".world-full") ? 390 : 361;
+  });
+  let saved: WorldAtlasState | undefined;
+  const options = { points: [place], filtered: true, save: (view: WorldAtlasState) => { saved = view; } };
+  start(options);
+  const normal = get(".world-tiles").dataset.center;
+  get(".world-expand").click();
+  const expanded = get(".world-tiles").dataset.center;
+  expect(expanded).not.toBe(normal);
+  start({ ...options, initial: saved, full: true });
+  expect(get(".world-tiles").dataset.center).toBe(expanded);
 });
 
 it("separates on-screen reference browsing from an explicit region query", () => {
@@ -133,10 +204,108 @@ it("separates on-screen reference browsing from an explicit region query", () =>
 });
 
 it("reaches co-located objects without spreading them on the map", () => {
-  start({ points: [place, { ...item, x: place.x }], filtered: true });
+  const points = [place, { ...item, x: place.x }];
+  start({ points, filtered: true });
   get(".world-pin").click();
   expect(root.querySelectorAll(".world-card")).toHaveLength(2);
+  expect(get(".world-pin").textContent).toBe("2");
+  expect(get(".world-pin-name").hidden).toBe(true);
   expect(root.querySelectorAll(".world-pin")).toHaveLength(1);
+  const initial = last;
+  start({ initial, points: [place] });
+  expect(root.querySelectorAll(".world-card")).toHaveLength(1);
+  start({ initial: { ...initial, mode: "place" }, points });
+  expect(root.querySelectorAll(".world-card")).toHaveLength(1);
+  start({ initial, points: points.slice(1) });
+  expect(get(".world-panel").hidden).toBe(true);
+});
+
+it("distinguishes the open cards from newly grouped neighbors when zooming out", () => {
+  const site = { ...grace, layer: place.layer };
+  const initial = { layer: "lands_between", x: place.x, y: place.y, zoom: 20 } as const;
+  start({ initial, points: [place, site, item] });
+  get('.world-pin[data-kind="group"]').click();
+  const zoom = (deltaY: number) => get(".world-viewport").dispatchEvent(new WheelEvent("wheel", {
+    clientX: 400, clientY: 300, deltaY,
+  }));
+  zoom(100);
+  const group = ".world-pin[aria-pressed=true]";
+  expect(get(group + " .world-dot").textContent).toBe("2");
+  expect(get(group + " .world-more").textContent).toBe("+1");
+  expect(get(group).getAttribute("aria-label")).toBe("已选 2 个标记 · 山间小屋 / 山间赐福 · 同组另有 1 个标记");
+  expect(root.querySelectorAll(".world-card")).toHaveLength(2);
+  expect(get(".world-panel").textContent).not.toContain(item.name);
+  zoom(-100);
+  expect(get(group + " .world-more")).toBeNull();
+  expect(root.querySelectorAll(".world-pin")).toHaveLength(2);
+  expect(root.querySelectorAll(".world-card")).toHaveLength(2);
+});
+
+it("keeps the selected lower pin in place and puts the panel on the other side", () => {
+  const initial = { layer: "lands_between", x: 5000, y: 5000, zoom: 4 } as const;
+  const lower = { ...place, x: 3400, y: 6000 };
+  start({ initial, points: [lower] });
+  const center = get(".world-tiles").dataset.center;
+  get(".world-pin").click();
+  expect(get(".world-panel").classList.contains("world-above")).toBe(true);
+  expect(get(".world-tiles").dataset.center).toBe(center);
+  expect(last).toMatchObject({ ...initial, point: key(lower) });
+});
+
+it("insets edge counts, excludes offscreen points and opens inseparable neighbors in one tap", () => {
+  const initial = { layer: "lands_between", x: 5000, y: 5000, zoom: 4 } as const;
+  const edge = { ...place, x: 3334, y: 3751 };
+  start({ initial, points: [edge, { ...item, x: 3336, y: 3752 }, { ...item, x: 3333, y: 3751 }] });
+  const pin = get(".world-pin");
+  expect(pin.textContent).toBe("2");
+  expect([pin.style.left, pin.style.top]).toEqual(["12px", "12px"]);
+  pin.click();
+  expect(last.zoom).toBe(4);
+  expect(root.querySelectorAll(".world-card")).toHaveLength(2);
+});
+
+it("reorders the visible list once after continuous wheel zoom and cancels pending work on disposal", () => {
+  vi.useFakeTimers();
+  try {
+    const onView = vi.fn();
+    start({ onView });
+    onView.mockClear();
+    const wheel = () => get(".world-viewport").dispatchEvent(new WheelEvent("wheel", {
+      clientX: 400, clientY: 300, deltaY: -100,
+    }));
+    for (let i = 0; i < 4; i++) wheel();
+    expect(onView).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(110);
+    expect(onView).toHaveBeenCalledExactlyOnceWith([place, item], true, "all");
+    wheel();
+    stop?.();
+    vi.advanceTimersByTime(110);
+    expect(onView).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("finishes a wheel zoom without losing a pin pressed during the last wheel tick", () => {
+  vi.useFakeTimers();
+  try {
+    const onView = vi.fn();
+    start({ initial: { layer: "lands_between", x: place.x, y: place.y, zoom: 32 }, onView });
+    onView.mockClear();
+    const view = get(".world-viewport");
+    const center = { clientX: 400, clientY: 300, bubbles: true };
+    view.dispatchEvent(new WheelEvent("wheel", { ...center, deltaY: -42 }));
+    const pin = get('.world-pin[data-kind="place"]');
+    pin.dispatchEvent(new MouseEvent("pointerdown", center));
+    vi.advanceTimersByTime(110);
+    expect(onView).toHaveBeenCalledExactlyOnceWith([place, item], true, "all");
+    expect(pin.isConnected).toBe(true);
+    pin.dispatchEvent(new MouseEvent("pointerup", center));
+    pin.click();
+    expect(get(".world-panel").textContent).toContain(place.name);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("opens both uses of one spot but keeps a separate nearby grace distinct", () => {
@@ -168,19 +337,19 @@ it("switches to the exact grace, preserves its identity and filters markers in t
   expect(get(".world-panel").textContent).toContain("附近赐福");
   expect(get(".world-card a:last-child").getAttribute("href")).toContain(grace.grace_id);
   const select = get<HTMLSelectElement>(".world-kind");
-  expect(get(".world-total").textContent).toBe("3 个标记");
+  expect(select.value).toBe("all");
+  expect(get(".world-total, .world-layer span")).toBeNull();
   select.value = "off";
   select.dispatchEvent(new Event("change"));
-  expect(get(".world-layer span").hidden).toBe(true);
-  expect(get(".world-total").textContent).toBe("已隐藏标记");
+  expect(select.selectedOptions[0]?.textContent).toBe("隐藏标记");
   expect(get(".world-pin")).toBeNull();
   expect(get(".world-panel").hidden).toBe(true);
   select.value = "item_reference";
   select.dispatchEvent(new Event("change"));
-  expect(get(".world-total").textContent).toBe("1 个标记");
-  expect(get(".world-layer span").hidden).toBe(false);
-  expect(get('[data-layer="lands_between"] span').textContent).toBe("1");
-  expect(get('[data-layer="underground"]').getAttribute("aria-label")).toBe("地下 · 0 个标记");
+  expect(get(".world-pin")).toBeNull();
+  expect(get(".world-empty").hidden).toBe(false);
+  expect(get('[data-layer="underground"]').textContent).toBe("地下");
+  expect(get('[data-layer="lands_between"]').textContent).toBe("交界地地表");
   get('[data-layer="lands_between"]').click();
   expect(get(".world-pin").dataset.kind).toBe("item_reference");
   get(".world-expand").click();

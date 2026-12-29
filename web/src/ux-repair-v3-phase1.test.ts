@@ -113,7 +113,7 @@ describe("Catalog UX Repair V3 Phase 1", () => {
     dispose();
   });
 
-  it("1.3: embeds localized affinity & upgrade toolbar in Weapon Stats header and refreshes in place without navigating", async () => {
+  it("1.3: 武器工坊标题下可切换质变，按合法档位原地强化、归零和满级", async () => {
     const entryDetail = vi.fn(async (_id: string, query: URLSearchParams) => {
       const aff = query.get("affinity") ?? "standard";
       const lvl = Number(query.get("upgrade_level") ?? "0");
@@ -137,19 +137,57 @@ describe("Catalog UX Repair V3 Phase 1", () => {
       currentUrl: () => "http://localhost/ui/?dataset=the-hollow-throne#/entry/er%3Aweapon%3A9000000",
     });
 
-    await vi.waitFor(() => expect(container.querySelector(".detail-section__header .stat-toolbar")).not.toBeNull());
-    const affSelect = container.querySelector<HTMLSelectElement>(".weapon-affinity-selector select")!;
-    const upgSelect = container.querySelector<HTMLSelectElement>(".weapon-upgrade-selector select")!;
-    expect([...affSelect.options].map((o) => o.textContent)).toEqual(["普通", "厚重", "火焰"]);
-    expect([...upgSelect.options].map((o) => o.textContent)).toEqual(["+0", "+10", "+25"]);
+    await vi.waitFor(() => expect(container.querySelector("#section-weapon > details.weapon-workshop")).not.toBeNull());
+    const section = container.querySelector("#section-weapon")!;
+    expect(section.querySelector(".detail-section__header h2")?.textContent).toBe("武器工坊");
+    expect(section.querySelector(".detail-section__header .stat-toolbar")).toBeNull();
+    const workshop = section.querySelector<HTMLDetailsElement>(".detail-section__header ~ details.weapon-workshop")!;
+    const summary = workshop.querySelector<HTMLElement>(":scope > summary")!;
+    expect(summary.textContent).toContain("普通 +0");
+    expect(workshop.open).toBe(false);
+    summary.click();
+    expect(workshop.open).toBe(true);
+    const toolbar = workshop.querySelector(".stat-toolbar")!;
+    const radios = [...toolbar.querySelectorAll<HTMLInputElement>(".weapon-affinity-selector label input[type=radio]")];
+    const affinity = () => toolbar.querySelector<HTMLInputElement>(".weapon-affinity-selector input:checked")?.value;
+    const upgrade = toolbar.querySelector<HTMLInputElement>(".weapon-upgrade-selector input")!;
+    const shortcut = (label: string) => [...toolbar.querySelectorAll<HTMLButtonElement>(".weapon-upgrade-selector button")]
+      .find(button => button.textContent === label)!;
+    expect(radios.map(input => [input.value, input.closest("label")?.textContent?.trim()])).toEqual([
+      ["standard", "普通"], ["heavy", "厚重"], ["fire", "火焰"],
+    ]);
+    expect(affinity()).toBe("standard");
+    expect(upgrade.getAttribute("aria-label")).toBe("强化等级");
+    expect(upgrade.value).toBe("0");
+    expect(shortcut("−").disabled).toBe(true);
 
-    affSelect.value = "heavy";
-    affSelect.dispatchEvent(new Event("change"));
+    radios[1]!.closest("label")!.click();
     await vi.waitFor(() => expect(container.textContent).toContain("130"));
+    expect(affinity()).toBe("heavy");
+    expect(toolbar.querySelectorAll(".weapon-affinity-selector input:checked")).toHaveLength(1);
+    const afterSelection = entryDetail.mock.calls.length;
+    radios[1]!.click();
+    expect(entryDetail).toHaveBeenCalledTimes(afterSelection);
 
-    upgSelect.value = "25";
-    upgSelect.dispatchEvent(new Event("change"));
-    await vi.waitFor(() => expect(container.textContent).toContain("255"));
+    for (const [action, level, power] of [
+      ["+", "10", "180"], ["+", "25", "255"], ["−", "10", "180"], ["归零", "0", "130"], ["满级", "25", "255"],
+    ] as const) {
+      const calls = entryDetail.mock.calls.length;
+      shortcut(action).click();
+      expect(upgrade.value).toBe(level);
+      expect(entryDetail).toHaveBeenCalledTimes(calls + 1);
+      expect(entryDetail.mock.calls.at(-1)?.[1].get("upgrade_level")).toBe(level);
+      await vi.waitFor(() => expect(window.location.hash).toContain("upgrade=" + level));
+      expect(section.textContent).toContain(power);
+      expect(affinity()).toBe("heavy");
+    }
+    expect(shortcut("+").disabled).toBe(true);
+    summary.click();
+    expect(workshop.open).toBe(false);
+    expect(summary.textContent).toContain("厚重 +25");
+    summary.click();
+    expect(affinity()).toBe("heavy");
+    expect(upgrade.value).toBe("25");
 
     expect(navigate).not.toHaveBeenCalled();
     expect(entryDetail.mock.calls.at(-1)?.[1]?.toString()).toContain("include=weapon");

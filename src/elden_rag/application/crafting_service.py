@@ -27,6 +27,16 @@ class CraftingDataError(RuntimeError):
     """Raised when a stored crafting row cannot be safely projected."""
 
 
+def restricted_crafting(request: CraftingRequest, build_id: str) -> CraftingLinks:
+    """Describe withheld recipes without loading the recipe graph or counting links."""
+    return CraftingLinks(
+        build_id=build_id, profile="local-full", entity_id=request.entity_id,
+        direction=request.direction, game_version=request.game_version,
+        status="restricted_by_profile", relationship_state="restricted", total_links=0, limit=request.limit,
+        note="当前阅读范围未开放制作关系。",
+    )
+
+
 class CraftingService:
     """Project product/material links without exposing build-time recipe rows.
 
@@ -81,13 +91,7 @@ class CraftingService:
             game_version=normalized.game_version,
         )
         if self._is_restricted_without_rows(rows, has_projection):
-            return self._empty_response(
-                normalized,
-                status="restricted_by_profile",
-                note=(
-                    "当前 profile 未发布制作投影；受限数据不会被伪装为空结果"
-                ),
-            )
+            return restricted_crafting(normalized, self.build_id)
         if not has_projection:
             return self._empty_response(
                 normalized,

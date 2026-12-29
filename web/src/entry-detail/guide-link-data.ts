@@ -1,5 +1,5 @@
 import type { EntryDetailResponse, GuideLink } from "../api/types";
-import type { CheckedRecipe } from "../crafting-list-store";
+import type { GuideRecipe } from "../crafting-list-store";
 import { fixedRecipe, supportsRecipeLink } from "./guide-recipes-math";
 
 export function isRecipeLink(link: GuideLink): boolean {
@@ -46,7 +46,7 @@ export function verifiedGuideLinks(detail: EntryDetailResponse, dataset: string)
 
 export function checkedGuideRecipe(
   detail: EntryDetailResponse, dataset: string, links = verifiedGuideLinks(detail, dataset),
-): CheckedRecipe | null {
+): GuideRecipe | null {
   if (detail.status !== "found" || !hasText(detail.build_id) || !Array.isArray(detail.guide_links)) return null;
   if (detail.guide_links.some(link => link?.kind === "crafting_ingredient"
     && link.direction === "outgoing" && !displayable(link, detail.entry, dataset))) return null;

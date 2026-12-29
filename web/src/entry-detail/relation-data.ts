@@ -1,16 +1,9 @@
 import type { ApiClient } from "../api/client";
 import type { RelationGraphEdge, RelationGraphNode, RelationGraphResponse } from "../api/types";
-import { isEn, RELATION_LABELS_EN } from "../i18n";
-
-const labels: Record<string, string> = {
-  same_identity: "同一身份", child_of: "子女", sibling_of: "手足", spouse_of: "配偶",
-  consort_of: "伴侣", friend_of: "朋友", companion_of: "同伴", serves: "侍奉",
-  hostile_to: "敌对", allied_with: "结盟", family_of: "亲属", associated_with: "相关",
-  mentor_of: "指导", quest_associated_with: "支线关联", key_event_co_participant: "共同参与关键事件",
-};
+import { isEn, RELATION_LABELS_EN, RELATION_LABELS_ZH } from "../i18n";
 
 export function relationName(type: string): string {
-  return (isEn() ? RELATION_LABELS_EN[type] : labels[type]) ?? type.replaceAll("_", " ");
+  return (isEn() ? RELATION_LABELS_EN[type] : RELATION_LABELS_ZH[type]) ?? type.replaceAll("_", " ");
 }
 
 export interface CharacterRelations {
@@ -34,7 +27,7 @@ function visibleEdge(edge: RelationGraphEdge, center: string, people: Set<string
     ? edge.certainty === "confirmed" && edge.inference_note == null
     : edge.assertion_type === "plot_inference" && edge.certainty === "high"
       && typeof edge.inference_note === "string" && edge.inference_note.trim().length > 0;
-  return Object.hasOwn(labels, edge.relationship_type)
+  return Object.hasOwn(RELATION_LABELS_ZH, edge.relationship_type)
     && reviewed
     && ["directed", "symmetric"].includes(edge.directionality)
     && Array.isArray(edge.evidence) && edge.evidence.length > 0 && edge.evidence.every(e => e?.document_id)

@@ -62,6 +62,7 @@ def test_public_named_questions_keep_only_their_titled_summary(client):
                 assert any(ev["evidence_id"] == "demo:acquisition:ember-blade" for ev in hit["evidence"])
         player = client.post("/v1/search?view=player", json={"query": query})
         assert player.status_code == 200
+        assert {hit["entity_id"] for group in player.json()["groups"] for hit in group["results"]} == expected
         assert all("evidence" not in hit for group in player.json()["groups"] for hit in group["results"])
 
 

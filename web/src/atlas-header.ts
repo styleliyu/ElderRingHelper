@@ -1,3 +1,4 @@
+import { element, textLink } from "./dom";
 import type { DatasetChoice } from "./api/types";
 import { datasetCoverageButton } from "./dataset-coverage";
 import { entrySigil } from "./components/sigil";
@@ -7,7 +8,7 @@ import { t } from "./i18n";
 import type { BrowserPreferences } from "./settings/preferences";
 
 export function themeButton(preferences: BrowserPreferences): HTMLButtonElement {
-  const button = document.createElement("button");
+  const button = element("button");
   button.type = "button";
   button.className = "theme-toggle";
   button.title = t("切换深浅色", "Toggle light and dark theme");
@@ -31,20 +32,16 @@ export function renderSearchHeading(host: HTMLElement, selected: DatasetChoice[]
   const guide = !multi && isGuideDataset(first);
   host.className = "atlas-heading" + (guide ? " guide-scope" : "");
   host.classList.toggle("atlas-heading--multiple", multi);
-  const title = document.createElement("h1");
-  title.className = "page-title page-title--search" + (guide ? " guide-scope__title" : "");
+  const title = element("h1", "page-title page-title--search" + (guide ? " guide-scope__title" : ""));
   const name = datasetShortName(first);
   title.textContent = multi ? t("跨库检索", "Search across datasets")
     : first.id === "eldenring" ? t("艾尔登法环", "Elden Ring")
     : guide && !first.mod_collection ? datasetFullName(first) : name;
-  const intro = document.createElement("div");
-  intro.className = "atlas-heading__intro";
-  const meta = document.createElement("div");
-  meta.className = "atlas-heading__meta";
+  const intro = element("div", "atlas-heading__intro");
+  const meta = element("div", "atlas-heading__meta");
   if (multi) {
     for (const choice of selected) {
-      const library = document.createElement("span");
-      library.textContent = datasetShortName(choice);
+      const library = element("span", undefined, datasetShortName(choice));
       library.title = [datasetVersion(choice), datasetScopeLabel(choice)].filter(Boolean).join(" · ");
       if (!choice.available) library.classList.add("is-unavailable");
       meta.append(library);
@@ -55,8 +52,7 @@ export function renderSearchHeading(host: HTMLElement, selected: DatasetChoice[]
       : first.id === "eldenring" ? t("原版图鉴", "Base game") : first.mod_collection
       ? datasetScopeLabel(first) : guide ? t("玩法摘录", "Guide excerpts") : t("Mod 图鉴", "Mod compendium");
     for (const label of [source, version].filter(Boolean)) {
-      const part = document.createElement("span");
-      part.textContent = label;
+      const part = element("span", undefined, label);
       if (label === version) part.title = version;
       meta.append(part);
     }
@@ -65,17 +61,12 @@ export function renderSearchHeading(host: HTMLElement, selected: DatasetChoice[]
   if (selected.some(choice => choice.catalog_summary)) intro.append(datasetCoverageButton(selected));
   host.replaceChildren(intro);
   if (guide && !first.mod_collection) {
-    const note = document.createElement("p");
-    note.className = "atlas-heading__note";
-    note.textContent = guideScope(first);
+    const note = element("p", "atlas-heading__note", guideScope(first));
     host.append(note);
   }
   const creator = !multi && modCreator(first.id);
   if (creator) {
-    const credit = document.createElement("a");
-    credit.className = "mod-credit mod-credit--banner";
-    credit.textContent = t("Mod 作者 ", "Mod by ") + creator.name + " ↗";
-    credit.href = creator.url;
+    const credit = textLink(creator.url, t("Mod 作者 ", "Mod by ") + creator.name + " ↗", "mod-credit mod-credit--banner");
     credit.target = "_blank";
     credit.rel = "noopener noreferrer";
     host.append(credit);

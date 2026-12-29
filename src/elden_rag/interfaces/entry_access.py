@@ -1,17 +1,31 @@
-"""Request-scoped access to local, pinned game-entry projections."""
+"""Request-scoped access to installed game and guide editions."""
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 import ipaddress
 import json
 import os
 from pathlib import Path
+import sqlite3
+from types import MappingProxyType
 
 from fastapi import FastAPI, HTTPException, Request, Response
 
+from elden_rag.application.catalog import CatalogService
+from elden_rag.application.mechanic_links import MECHANIC_LINK_IDS, mechanic_links
+from elden_rag.application.place_variants import attach_place_variants
+from elden_rag.application.starting_gear import (
+    STARTING_GEAR_TYPES, attach_starting_gear_names, is_starting_gear_candidate, starting_gear_links,
+)
 from elden_rag.config import Profile
+from elden_rag.domain.entry_detail import EntryDetail, EntryDetailRequest, MechanicLink, StartingGearLink
+from elden_rag.domain.mod_items import ModItem
+from elden_rag.storage.armor_slots import reviewed_armor_build, verified_armor_slot
 from elden_rag.storage.local_repairs import LocalRepairPair
-from elden_rag.storage.map_routes import vanilla_routes_available
+from elden_rag.storage.map_routes import _local_record, vanilla_routes_available
 from elden_rag.storage.mod_map_routes import mod_pair_available
+from elden_rag.storage.overlay import file_identity
 from elden_rag.storage.provided_items import vanilla_provided_items_available
 from elden_rag.storage.quest_places import vanilla_quest_places_available
 from elden_rag.storage.quest_rewards import vanilla_rewards_available
@@ -82,10 +96,134 @@ def _approved_game(app: FastAPI, request: Request, *, dataset_id: str) -> bool:
         return False
 
 
+def _attach_armor_slot(detail: EntryDetail, catalog: CatalogService) -> EntryDetail:
+    """Bind the displayed armor chapter to its own verified protector row."""
+    eid = detail.entry.entity_id
+    sections = [section for section in detail.sections if section.kind == "armor"]
+    if (len(sections) != 1 or detail.profile != Profile.LOCAL_FULL.value or detail.build_id != catalog.build_id
+            or detail.entry.availability not in ("available", "partial")):
+        return detail
+    section = sections[0]
+    if (section.availability not in ("available", "partial") or section.data is None
+            or section.context.game_version != "1.17.1"):
+        return detail
+    repo = catalog.repository
+    try:
+        if (not reviewed_armor_build(repo) or catalog.article_for_member(eid) != eid
+                or catalog.member_ids.get(eid) != (eid,)):
+            return detail
+        record, = repo.detail_records_for_entity(eid, game_version="1.17.1", context="shared")
+        if (record["build_id"] != detail.build_id or record["entity_id"] != eid or record["detail_kind"] != "armor"
+                or record["game_version"] != section.context.game_version or record["context"] != "shared"
+                or record["visibility"] != "local_only" or not _local_record(record)
+                or repo.verified_database_identity != file_identity(repo.database_path)):
+            return detail
+        ref, = (r for r in record["source_refs"] if r.get("table") == "EquipParamProtector")
+        if (not _local_record(ref) or ref["visibility"] != "local_only" or ref["source_id"] != "local_regulation"
+                or ref["game_version"] != section.context.game_version or eid != "er:protector:" + ref["record_id"]
+                or not ref["revision"] or not any(
+                    s.source_id == ref["source_id"] and s.revision == ref["revision"]
+                    and s.game_version == ref["game_version"] and s.kind != "opinion" for s in section.source_refs
+                )):
+            return detail
+        slot = verified_armor_slot(record)
+        if slot is None:
+            return detail
+    except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
+        return detail
+    data = section.data.model_copy(update={"armor_slot": slot})
+    updated = section.model_copy(update={"data": data})
+    return detail.model_copy(update={"sections": tuple(updated if s is section else s for s in detail.sections)})
+
+
+def attach_local_reading(request: Request, query: EntryDetailRequest, detail: EntryDetail) -> EntryDetail:
+    """Resolve local equipment fields and full-article links after matching the installed release."""
+    eid, kind = detail.entry.entity_id, detail.entry.entity_type
+    if kind != "location":
+        if query.entity_id != eid or (query.include and not (kind == "armor" and "armor" in query.include)):
+            return detail
+        if kind != "class" and eid not in MECHANIC_LINK_IDS and kind not in STARTING_GEAR_TYPES:
+            return detail
+    if not _approved_game(request.app, request, dataset_id="eldenring"):
+        return detail
+    state = request.app.state
+    if kind == "armor":
+        detail = _attach_armor_slot(detail, state.catalog_service)
+        if query.include:
+            return detail
+    if kind == "location":
+        return attach_place_variants(detail, state.catalog_service)
+    if kind == "class":
+        return attach_starting_gear_names(state, detail, requested_id=eid, local_access=True)
+    if eid in MECHANIC_LINK_IDS:
+        links = mechanic_links(state, detail.model_dump(mode="json"), requested_id=eid, local_access=True)
+        return detail.model_copy(update={"mechanic_links": tuple(MechanicLink.model_validate(link) for link in links)})
+    if is_starting_gear_candidate(state, eid):
+        classes = starting_gear_links(state, detail.model_dump(mode="json"), requested_id=eid, local_access=True)
+        return detail.model_copy(update={
+            "starting_gear_links": tuple(StartingGearLink.model_validate(link) for link in classes),
+        })
+    return detail
+
+
+@dataclass(frozen=True, slots=True)
+class GuideReading:
+    dataset: str
+    digest: str
+    items: Mapping[str, ModItem]
+    catalog: CatalogService
+    rag_build: str
+    detail_build: str
+    rag_sha256: str
+    detail_sha256: str
+
+
+def bind_guide_reading(app: FastAPI, digest: str) -> None:
+    """Snapshot the frozen cards only after manifest, edition and source checks."""
+    state = app.state
+    rag = state.search_service.repository
+    detail = state.detail_projection_service.repository
+    state.guide_reading = GuideReading(
+        state.dataset_id, digest, MappingProxyType(dict(state.mod_items)), state.catalog_service,
+        rag.build_id, detail.build_id, rag.manifest["database_sha256"], detail.manifest["database_sha256"],
+    )
+
+
+def guide_mentions_available(app: FastAPI, request: Request) -> bool:
+    state = app.state
+    bound = getattr(state, "guide_reading", None)
+    if not isinstance(bound, GuideReading) or not _local_reader(request):
+        return False
+    try:
+        if (state.dataset_id != bound.dataset or state.detail_diagnostics.get("status") != "ready"
+                or state.catalog_service is not bound.catalog or bound.catalog._closed
+                or bound.catalog.build_id != bound.detail_build
+                or bound.catalog.repository is not state.detail_projection_service.repository
+                or not bound.items or state.mod_items != bound.items):
+            return False
+        for service, build, sha in (
+            (state.search_service, bound.rag_build, bound.rag_sha256),
+            (state.detail_projection_service, bound.detail_build, bound.detail_sha256),
+        ):
+            repo = service.repository
+            if (service.profile is not Profile.LOCAL_FULL or service.serving_dataset_id != bound.dataset
+                    or repo.public_only or repo._closed or not repo.is_mod_guide
+                    or repo.guide_dataset_id != bound.dataset or repo.verified_database_identity is None
+                    or repo.build_id != build or repo.manifest["database_sha256"] != sha):
+                return False
+        baseline = bound.catalog.repository.manifest["rag_baseline"]
+        return baseline["build_id"] == bound.rag_build and baseline["database_sha256"] == bound.rag_sha256
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def entry_capabilities(app: FastAPI | None, request: Request, *, dataset_id: str) -> dict[str, bool]:
     if app is None or not _approved_game(app, request, dataset_id=dataset_id):
+        guide = (app is not None and dataset_id.endswith("-guide") and getattr(app.state, "dataset_id", None) == dataset_id
+                 and guide_mentions_available(app, request))
         return {"entry_links": False, "weapon_matrix": False, "quest_rewards": False, "provided_items": False,
-                "map_routes": False, "map_markers": False, "wiki_topics": False, "quest_places": False}
+                "map_routes": False, "map_markers": False, "wiki_topics": False, "quest_places": False,
+                **({"guide_mentions": True} if guide else {})}
     detail = app.state.detail_projection_service
     from .map_points import map_points_available
     routes = dataset_id == "eldenring" and vanilla_routes_available(detail.repository)

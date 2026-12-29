@@ -19,8 +19,9 @@ vi.mock("./icon-dialog", async importOriginal => {
   const original = await importOriginal<typeof import("./icon-dialog")>();
   return {
     ...original,
-    mountCropControls(dialog: HTMLDialogElement, submit: (value: string) => void, reset: () => void) {
-      if (crop.realControls) return original.mountCropControls(dialog, submit, reset);
+    mountCropControls(...args: Parameters<typeof original.mountCropControls>) {
+      if (crop.realControls) return original.mountCropControls(...args);
+      const [dialog, submit, reset] = args;
       crop.opened();
       crop.reset = reset;
       const canvas = document.createElement("canvas");
@@ -67,13 +68,14 @@ function open(query = "", choices = [base, mod, unsupported, offline]) {
   document.body.append(root);
   const ids = choices.map(choice => choice.id);
   const vanilla = client(base.id), other = client(mod.id);
+  const suggestions = vi.fn(async () => ({ items: [], unavailable: [] }));
   const forDataset = vi.fn((id: string) => {
     if (id === vanilla.datasetId) return vanilla;
     if (id === other.datasetId) return other;
     throw new Error();
   });
   const options: MultiIconOptions = {
-    api: { forDataset } as unknown as ApiClient, choices,
+    api: { forDataset, suggestions } as unknown as ApiClient, choices,
     entryHref: (owner, entityId) => selectionHref(owner, ids, entryHash(entityId)),
     resultActions: owner => id => {
       const button = document.createElement("button");
@@ -91,10 +93,38 @@ function open(query = "", choices = [base, mod, unsupported, offline]) {
   const section = (id: string) => root.querySelector<HTMLElement>(`.multi-icon-group[data-dataset-id="${id}"]`)!;
   const checkbox = (id: string) => root.querySelector<HTMLInputElement>(`.multi-icon-choice input[value="${id}"]`)!;
   const ready = () => vi.waitFor(() => expect(dialog()).not.toBeNull(), { timeout: 10000, interval: 10 });
-  return { trigger, page, dialog, section, checkbox, vanilla, other, forDataset, send, ready };
+  return { trigger, page, dialog, section, checkbox, vanilla, other, forDataset, suggestions, send, ready };
 }
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+async function savedCrops() {
+  crop.realControls = true;
+  const pixels = vi.fn(() => ({ data: new Uint8ClampedArray(224 * 224 * 4) }));
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    drawImage: vi.fn(), fillRect: vi.fn(), strokeRect: vi.fn(), getImageData: pixels,
+  } as unknown as CanvasRenderingContext2D);
+  vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 180, height: 120, close: vi.fn() })));
+  const view = open("type=weapon", [base, mod]);
+  await view.ready();
+  const dialog = view.dialog();
+  const input = dialog.querySelector<HTMLInputElement>("input[type=file]")!;
+  const file = { type: "image/png", size: 30, slice: () => ({
+    arrayBuffer: async () => Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10).buffer,
+  }) };
+  Object.defineProperty(input, "files", { value: [file] });
+  input.dispatchEvent(new Event("change"));
+  const canvas = dialog.querySelector("canvas")!;
+  const keep = dialog.querySelector<HTMLButtonElement>(".icon-crop-saved button")!;
+  await vi.waitFor(() => expect(canvas.hidden).toBe(false));
+  keep.click();
+  canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+  keep.click();
+  const slots = dialog.querySelectorAll<HTMLButtonElement>(".icon-crop-saved button[aria-pressed]");
+  expect(slots).toHaveLength(2);
+  slots[0]!.click();
+  return { ...view, a: slots[0]!, b: slots[1]!, pixels, next: dialog.querySelector<HTMLButtonElement>(".icon-crop-review button")! };
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -103,11 +133,197 @@ beforeEach(() => {
 });
 afterEach(() => {
   for (const page of pages.splice(0)) page.abort();
+  vi.unstubAllGlobals();
   document.body.replaceChildren();
   setLocale("zh", false);
 });
 
 describe("multi-dataset image search", () => {
+  it("restores only searched datasets, including an explicit pick, and leaves newly checked ones unsent", async () => {
+    setLocale("en", false);
+    const { a, b, dialog, checkbox, send, section, vanilla, other, next, pixels } = await savedCrops();
+    checkbox(mod.id).click();
+    expect(a.textContent).toContain("Unchecked");
+    send();
+    await tick();
+    expect(a.textContent).toContain("Shared icon");
+    section(base.id).querySelector<HTMLButtonElement>(".visual-shared .icon-crop-pick")!.click();
+    expect(a.textContent).toContain("Picked");
+    checkbox(mod.id).click();
+    expect(a.textContent).toContain("1/2 searched");
+    next.click();
+    expect(b.getAttribute("aria-pressed")).toBe("true");
+    expect(other.iconSearch).not.toHaveBeenCalled();
+    other.iconSearch.mockRejectedValueOnce(new Error());
+    send();
+    await tick();
+    expect(b.textContent).toContain("1/2 searched");
+    const retry = section(mod.id).querySelector<HTMLButtonElement>(".multi-icon-cards button")!;
+    a.click();
+    retry.click();
+    expect(section(mod.id).hidden).toBe(true);
+    expect(section(base.id).querySelector('.visual-shared .icon-crop-pick[aria-pressed="true"]')).not.toBeNull();
+    expect(pixels).toHaveBeenCalledTimes(2);
+    expect(other.iconSearch).toHaveBeenCalledOnce();
+    expect(vanilla.iconSearch).toHaveBeenCalledTimes(2);
+    const text = dialog().querySelector<HTMLInputElement>(".icon-query input")!;
+    text.value = "sword";
+    text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await tick();
+    expect(vanilla.iconSearch.mock.calls[2]?.[0]).toMatchObject({ query: "sword", types: ["weapon"] });
+    expect(other.iconSearch).toHaveBeenCalledOnce();
+    send();
+    await tick();
+    expect(other.iconSearch.mock.calls[1]?.[0]).toMatchObject({ query: "sword", types: ["weapon"] });
+    expect(vanilla.iconSearch).toHaveBeenCalledTimes(3);
+    expect(dialog().querySelector(".icon-crop-review")?.textContent).toContain("1/2 crops searched");
+    checkbox(base.id).click();
+    checkbox(base.id).click();
+    b.click();
+    expect(b.textContent).toContain("Unchecked");
+    a.click();
+    expect(section(base.id).hidden).toBe(true);
+    expect(section(mod.id).hidden).toBe(false);
+    expect(a.textContent).toContain("1/2 searched");
+    expect(text.value).toBe("sword");
+    dialog().querySelector<HTMLInputElement>(".multi-icon-apply input")!.click();
+    expect(a.textContent).toContain("Unchecked");
+    expect(dialog().querySelector(".visual-entry")).toBeNull();
+    expect(other.iconSearch).toHaveBeenCalledTimes(2);
+  });
+
+  it("invalidates a changed library across crops without losing its peer or exposing a foreign shared item", async () => {
+    const { a, b, dialog, vanilla, other, section, send, pixels } = await savedCrops();
+    const shared = response(mod.id, 5);
+    shared.cards[0]!.entries[1] = { id: "er:weapon:wrong-guide-key", name: "越界对象", type: "weapon" };
+    other.iconSearch.mockResolvedValueOnce(shared).mockResolvedValueOnce({ ...response(mod.id), build_id: "new" });
+    send();
+    await tick();
+    const peer = section(mod.id);
+    expect(peer.textContent).not.toContain("越界对象");
+    expect(peer.querySelectorAll(".icon-crop-pick")).toHaveLength(9);
+    peer.querySelector<HTMLButtonElement>(".multi-icon-more")!.click();
+    const last = peer.querySelector<HTMLButtonElement>("article:last-child .visual-shared .icon-crop-pick")!;
+    last.click();
+    expect(a.getAttribute("aria-label")).toContain("回响");
+    b.click();
+    a.click();
+    expect(peer.querySelector("article:last-child .visual-shared")?.hasAttribute("open")).toBe(true);
+    expect(peer.querySelector(".multi-icon-expanded")).not.toBeNull();
+    expect(peer.querySelectorAll('.icon-crop-pick[aria-pressed="true"]')).toHaveLength(1);
+    expect(pixels).toHaveBeenCalledOnce();
+    b.click();
+    send();
+    await tick();
+    expect(a.textContent).toContain("1/2");
+    expect(a.getAttribute("aria-label")).not.toContain("回响");
+    expect(b.textContent).toContain("已查");
+    a.click();
+    expect(section(base.id).querySelector(".visual-entry")).not.toBeNull();
+    expect(peer.hidden).toBe(true);
+    expect(dialog().querySelector('.icon-crop-pick[aria-pressed="true"]')).toBeNull();
+    expect(vanilla.iconSearch).toHaveBeenCalledTimes(2);
+    expect(other.iconSearch).toHaveBeenCalledTimes(2);
+    expect(pixels).toHaveBeenCalledTimes(2);
+  });
+
+  it("blocks old retries, added libraries and filters until the latest real crop has decoded", async () => {
+    crop.realControls = true;
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage, fillRect: vi.fn(), strokeRect: vi.fn(),
+      getImageData: () => ({ data: new Uint8ClampedArray(224 * 224 * 4) }),
+    } as unknown as CanvasRenderingContext2D);
+    const image = { width: 96, height: 96, close: vi.fn() };
+    let finish!: () => void;
+    const decode = vi.fn().mockResolvedValueOnce(image).mockReturnValueOnce(new Promise(done => {
+      finish = () => done({ ...image, width: 160, close: vi.fn() });
+    }));
+    vi.stubGlobal("createImageBitmap", decode);
+    const { dialog, ready, checkbox, send, section, vanilla, other } = open();
+    await ready();
+    const paste = () => {
+      const event = new Event("paste", { cancelable: true });
+      const file = { type: "image/png", size: 128, slice: () => ({
+        arrayBuffer: async () => Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10).buffer,
+      }) };
+      Object.defineProperty(event, "clipboardData", { value: { files: [file] } });
+      dialog().dispatchEvent(event);
+    };
+    const action = dialog().querySelector<HTMLButtonElement>("canvas+button")!;
+    const input = dialog().querySelector<HTMLInputElement>(".icon-query input")!;
+    checkbox(mod.id).click();
+    paste();
+    await vi.waitFor(() => expect(action.disabled).toBe(false));
+    vanilla.iconSearch.mockRejectedValueOnce(new Error());
+    send();
+    await tick();
+    const retry = section(base.id).querySelector<HTMLButtonElement>(".multi-icon-cards button")!;
+    paste();
+    checkbox(mod.id).click();
+    expect(action.disabled).toBe(true);
+    retry.click();
+    input.value = "blade";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    send();
+    expect(vanilla.iconSearch).toHaveBeenCalledOnce();
+    expect(other.iconSearch).not.toHaveBeenCalled();
+    finish();
+    await vi.waitFor(() => expect(image.close).toHaveBeenCalledOnce());
+    send();
+    expect(vanilla.iconSearch).toHaveBeenCalledTimes(2);
+    expect(other.iconSearch).toHaveBeenCalledOnce();
+    expect(other.iconSearch.mock.calls[0]?.[0]).toMatchObject({ query: "" });
+  });
+
+  it("cancels a filter on Escape without a cached crop and waits for an explicit resubmission", async () => {
+    const { dialog, ready, send, vanilla, other } = open();
+    await ready();
+    vanilla.iconSearch.mockReturnValueOnce(new Promise(() => {}));
+    other.iconSearch.mockReturnValueOnce(new Promise(() => {}));
+    send();
+    const input = dialog().querySelector<HTMLInputElement>(".icon-query input")!;
+    input.value = "new";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(dialog().querySelector<HTMLElement>(".icon-query")!.hidden).toBe(false);
+    expect(document.activeElement).toBe(input);
+    for (const api of [vanilla, other]) {
+      expect(api.iconSearch.mock.calls[1]?.[1].aborted).toBe(true);
+      expect(api.iconSearch).toHaveBeenCalledTimes(2);
+    }
+    send();
+    for (const api of [vanilla, other]) {
+      expect(api.iconSearch).toHaveBeenCalledTimes(3);
+      expect(api.iconSearch.mock.calls[2]?.[0]).toEqual(api.iconSearch.mock.calls[0]?.[0]);
+    }
+  });
+
+  it("keeps uncached searches editable without including a newly checked dataset", async () => {
+    const { dialog, ready, checkbox, send, vanilla, other } = open();
+    await ready();
+    checkbox(mod.id).click();
+    vanilla.iconSearch.mockReturnValueOnce(new Promise(() => {}));
+    send();
+    checkbox(mod.id).click();
+    const input = dialog().querySelector<HTMLInputElement>(".icon-query input")!;
+    const apply = (term: string) => {
+      input.value = term;
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    };
+    apply("old");
+    input.value = "";
+    input.dispatchEvent(new Event("input"));
+    expect(vanilla.iconSearch).toHaveBeenCalledTimes(2);
+    apply("new");
+    expect(vanilla.iconSearch).toHaveBeenCalledTimes(3);
+    expect(vanilla.iconSearch.mock.calls[2]?.[0]).toMatchObject({ query: "new", rgb: crop.token });
+    expect(other.iconSearch).not.toHaveBeenCalled();
+    send();
+    expect(vanilla.iconSearch).toHaveBeenCalledTimes(3);
+    expect(other.iconSearch.mock.calls[0]?.[0]).toMatchObject({ query: "new", rgb: crop.token });
+  });
+
   it("keeps the shared file picker and drop handler inside the dialog, rejecting invalid input before any request", async () => {
     crop.realControls = true;
     const { dialog, ready, forDataset } = open();
@@ -135,8 +351,15 @@ describe("multi-dataset image search", () => {
     expect(checkbox(offline.id).disabled).toBe(true);
     expect(checkbox(mod.id).checked).toBe(true);
     expect(forDataset).not.toHaveBeenCalled();
+    const progress = dialog().querySelector<HTMLElement>(".multi-icon-progress")!;
+    const scroll = progress.scrollIntoView = vi.fn();
     send();
+    expect(document.activeElement).toBe(progress);
+    expect(scroll).toHaveBeenCalledWith({ block: "start", behavior: "instant" });
+    checkbox(mod.id).focus();
     await tick();
+    expect(scroll).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(checkbox(mod.id));
     expect(forDataset.mock.calls.map(call => call[0])).toEqual([base.id, mod.id]);
     for (const api of [vanilla, other]) {
       expect(api.iconSearch).toHaveBeenCalledOnce();
@@ -191,7 +414,11 @@ describe("multi-dataset image search", () => {
     expect(vanilla.iconSearch).toHaveBeenCalledTimes(3);
     expect(input.value).toBe("");
     expect(section(base.id).querySelectorAll(".visual-entry")).toHaveLength(2);
-    // This library joined after filtering, so only it needs a fresh unfiltered response.
+    // A library added mid-filter has no unfiltered cache. Only a new confirmation may send it pixels.
+    expect(other.iconSearch).toHaveBeenCalledTimes(3);
+    send();
+    await tick();
+    expect(vanilla.iconSearch).toHaveBeenCalledTimes(3);
     expect(other.iconSearch.mock.calls[3]?.[0]).toMatchObject({ query: "", rgb: crop.token });
     expect(section(mod.id).querySelectorAll(".visual-entry")).toHaveLength(2);
     input.value = "frost";
@@ -231,6 +458,35 @@ describe("multi-dataset image search", () => {
     await tick();
     expect(section(base.id).querySelector(".result-link")?.id).not.toBe(links[0]!.id);
     expect(section(mod.id).querySelector(".result-link")).toBe(links[0]);
+  });
+
+  it("remembers which libraries were unchecked when an image filter disables their checkboxes", async () => {
+    const choices = [base, mod, unsupported].map(book => ({
+      ...book, capabilities: { ...book.capabilities, detail: true },
+    }));
+    const { ready, dialog, checkbox, suggestions } = open("scope=dlc&type=weapon", choices);
+    await ready();
+    const apply = dialog().querySelector<HTMLInputElement>(".multi-icon-apply input")!;
+    const input = dialog().querySelector<HTMLInputElement>(".icon-lookup__line input")!;
+    const find = async (ids: string[]) => {
+      input.value = "狮子斩";
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+      await tick();
+      expect(suggestions).toHaveBeenLastCalledWith("狮子斩", ids, expect.anything());
+    };
+    // A library without image support is still available by name.
+    expect(checkbox(unsupported.id).disabled).toBe(true);
+    await find(choices.map(book => book.id));
+    apply.click();
+    checkbox(mod.id).click();
+    await find([base.id, unsupported.id]);
+    apply.click();
+    expect(checkbox(mod.id).disabled).toBe(true);
+    await find([base.id, unsupported.id]);
+    apply.click();
+    expect(checkbox(mod.id).checked).toBe(false);
+    checkbox(mod.id).click();
+    await find(choices.map(book => book.id));
   });
 
   it("does not broaden a DLC filter until it is explicitly removed, then searches only the checked datasets", async () => {
@@ -348,6 +604,53 @@ describe("multi-dataset image search", () => {
     expect(other.iconSearch.mock.calls.at(-1)![1].aborted).toBe(true);
     expect(dialog()).toBeNull();
     expect(crop.released).toHaveBeenCalledOnce();
+  });
+
+  it.each(["focus", "input", "escape", "modal", "pagehide"])("yields a pending import to %s", async action => {
+    const { trigger, dialog, forDataset, ready } = open();
+    expect(trigger.getAttribute("aria-busy")).toBe("true");
+    const field = document.createElement("input");
+    const modal = document.createElement("dialog");
+    document.body.append(field, modal);
+    if (action === "focus") field.focus();
+    if (action === "input") field.dispatchEvent(new Event("input", { bubbles: true }));
+    if (action === "escape") trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    if (action === "modal") modal.open = true;
+    if (action === "pagehide") window.dispatchEvent(new Event("pagehide"));
+    await vi.dynamicImportSettled();
+    expect(dialog()).toBeNull();
+    expect(trigger.hasAttribute("aria-busy")).toBe(false);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(forDataset).not.toHaveBeenCalled();
+    if (action === "focus") expect(document.activeElement).toBe(field);
+    modal.remove();
+    trigger.click();
+    await ready();
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("waits for a fresh click when a second press overlaps the import", async () => {
+    const { trigger, dialog, ready } = open();
+    trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }));
+    await vi.dynamicImportSettled();
+    expect(dialog()).toBeNull();
+    expect(trigger.hasAttribute("aria-busy")).toBe(false);
+    trigger.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "touch" }));
+    trigger.click();
+    await ready();
+    expect(crop.opened).toHaveBeenCalledOnce();
+    expect(trigger.hasAttribute("aria-busy")).toBe(false);
+  });
+
+  it("lets only the newest press open a shared pending import", async () => {
+    const { trigger, ready } = open();
+    trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }));
+    expect(trigger.hasAttribute("aria-busy")).toBe(false);
+    trigger.click();
+    expect(trigger.hasAttribute("aria-busy")).toBe(true);
+    await ready();
+    expect(crop.opened).toHaveBeenCalledOnce();
+    expect(document.querySelectorAll(".multi-icon-dialog")).toHaveLength(1);
   });
 
   it("dismisses cleanly before imports resolve or after opening, without issuing a request", async () => {

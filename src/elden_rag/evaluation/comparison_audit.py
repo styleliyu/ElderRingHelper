@@ -77,7 +77,9 @@ def _differences(repo: ComparisonSource, dataset: str) -> tuple[dict, list[tuple
         counts[data.status] += 1
         if data.status not in ("modified", "partial"):
             continue
-        public = project_public_dataset_diff_section(section, entity_lookup=repo.get_entity).data
+        public = project_public_dataset_diff_section(
+            section, entity_lookup=repo.get_entity, enrichments=repo.enrichments_for_entity,
+        ).data
         assert public is not None
         if public.diff_items:
             counts[f"{data.status}.visible"] += 1

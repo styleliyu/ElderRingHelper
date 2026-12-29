@@ -1,0 +1,313 @@
+import { ApiClientError, type ApiClient } from "./api/client";
+import type { DatasetChoice, EntryDetailResponse, ModItemFact } from "./api/types";
+import { originQuery } from "./atlas-navigation";
+import { datasetRelease, isNameOnlyCatalog } from "./dataset-selection";
+import { element as el, textLink } from "./dom";
+import { internalGuideText } from "./entry-detail/source-links";
+import { displayEntryNames, getLocale, t } from "./i18n";
+import { mechanicGroups, mechanicTopic, pickMechanics } from "./mod-mechanic-topics";
+import { mechanicPreview, mechanicTerms } from "./mod-mechanic-categories";
+import { mechanicsLookup, type MechanicIndex, type MechanicNote as Note, type MechanicTitle } from "./mod-mechanics-directory";
+import { entryHash, selectionHref } from "./router";
+import type { CatalogResponse } from "./search/catalog";
+import { playerName, playerText, showCardFact } from "./search/player-display";
+import "./mod-mechanics.css";
+
+// These terms only order visible mechanic titles. They never identify a record or supply a rule.
+const interests = new Map<string, RegExp[]>([
+  ["convergence", [/职业/, /法术.*解锁/, /精炼|制作/]],
+  ["the-hollow-throne", [/弹刀|防御/, /仿身/, /化身|连战/]],
+  ["reforged-guide", [/完美格挡/, /命运系统/, /回蓝/]],
+  ["graceborne-guide", [/枪反/, /^变形/, /反击|滑步/]],
+  ["clever-guide", [/按键|输入/, /变形|握法/, /反击|追击/]],
+  ["onimusha-guide", [/初始|职业/, /商店/, /坐骑|马/]],
+  ["golden-age-guide", [/首领.*弹反/, /复活/, /连击|连段/]],
+  ["erte-guide", [/精准防御|格挡/, /闪避/, /取消/]],
+  ["age-of-night-guide", [/异常/, /锻造/, /卷轴/]],
+]);
+
+export type MechanicPage = CatalogResponse & { build_id: string; dataset_id?: string };
+
+export function hasModMechanics(owner: string) {
+  return interests.has(owner);
+}
+
+export function ownsModMechanic(owner: string, id: string) {
+  const prefix = owner === "convergence" ? "conv" : owner === "the-hollow-throne" ? "tht" : owner;
+  return interests.has(owner) && typeof id === "string" && id.startsWith("er:mechanic:" + prefix + "-")
+    && /^er:mechanic:[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id);
+}
+
+export function modMechanicRows(page: MechanicPage, owner: string) {
+  return page.items.filter(row => row.type === "mechanic" && playerName(row.name) && ownsModMechanic(owner, row.id)
+    && (owner.endsWith("-guide") || row.mod_diff === "added" || row.mod_diff === "modified"));
+}
+
+function visible(value: unknown) {
+  const text = typeof value === "string" ? playerText(value) : "";
+  return internalGuideText(text) ? "" : text;
+}
+
+export function guideFact(fact?: ModItemFact) {
+  if (!fact || !showCardFact(fact)) return "";
+  const label = visible(t(fact.label_zh, fact.label_en));
+  const value = visible(t(fact.value_zh, fact.value_en));
+  return label && value ? label + " · " + value : "";
+}
+
+function guideNote(detail: EntryDetailResponse, source?: ModItemFact): Note | undefined {
+  const card = detail.mod_item;
+  if (detail.entry.subcategory !== "mod_guide" || !card || !Array.isArray(card.facts)
+    || !detail.sections.some(row => row.kind === "overview" && row.availability === "available")) return;
+  const summary = visible(t(card.summary_zh, card.summary_en));
+  if (!summary) return;
+  const condition = card.facts.find(fact => /条件|要求|限制|适用范围|时机|触发|操作|输入|按住|点按|形态|负重/.test(fact.label_zh));
+  const version = source ?? card.facts.find(fact => /^(适用版本|版本|资料版本|版本记录)$/.test(fact.label_zh));
+  return {
+    summary, condition: guideFact(condition),
+    source: [t("图鉴摘录", "Guide excerpt"), guideFact(version)].filter(Boolean).join(" · "),
+  };
+}
+
+function gameNote(detail: EntryDetailResponse, book: DatasetChoice): Note | undefined {
+  const section = detail.sections.find(row => row.kind === "mechanic");
+  const data = section?.data;
+  if (!section || !data || data.dataset_id !== book.id || data.mode !== "standard" || section.availability !== "available"
+    || section.context.context !== "shared" || !section.source_refs?.length) return;
+  const release = datasetRelease(book);
+  const version = section.context.game_version;
+  if (!version || (version !== release && version !== release.replace(/\/regulation-\d+$/, ""))) return;
+  const evidence = data.evidence_level === "game_text" ? t("游戏说明", "Game text")
+    : data.evidence_level === "game_param" ? t("游戏数值", "Game stats")
+    : data.evidence_level === "author_manual" ? t("作者教程", "Author guide") : "";
+  const summary = visible(data.summary);
+  const scope = Array.isArray(data.applies_to) ? data.applies_to.map(visible) : [];
+  if (!evidence || !summary || !scope.length || scope.some(value => !value)) return;
+  return {
+    summary,
+    condition: t("适用", "Applies to") + " · " + scope.join(t("、", ", ")),
+    source: t("标准模式", "Standard mode") + " · " + evidence,
+  };
+}
+
+export function modMechanicNote(detail: EntryDetailResponse, book: DatasetChoice, source?: ModItemFact) {
+  if (isNameOnlyCatalog(book) || !ownsModMechanic(book.id, detail.entry.entity_id)
+    || ("dataset_id" in detail && detail.dataset_id !== book.id)
+    || detail.entry.entity_type !== "mechanic" || detail.entry.availability !== "available") return;
+  return book.id.endsWith("-guide") ? guideNote(detail, source) : gameNote(detail, book);
+}
+
+export function mechanicsDirectory(owner: string, ids: string[] = [owner]) {
+  const query = new URLSearchParams({ category: "mechanics" });
+  if (ids.length > 1) query.set("show", owner);
+  return selectionHref(owner, ids, "#/search?" + query);
+}
+
+type Library = {
+  api: ApiClient;
+  book: DatasetChoice;
+  signal: AbortSignal;
+  current: () => boolean;
+  stale: () => void;
+};
+
+function directory({ api, book, signal, current, stale }: Library) {
+  const owner = book.id;
+  const guide = owner.endsWith("-guide");
+  const namesOnly = isNameOnlyCatalog(book);
+  const index: MechanicIndex = { build: "", rows: [], loaded: 0, total: 0, limited: false };
+  const seen = new Set<string>();
+
+  async function nextPage() {
+    if (!current()) return false;
+    const offset = index.loaded;
+    try {
+      const page = await api.catalog<MechanicPage>({ types: ["mechanic"], scope: "all", limit: 100, offset }, signal);
+      if (!current()) return false;
+      if (!page.build_id?.trim() || (page.dataset_id !== undefined && page.dataset_id !== owner)
+        || (index.build && (page.build_id !== index.build || page.total !== index.total))) {
+        stale();
+        return false;
+      }
+      if (page.offset !== offset || !Array.isArray(page.items) || page.items.length > 100
+        || !Number.isSafeInteger(page.total) || page.total < offset + page.items.length
+        || (!page.items.length && offset < page.total)) return false;
+
+      // The catalogue need not carry a dataset ID. Bind visible titles to this book and build in one batch.
+      const titles = page.items.filter(row => row.type === "mechanic" && ownsModMechanic(owner, row.id)
+        && playerName(row.name));
+      const unique = new Set(titles.map(row => row.id));
+      if (unique.size !== titles.length || titles.some(row => seen.has(row.id))) return false;
+      const entries = await api.entrySummaries([...unique], signal, page.build_id);
+      if (!current()) return false;
+      const eligible = new Set(modMechanicRows(page, owner).map(row => row.id));
+      const rows: MechanicTitle[] = [];
+      for (const row of titles) {
+        const item = entries.get(row.id);
+        const name = playerName(row.name);
+        if (!item || item.entity_id !== row.id || item.entity_type !== "mechanic") continue;
+        const title = playerName(displayEntryNames(name, playerName(row.name_en)).primary);
+        if (!title) continue;
+        const readable = !namesOnly && !!datasetRelease(book) && eligible.has(row.id)
+          && playerName(item.name_zh) === name && (!guide || !!item.mod_item);
+        rows.push({
+          id: row.id, name, title, href: selectionHref(owner, [owner], entryHash(row.id)), readable,
+          topic: readable ? mechanicTopic(owner, name) : undefined,
+          terms: readable ? mechanicPreview(item) : undefined,
+          subcategory: item.subcategory, source: readable ? item.mod_item?.source_version : undefined,
+        });
+      }
+      for (const id of unique) seen.add(id);
+      index.build = page.build_id;
+      index.total = page.total;
+      index.loaded += page.items.length;
+      index.limited ||= rows.length !== page.items.length || (page.type_unfiltered_total ?? 0) > page.total
+        || (book.catalog_summary?.type_counts?.mechanic ?? 0) > page.total;
+      index.rows.push(...rows);
+      return true;
+    } catch (error) {
+      if (error instanceof ApiClientError && error.kind === "invalid-response") stale();
+      return false;
+    }
+  }
+  return { index, nextPage };
+}
+
+function noteReader({ api, book, signal, current, stale }: Library, index: MechanicIndex) {
+  const notes = new Map<string, Promise<Note | undefined>>();
+  let edition: { profile: string; data?: string | null; guide?: string } | undefined;
+
+  async function load(row: MechanicTitle) {
+    const detail = await api.entryDetail<EntryDetailResponse>(row.id, new URLSearchParams(), signal);
+    if (!current() || detail.status !== "found") return;
+    if (detail.build_id !== index.build || ("dataset_id" in detail && detail.dataset_id !== book.id)
+      || (edition && (detail.profile !== edition.profile || detail.data_version !== edition.data))) {
+      stale();
+      return;
+    }
+    if (detail.entry?.entity_id !== row.id || detail.entry.subcategory !== row.subcategory
+      || playerName(detail.entry.name_zh) !== row.name) return;
+    const note: Note | undefined = modMechanicNote(detail, book, row.source);
+    if (!note) return;
+    const facts = book.id.endsWith("-guide") ? detail.mod_item?.facts ?? [] : [];
+    const version = facts.find(fact => fact.label_zh === "适用版本")?.value_zh.trim();
+    if ((version && edition?.guide && version !== edition.guide)
+      || (row.source?.label_zh === "适用版本" && version !== row.source.value_zh.trim())) return;
+    edition = { profile: detail.profile, data: detail.data_version, guide: version || edition?.guide };
+    const label = row.topic?.condition;
+    if (label) {
+      const condition = facts.filter(fact => label.test(fact.label_zh)).map(guideFact).find(Boolean);
+      if (condition) note.condition = condition;
+    }
+    note.terms = mechanicTerms(detail);
+    return note;
+  }
+
+  return async (row: MechanicTitle) => {
+    if (!current() || !row.readable) return;
+    let request = notes.get(row.id);
+    if (!request) {
+      request = load(row).catch(() => undefined);
+      notes.set(row.id, request);
+    }
+    const note = await request;
+    if (!note && notes.get(row.id) === request) notes.delete(row.id);
+    return current() ? note : undefined;
+  };
+}
+
+export async function loadModMechanics(
+  host: HTMLElement, api: ApiClient, book: DatasetChoice, signal: AbortSignal,
+): Promise<void> {
+  host.hidden = true;
+  host.replaceChildren();
+  const owner = book.id;
+  const priorities = interests.get(owner);
+  const namesOnly = isNameOnlyCatalog(book);
+  const release = datasetRelease(book);
+  const locale = getLocale();
+  let changed = false;
+  const current = () => !changed && !signal.aborted && api.datasetId === owner && book.id === owner && book.available
+    && getLocale() === locale && namesOnly === isNameOnlyCatalog(book) && datasetRelease(book) === release
+    && book.capabilities?.catalog !== false && book.capabilities?.detail !== false
+    && (!book.release || (book.release.dataset === owner && book.release.game === "eldenring"));
+  if (!current() || !priorities || book.catalog_summary?.type_counts?.mechanic === 0) return;
+  const line = el("div", "wiki-home__line");
+  const heading = el("h2", undefined, t("机制目录", "Mechanic index"));
+  const all = textLink(mechanicsDirectory(owner), t("全部机制", "All mechanics"));
+  line.append(heading, all);
+  const stale = () => {
+    if (!current()) return;
+    changed = true;
+    line.replaceChildren(heading, all);
+    host.replaceChildren(line, el("p", "muted", "当前目录版本已变化，请从“全部机制”重新查看。"));
+  };
+  const library = { api, book, signal, current, stale };
+  const { index, nextPage } = directory(library);
+  if (!await nextPage() || !current()) return;
+  if (!namesOnly && index.loaded < index.total) await nextPage();
+  if (!current() || (!index.rows.length && index.loaded === index.total)) return;
+  const read = noteReader(library, index);
+  const available = index.rows.filter(row => row.readable);
+  const groups = mechanicGroups(owner, available);
+  const featured = pickMechanics(index.rows, available.length ? priorities : []);
+  const list = el("ul");
+  list.setAttribute("aria-live", "polite");
+  const select = el("select", "mod-mechanics__topic");
+  const saved: unknown = history.state?.homeView?.key;
+  const previous = typeof saved === "string" ? index.rows.find(row => {
+    const url = new URL(row.href, location.href);
+    return originQuery(url.search) + url.hash === saved;
+  }) : undefined;
+  if (groups.length >= 2) {
+    select.setAttribute("aria-label", "选择玩法主题");
+    for (const group of groups) {
+      const selected = !!previous && group.ids.includes(previous.id);
+      select.append(new Option(group.label, group.label, false, selected));
+    }
+    line.insertBefore(select, all);
+  }
+
+  async function show() {
+    if (!current()) return;
+    const ids = groups[select.selectedIndex]?.ids ?? featured;
+    list.replaceChildren();
+    // Only the currently displayed recommendations request details automatically.
+    await Promise.all(ids.map(async id => {
+      const row = index.rows.find(item => item.id === id);
+      if (!row) return;
+      const li = el("li");
+      const link = textLink(row.href, "", "mod-mechanics__link");
+      link.append(el("h3", undefined, row.title));
+      li.append(link);
+      list.append(li);
+      const note = await read(row);
+      if (!current() || !list.contains(li) || !note) return;
+      link.append(el("span", "mod-mechanics__source", note.source), el("p", undefined, note.summary));
+      if (note.condition) link.append(el("p", "mod-mechanics__condition", note.condition));
+    }));
+  }
+
+  select.addEventListener("change", show, { signal });
+  const initial = groups[select.selectedIndex]?.ids ?? featured;
+  const restore = previous && !initial.includes(previous.id) ? previous : undefined;
+  if (!restore) await show();
+  if (!current()) return;
+  if (available.length) heading.textContent = t("机制导览", "Mechanics");
+  const lookup = mechanicsLookup({
+    index, current, signal, nextPage, read, restore,
+    toggle(open) {
+      select.hidden = open;
+      if (open) list.remove();
+      else {
+        host.append(list);
+        if (!list.childElementCount) void show();
+      }
+    },
+  });
+  host.classList.add("mod-mechanics");
+  select.hidden = lookup.open;
+  host.append(line, lookup);
+  if (!lookup.open) host.append(list);
+  host.hidden = false;
+}

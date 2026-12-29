@@ -49,6 +49,10 @@ export function isGuideDataset(choice?: Pick<DatasetChoice, "id" | "scope">): bo
   return choice?.scope === "excerpt" && choice.id.endsWith("-guide");
 }
 
+export function isNameOnlyCatalog(choice?: DatasetChoice): boolean {
+  return choice?.capabilities?.catalog_names_only === true;
+}
+
 export function datasetReferenceLabel(id: string, position?: number): string {
   const name = datasetDisplayLabel(id);
   if (name && name !== id) return name;
@@ -92,6 +96,7 @@ const searchAliases = new Map<string, string[]>([
 
 export function datasetSearchTerms(choice: DatasetChoice): string[] {
   const fields = [choice.id, choice.label, choice.label_en, datasetShortName(choice), ...(searchAliases.get(choice.id) ?? [])];
+  if (isNameOnlyCatalog(choice)) fields.push("目录", "catalog", datasetScopeLabel(choice));
   const terms = new Set<string>();
   for (const field of fields) {
     if (!field) continue;
@@ -135,11 +140,13 @@ export function datasetVersion(choice: DatasetChoice): string {
   if (!guide) return playerVersion(choice.id, release);
   const [, source, date] = guide;
   const version = source && source !== choice.id.replace(/-guide$/, "") ? playerVersion(choice.id, source) : "";
-  return [version, t(`资料 ${date}`, `Guide ${date}`)].filter(Boolean).join(" · ");
+  const stamp = isNameOnlyCatalog(choice) ? t(`目录 ${date}`, `Catalog ${date}`) : t(`资料 ${date}`, `Guide ${date}`);
+  return [version, stamp].filter(Boolean).join(" · ");
 }
 
 export function datasetScopeLabel(choice: DatasetChoice): string {
   if (!choice.available) return t("暂不可用", "Unavailable");
+  if (isNameOnlyCatalog(choice)) return t("仅名称与分类", "Names & categories only");
   if (choice.mod_collection) return t("精选图鉴", "Curated entries");
   if (isGuideDataset(choice)) return t("玩法摘录", "Guide excerpts");
   if (choice.scope === "overlay") return t("原版与改动", "Base & changes");

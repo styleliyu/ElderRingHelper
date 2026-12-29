@@ -145,6 +145,29 @@ describe("cross-library filter coverage", () => {
     expect(notice.hidden).toBe(true);
   });
 
+  it("keeps the icon filter usable while coverage is pending and removable when no source has icons", () => {
+    const pending: Group = { choice: { id: "two", label: "乙", available: true } };
+    const offline = group("three", "丙");
+    offline.choice.available = false;
+    const { form, sync } = setup([group("one", "甲", { illustrated: 0 }), pending, offline], parseSearchState(new URLSearchParams()));
+    const input = form.querySelector<HTMLInputElement>("[name=illustrated]")!;
+    const label = input.closest("label")!;
+    expect(label.hidden).toBe(false);
+    input.click();
+    Object.assign(pending, group("two", "乙", { illustrated: 0 }));
+    sync();
+    expect(input.checked).toBe(true);
+    expect(label.hidden).toBe(false);
+    input.click();
+    expect(label.hidden).toBe(true);
+    pending.inventory!.illustrated = 4;
+    sync();
+    expect(label.hidden).toBe(false);
+    expect(label.textContent).toBe("仅带图标");
+    expect(label.querySelector("small")).toBeNull();
+    expect(form.querySelector("[name=acquisition_types][value=merchant]")?.closest("label")?.textContent).toContain("(2)");
+  });
+
   it("waits for all available type counts before hiding an apparently absent category", () => {
     const first = group("one", "甲", {
       category_counts: { all: 3, weapons: 3, armor: 0 }, type_counts: { weapon: 3 },
@@ -153,12 +176,15 @@ describe("cross-library filter coverage", () => {
     const { form, sync } = setup([first, loading], parseSearchState(new URLSearchParams()));
     const armor = form.querySelector<HTMLInputElement>("[name=category][value=armor]")!;
     expect(armor.disabled).toBe(false);
-    expect(armor.getAttribute("aria-label")).not.toContain("(0)");
+    expect(armor.getAttribute("aria-label") ?? armor.labels?.[0]?.textContent).toBe("防具");
     Object.assign(loading, group("two", "乙", {
       category_counts: { all: 2, weapons: 2, armor: 0 }, type_counts: { weapon: 2 },
     }));
     sync();
     expect(armor.disabled).toBe(true);
+    expect(form.querySelector(".category-fieldset legend")?.textContent).toBe("分类");
+    expect(form.querySelector(".category-fieldset small")).toBeNull();
+    expect(form.querySelector("[value=weapons] + .category-choice")?.textContent).toBe("武器");
   });
 
   it("names the exception instead of listing nine supported libraries", () => {

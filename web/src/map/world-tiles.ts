@@ -101,6 +101,7 @@ export function tileRenderer(host: HTMLElement, map: Basemap, failed: () => void
   let queue: Cell[] = [];
   let pending = 0;
   let timer: number | undefined;
+  let motion: Promise<unknown> | undefined;
   let reported = false;
   let disposed = false;
 
@@ -118,6 +119,7 @@ export function tileRenderer(host: HTMLElement, map: Basemap, failed: () => void
     window.clearTimeout(timer);
     timer = undefined;
     frame = undefined;
+    motion = undefined;
     queue = [];
     for (const tile of tiles.values()) remove(tile);
     reported = false;
@@ -154,16 +156,21 @@ export function tileRenderer(host: HTMLElement, map: Basemap, failed: () => void
         pump();
       };
       const { sheet } = frame;
-      image.onload = () => finish(
-        image.naturalWidth === Math.min(SIZE, levelSize(sheet.width, cell.span) - cell.x * SIZE)
-        && image.naturalHeight === Math.min(SIZE, levelSize(sheet.height, cell.span) - cell.y * SIZE),
-      );
+      image.onload = () => {
+        if (image.naturalWidth !== Math.min(SIZE, levelSize(sheet.width, cell.span) - cell.x * SIZE)
+            || image.naturalHeight !== Math.min(SIZE, levelSize(sheet.height, cell.span) - cell.y * SIZE)) {
+          return finish(false);
+        }
+        // A loaded image may still be transparent when the coarse layer is removed.
+        if (image.decode) void image.decode().then(() => finish(true), () => finish(false));
+        else finish(true);
+      };
       image.onerror = () => finish(false);
       tile.timeout = window.setTimeout(() => finish(false), 20000);
       host.append(image);
       image.src = "/v1/map/basemap/" + map.revision + "/" + frame.sheet.id + "/" + cell.key + ".webp";
     }
-    if (!pending && !reported) {
+    if (!pending && !reported && !motion) {
       for (const tile of tiles.values()) if (tile.level && tile.level !== frame.level) remove(tile);
       // Keep the overview decoded for the next move, without doubling translucent map pixels.
       const thumbnail = tiles.get("0/0/0");
@@ -188,13 +195,23 @@ export function tileRenderer(host: HTMLElement, map: Basemap, failed: () => void
     if (level) cells.unshift({ x: 0, y: 0, level: 0, span: SIZE * 2 ** sheet.max_level, key: "0/0/0" });
     const visible = new Set(cells.map(cell => cell.key));
     for (const tile of tiles.values()) {
-      if (!visible.has(tile.key) && (!tile.ready || tile.level === level || !position(tile, frame))) remove(tile);
+      if (!visible.has(tile.key) && (!tile.ready || (!motion && (tile.level === level || !position(tile, frame))))) remove(tile);
     }
     queue = cells.filter(cell => !tiles.has(cell.key));
     pump();
   }
 
   return {
+    // The viewport still shows the edges of the old frame as the new one moves into place.
+    hold(until: Promise<unknown>) {
+      motion = until;
+      const release = () => {
+        if (motion !== until) return;
+        motion = undefined;
+        if (timer === undefined && !reported) refresh();
+      };
+      void until.then(release, release);
+    },
     draw(layer: WorldLayer, view: View) {
       if (disposed) return;
       const sheet = map.layers.find(item => item.id === layer);

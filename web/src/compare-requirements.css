@@ -59,6 +59,16 @@
 .requirement-inputs input[aria-invalid="true"] { border-color: var(--color-error); }
 .compare-requirements .requirement-error { margin-block-end: .7rem; color: var(--color-error); }
 
+.requirement-player summary {
+  width: fit-content;
+  padding-block: .65rem;
+  font: inherit;
+  font-size: .9rem;
+}
+.requirement-player small:not(:empty) { display: block; margin-block: .25rem; overflow-wrap: anywhere; }
+.requirement-player .button { margin: .15rem .3rem .15rem 0; }
+.requirement-player .button[hidden] { display: none; }
+
 .requirement-verdicts {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -84,6 +94,13 @@
 }
 .requirement-verdict[data-goal="left"] { border-color: var(--compare-left); }
 .requirement-verdict[data-goal="right"] { border-color: var(--compare-right); }
+.requirement-verdict:only-child {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: .3rem 1rem;
+}
 
 .requirement-verdict h3 {
   margin: 0;
@@ -99,6 +116,52 @@
 .compare-requirements small { font-size: .82rem; line-height: 1.55; color: var(--color-muted); }
 .requirement-verdict .requirement-gaps { font-size: .93rem; font-weight: 600; }
 .compare-requirements .button { padding: .35rem .6rem; min-height: 2.45rem; font-size: .88rem; }
+
+.compare-attack-result:not(:empty) {
+  max-width: 58rem;
+  margin-block: .8rem;
+}
+.compare-attack {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  text-align: center;
+  font-size: .9rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.compare-attack caption {
+  text-align: start;
+  color: var(--color-accent-strong);
+  font-weight: 600;
+  font-size: 1rem;
+  padding-block-end: .4rem;
+}
+.compare-attack :is(th, td) {
+  padding: .4rem .3rem;
+  border-block-end: 1px solid var(--compare-rule);
+}
+.compare-attack th {
+  color: var(--color-muted);
+  font-weight: 500;
+  font-size: .86rem;
+}
+.compare-attack th:first-child { text-align: start; width: 30%; }
+.compare-attack tbody td { white-space: pre-line; }
+.compare-attack tbody tr:first-child {
+  background: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+  font-size: 1.08rem;
+  font-weight: 600;
+}
+.compare-attack tfoot td {
+  border: 0;
+  padding: .45rem 0 0;
+  color: var(--color-muted);
+  text-align: start;
+  font-size: .82rem;
+  line-height: 1.55;
+}
 
 @media (min-width: 88rem) {
   .compare-results:has(> .compare-requirements[open]) {

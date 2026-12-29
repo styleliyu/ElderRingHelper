@@ -50,6 +50,125 @@ function entry(): EntryDetailResponse {
 }
 
 let dispose: (() => void) | undefined;
+it("renders public fields only at matching language offsets and keeps a verified skill link", () => {
+  const detail = entry();
+  delete detail.mod_item;
+  const intro = "🌙月色。";
+  const text = intro + " 拾取后使用。 秋风 重量 3.5 属性 火 获取 捡取。";
+  detail.entry.description = text;
+  detail.guide_layout = { zh: { intro_end: intro.length, note_ends: [text.indexOf(" 秋风"), text.indexOf(" 重量")], rows: [
+    [text.indexOf("重量"), text.indexOf(" 3.5"), text.indexOf(" 属性")],
+    [text.indexOf("属性"), text.indexOf(" 火"), text.indexOf(" 获取")],
+    [text.indexOf("获取"), text.indexOf(" 捡取"), text.length],
+  ] } };
+  detail.guide_links![0] = {
+    ...detail.guide_links![0]!, kind: "default_skill", evidence_zh: "秋风", evidence_en: "Autumn Wind",
+  };
+  const { overview } = guideProfile(detail, dataset.id);
+  expect(texts(overview, ".detail-description")).toEqual([intro, "拾取后使用。"]);
+  expect(texts(overview, "dd")).toEqual(["秋风", "3.5", "火", "捡取。"]);
+  expect(overview.querySelector("dd a")?.getAttribute("href")).toBe(entryHash(detail.guide_links![0]!.entity_id));
+  setLocale("en", false);
+  expect(guideProfile(detail, dataset.id).overview.querySelector("dl")).toBeNull();
+});
+
+it("reads UTF-16 field ranges without losing decimals, author punctuation or a final single character", () => {
+  const detail = entry();
+  delete detail.mod_item;
+  const text = "Moon 🌙. Base weight 3.0 Skill notes Wait... Bonus 🌠. Uses 0";
+  detail.sections[1]!.data = { items: [{ language: "en", owner_entity_id: entityId, text }] };
+  detail.guide_layout = { en: { intro_end: 8, note_ends: [], rows: [
+    [9, 20, 24], [25, 36, 44], [45, 50, 54], [55, 59, 61],
+  ] } };
+  setLocale("en", false);
+  const { overview } = guideProfile(detail, dataset.id);
+  expect(texts(overview, ".detail-description")).toEqual(["Moon 🌙."]);
+  expect(texts(overview, "dt")).toEqual(["Base weight", "Skill notes", "Bonus", "Uses"]);
+  expect(texts(overview, "dd")).toEqual(["3.0", "Wait...", "🌠.", "0"]);
+  expect(texts(overview, ".detail-description, dt, dd").join(" ")).toBe(text);
+});
+
+function publicQuotes(zh: string[], en: string[]) {
+  const detail = entry();
+  delete detail.mod_item;
+  const paragraph = (intro: string, notes: string[]) => {
+    let text = intro;
+    const note_ends = notes.map(note => (text += " " + note).length);
+    return { text, layout: { intro_end: intro.length, note_ends, rows: [] } };
+  };
+  const chinese = paragraph("🌙月色。", zh);
+  const english = paragraph("Moonlight.", en);
+  detail.entry.description = chinese.text;
+  detail.sections[1]!.data = { items: [
+    { language: "en", owner_entity_id: entityId, text: english.text },
+  ] };
+  detail.guide_layout = { zh: chinese.layout, en: english.layout };
+  detail.guide_links![0] = {
+    ...detail.guide_links![0]!, kind: "fixed_skill", evidence_zh: "秋风", evidence_en: "Autumn Wind",
+  };
+  return detail;
+}
+
+it("links a single verified skill anywhere in the notes without a field table, in either language", () => {
+  const detail = publicQuotes(["夜🌙", "秋风", "沿路走。"], ["Autumn Wind", "Night 🌙", "Follow the path."]);
+  const zh = guideProfile(detail, dataset.id).overview;
+  expect(texts(zh, ".detail-description")).toEqual(["🌙月色。", "夜🌙", "沿路走。"]);
+  expect(texts(zh, "dt, dd a")).toEqual(["固定战技", "秋风"]);
+  setLocale("en", false);
+  const en = guideProfile(detail, dataset.id).overview;
+  expect(texts(en, ".detail-description")).toEqual(["Moonlight.", "Night 🌙", "Follow the path."]);
+  expect(texts(en, "dt, dd a")).toEqual(["Fixed skill", "Autumn Wind"]);
+  expect(en.querySelector("dd a")?.getAttribute("href")).toBe(entryHash(detail.guide_links![0]!.entity_id));
+});
+
+it.each(["duplicate", "qualified", "other owner", "different translation", "second skill", "shared quote"])(
+  "keeps all notes as prose when a skill cannot be attributed unambiguously (%s)", reason => {
+    const notes = reason === "duplicate" ? ["秋风", "沿路走。", "秋风"] : ["沿路走。", "秋风"];
+    const detail = publicQuotes(notes, ["Autumn Wind"]);
+    const link = detail.guide_links![0]!;
+    switch (reason) {
+      case "qualified": link.qualifier_zh = "一阶"; link.qualifier_en = "First tier"; break;
+      case "other owner": link.evidence_id = link.entity_id; break;
+      case "different translation": link.evidence_en = "A different skill"; break;
+      case "second skill":
+        detail.guide_links!.push({
+          ...link, kind: "default_skill", entity_id: "er:skill:autumn-guide-other",
+          evidence_zh: "沿路走。", evidence_en: "Follow the path.", qualifier_zh: "一阶", qualifier_en: "First tier",
+        });
+        break;
+      case "shared quote":
+        detail.guide_links!.push({ ...link, kind: "related", entity_id: "er:skill:autumn-guide-other" });
+        break;
+    }
+    const { overview } = guideProfile(detail, dataset.id);
+    expect(texts(overview, ".detail-description")).toEqual(["🌙月色。", ...notes]);
+    expect(overview.querySelector("dl")).toBeNull();
+  },
+);
+
+it.each([
+  ["legacy pairs", [[7, 9], [15, 17]]],
+  ["mixed tuples", [[7, 9, 14], [15, 17]]],
+  ["extra coordinate", [[7, 9, 14, 15], [15, 17, 23]]],
+  ["stale first start", [[8, 9, 14], [15, 17, 23]]],
+  ["missing separator", [[7, 9, 13], [14, 17, 23]]],
+  ["gap between rows", [[7, 9, 14], [16, 17, 23]]],
+  ["overlapping rows", [[7, 9, 14], [10, 17, 23]]],
+  ["split inside a label", [[7, 9, 14], [15, 16, 23]]],
+  ["empty value", [[7, 9, 14], [15, 17, 18]]],
+  ["truncated last value", [[7, 9, 14], [15, 17, 19]]],
+  ["end beyond the body", [[7, 9, 14], [15, 17, 24]]],
+  ["unconsumed text after notes", []],
+])("keeps the complete public guide paragraph for %s", (_, rows) => {
+  const detail = entry();
+  delete detail.mod_item;
+  detail.entry.description = "说明。 秋风 重量 3.0. 获取 去 小屋.";
+  detail.guide_layout = { zh: { intro_end: 3, note_ends: [6], rows: rows as [number, number, number][] } };
+  const { overview } = guideProfile(detail, dataset.id);
+  expect(texts(overview, ".detail-description")).toEqual([detail.entry.description]);
+  expect(overview.querySelector("dl")).toBeNull();
+});
+
 async function mount(detail: EntryDetailResponse, guide: DatasetChoice | null = dataset, anchor = "") {
   const api = { datasetId: guide?.id ?? "eldenring", entryDetail: vi.fn().mockResolvedValue(detail) };
   const root = document.createElement("main");
@@ -209,6 +328,34 @@ it("shares the selected libraries and owner without unrelated page state", () =>
     "/ui/?datasets=autumn-guide,eldenring" + entryHash("er:weapon:1")));
   expect(base.searchParams.get("dataset")).toBe("eldenring");
   expect(base.searchParams.get("datasets")).toBe("autumn-guide,eldenring");
+});
+
+it("copies the linked relationship or both compatible skills, bound to the original edition", () => {
+  const weapon = "er:weapon:10000000";
+  const hero = "er:npc:110600";
+  const copy = (id: string, params: URLSearchParams, owner = "eldenring") => {
+    const url = shareUrl(owner, id, "/ui/?dataset=" + owner + entryHash(id) + "?" + params);
+    return new URLSearchParams(new URL(url).hash.split("?")[1]);
+  };
+  const relation = new URLSearchParams({ anchor: "section-relations", relation: "rel:a:serves:b", edition: "p5-a" });
+  const pair = new URLSearchParams({ anchor: "section-skill", edition: "p5-a", upgrade: "9" });
+  pair.append("skill", "er:skill:100");
+  pair.append("skill", "er:skill:801");
+  expect(copy(hero, relation).get("relation")).toBe("rel:a:serves:b");
+  expect(copy(weapon, pair).getAll("skill")).toEqual(pair.getAll("skill"));
+  expect(copy(weapon, pair).get("upgrade")).toBe("9");
+  for (const [id, params] of [[weapon, pair], [hero, relation]] as const) {
+    expect(copy(id, params, "autumn-guide").has("edition")).toBe(false);
+    for (const field of ["edition", "anchor", params.has("skill") ? "skill" : "relation"]) {
+      const invalid = new URLSearchParams(params);
+      invalid.append(field, invalid.get(field)!);
+      expect(copy(id, invalid).has("edition")).toBe(false);
+      invalid.delete(field);
+      expect(copy(id, invalid).has("edition")).toBe(false);
+    }
+  }
+  pair.set("record", "unrelated");
+  expect(copy(weapon, pair).has("skill")).toBe(false);
 });
 
 it("shares an individual acquisition only with its edition on the original article", () => {

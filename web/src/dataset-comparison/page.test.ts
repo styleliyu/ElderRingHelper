@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiClient, ApiClientError } from "../api/client";
 import { fixtureEntryDetail } from "../api/fixtures";
+import "../entry-detail/page";
 import type { DatasetChoice, DatasetComparisonField, DatasetComparisonResponse, WeaponDetailData } from "../api/types";
 import { createApp } from "../app";
 import { setLocale } from "../i18n";
@@ -38,6 +39,27 @@ const payload: DatasetComparisonResponse = {
       target: { dataset_id: "the-hollow-throne", release: "tht-3", entity_id: null, name: null, name_en: null } },
   ],
 };
+
+const fullFields: DatasetComparisonField[] = [
+  ...payload.items[0]!.fields,
+  { ...field, slot: { ...field.slot, field: "requirements.dexterity", unit: "attribute_points" },
+    comparison: "equal", original_value: 12, target_value: 12 },
+  { ...field, slot: { ...field.slot, field: "requirements.intelligence", unit: "attribute_points" },
+    comparison: "inherited", original_value: 20, target_value: 20 },
+  { ...field, slot: { ...field.slot, field: "stamina_cost", unit: "stamina" },
+    original_state: "absent", original_value: null, target_value: 6 },
+  { ...field, slot: { ...field.slot, field: "fp_cost", unit: "fp" },
+    comparison: "uncompared", target_state: "unknown", target_value: "hidden" },
+];
+
+function filter(input: HTMLInputElement, text: string) {
+  input.value = text;
+  input.dispatchEvent(new Event("input"));
+}
+
+function visibleFields(pair: Element) {
+  return [...pair.querySelectorAll("tbody tr:not([hidden]) th")].map(cell => cell.firstChild?.textContent);
+}
 
 let dispose: (() => void) | undefined;
 function start(url = path, datasets = choices, api = new ApiClient({ mode: "fixture" })) {
@@ -164,7 +186,10 @@ describe("cross-dataset comparison", () => {
     expect(query.get("l")).toBe(original.entity_id);
     expect(query.get("r_ds")).toBe(target.dataset_id);
     expect(query.get("r")).toBe(target.entity_id);
+    expect(root.querySelector(".version-pair input")).toBeNull();
+    expect(root.querySelectorAll(".version-pair__actions button")).toHaveLength(1);
     const toggle = root.querySelector<HTMLButtonElement>(".version-pair__actions button")!;
+    expect(toggle.textContent).toBe("只看改动");
     toggle.click();
     expect(root.querySelectorAll("tr[data-comparison]:not([hidden])")).toHaveLength(1);
     expect(root.querySelector('tr[data-comparison="modified"]')?.hasAttribute("hidden")).toBe(false);
@@ -173,10 +198,158 @@ describe("cross-dataset comparison", () => {
     expect(root.querySelectorAll("tr[data-comparison]:not([hidden])")).toHaveLength(2);
   });
 
+  it("filters reviewed fields and pending rows separately and clears an empty search in place", async () => {
+    const { root, load } = start(path + "?upgrade=3&affinity=cold");
+    load.mockResolvedValue({ ...payload, items: [
+      { original, target, status: "matched", fields: fullFields }, payload.items[1]!,
+    ] });
+    await vi.waitFor(() => expect(root.querySelectorAll(".version-pair")).toHaveLength(2));
+    const pair = root.querySelector(".version-pair")!;
+    const input = pair.querySelector<HTMLInputElement>('input[type="search"]')!;
+    expect(input.getAttribute("aria-label")).toContain("月华剑 · 搜索字段或档位");
+    const controls = [...pair.querySelectorAll<HTMLButtonElement>("button")];
+    const changed = controls.find(control => control.textContent === "只看改动")!;
+    const pending = controls.find(control => control.textContent === "只看未比对")!;
+    const reset = controls.find(control => control.textContent === "清除筛选")!;
+    expect(reset.hidden).toBe(true);
+    const link = pair.querySelector<HTMLAnchorElement>(".version-pair__link")!.href;
+    changed.click();
+    expect(visibleFields(pair)).toEqual(["重量", "精力消耗"]);
+    expect(changed.getAttribute("aria-pressed")).toBe("true");
+    pending.click();
+    expect(changed.getAttribute("aria-pressed")).toBe("false");
+    expect(pending.getAttribute("aria-pressed")).toBe("true");
+    expect(visibleFields(pair)).toEqual(["力气需求（点）", "专注消耗"]);
+    filter(input, "  力气  普通＋０ ");
+    expect(visibleFields(pair)).toEqual(["力气需求（点）"]);
+    filter(input, "hidden");
+    expect(visibleFields(pair)).toEqual([]);
+    expect(pair.textContent).not.toContain("hidden");
+    filter(input, "重量");
+    expect(pair.querySelector('[role="status"]')?.textContent).toContain("没有匹配");
+    expect(reset.hidden).toBe(false);
+    expect(root.querySelector("td[colspan]")?.textContent).toContain("移除了该词条");
+    reset.click();
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("");
+    expect(reset.hidden).toBe(true);
+    expect(pair.querySelector('[role="status"]')?.textContent).toBe("");
+    expect(pair.querySelector('[aria-pressed="true"]')).toBeNull();
+    expect(visibleFields(pair)).toHaveLength(fullFields.length);
+    expect(pair.querySelector<HTMLAnchorElement>(".version-pair__link")!.href).toBe(link);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it("matches exact supplied levels without matching deltas or changing a same-name pair", async () => {
+    const { root, load } = start();
+    const fields: DatasetComparisonField[] = [0, 1, 2, 10, 11, 12].map(level => ({
+      ...field, slot: { ...field.slot, affinity: "cold", level }, target_value: 1,
+    }));
+    load.mockResolvedValue({ ...payload, items: [target, { ...target, entity_id: "er:weapon:3" }].map(entry => ({
+      original, target: entry, status: "matched", fields,
+    })) });
+    await vi.waitFor(() => expect(root.querySelectorAll(".version-pair")).toHaveLength(2));
+    const [one, two] = root.querySelectorAll(".version-pair");
+    const input = one!.querySelector<HTMLInputElement>("input")!;
+    filter(input, "重量 寒冷+1");
+    expect(visibleFields(one!)).toEqual(["重量"]);
+    expect(one!.querySelector("tbody tr:not([hidden]) th")?.textContent).toContain("寒冷 · +1 ·");
+    expect(visibleFields(two!)).toHaveLength(fields.length);
+    expect(one!.querySelector("[aria-pressed]")).toBeNull();
+    filter(input, "+3");
+    expect(visibleFields(one!)).toEqual([]);
+    filter(input, "");
+    expect(visibleFields(one!)).toHaveLength(fields.length);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not treat unknown, unavailable or unrecorded values as equal", async () => {
+    const { root, load } = start();
+    const states = ["unknown", "na", "uncollected", null, "known", "unknown"] as const;
+    load.mockResolvedValue({ ...payload, items: [{ original, target, status: "matched",
+      fields: fullFields.map((entry, index) => ({
+        ...entry, comparison: "equal", target_state: states[index] ?? null, target_value: null,
+      })) }] });
+    await vi.waitFor(() => expect(root.querySelector("main table")).not.toBeNull());
+    const pair = root.querySelector(".version-pair")!;
+    expect(pair.querySelectorAll('tr[data-comparison="uncompared"]')).toHaveLength(states.length);
+    expect(pair.textContent).not.toMatch(/相同|有改动|改动 0 项/);
+    expect(pair.querySelector("[aria-pressed]")).toBeNull();
+  });
+
+  it.each([
+    { ...choices[1]!, capabilities: { dataset_comparison: true, catalog_names_only: true } },
+    { ...choices[1]!, id: "example-guide", scope: "excerpt" as const,
+      release: { game: "eldenring", dataset: "example-guide", release: target.release } },
+  ])("rejects a guide or names-only target despite a comparison flag for $id", async choice => {
+    const { root, load } = start(path, [choices[0]!, choice]);
+    load.mockResolvedValue({ ...payload, items: [{
+      original, target: { ...target, dataset_id: choice.id }, status: "matched", fields: fullFields,
+    }] });
+    await vi.waitFor(() => expect(root.textContent).toContain("对照资料不匹配"));
+    expect(root.querySelector(".version-pair")).toBeNull();
+    expect(root.textContent).not.toContain(target.name);
+  });
+
+  it("rejects a comparison deep link owned by a names-only library before making requests", async () => {
+    const { root, load } = start(path, [{
+      ...choices[0]!, capabilities: { dataset_comparison: true, catalog_names_only: true },
+    }, choices[1]!]);
+    await vi.waitFor(() => expect(root.textContent).toContain("跨库对照未启用"));
+    expect(load).not.toHaveBeenCalled();
+  });
+
   it("explains a disabled deep link without calling the endpoint", async () => {
     const { root, load } = start(path, [{ id: "eldenring", label: "原版", available: true }]);
     await vi.waitFor(() => expect(root.textContent).toContain("跨库对照未启用"));
     expect(load).not.toHaveBeenCalled();
+  });
+
+  it.each(["disabled", "offline"])("returns to the selected Mod and its settings when %s", async reason => {
+    vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    const scope = "?dataset=convergence&datasets=eldenring%2Cconvergence";
+    const settings = "?context=shared&upgrade=0&affinity=heavy";
+    const { root, api, load } = start(scope + path + settings,
+      choices.map(choice => ({ ...choice, capabilities: { dataset_comparison: false } })));
+    if (reason === "offline") vi.mocked(api.datasets).mockRejectedValue(new Error("Offline"));
+    await vi.waitFor(() => expect(root.textContent).toContain(reason === "offline" ? "无法获取资料库列表" : "跨库对照未启用"));
+    expect(root.querySelector("main .state-panel a")).not.toBeNull();
+    const link = root.querySelector<HTMLAnchorElement>("main .state-panel a")!;
+    expect(link.href).toBe(location.origin + "/ui/" + scope + detail + settings);
+    link.click();
+    expect(api.datasetId).toBe("convergence");
+    expect(location.hash).toBe(detail + settings);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("opens only the base game when recovering from a withdrawn owner in a multi-library link", async () => {
+    const { root, api, load } = start("?dataset=withdrawn&datasets=withdrawn%2Celdenring%2Cconvergence&lang=en" + path);
+    await vi.waitFor(() => expect(root.textContent).toContain("Browse the base game"));
+    const link = root.querySelector<HTMLAnchorElement>("main .state-panel a")!;
+    link.click();
+    expect(api.datasetId).toBe("eldenring");
+    expect(location.hash).toBe("#/search");
+    expect(location.search).toBe("?lang=en");
+    expect(root.querySelector(".app-shell")?.getAttribute("data-selection")).toBe("eldenring");
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("isolates a conflicting removal without hiding another Mod (removed first %s)", async first => {
+    const { root, load } = start();
+    const removed = { original, status: "removed" as const, fields: [],
+      target: { ...target, entity_id: null, name: null, name_en: null } };
+    const pair = payload.items[0]!;
+    const other = { ...target, dataset_id: "the-hollow-throne", release: "tht-3", name: "另一把剑" };
+    load.mockResolvedValue({ ...payload, items: [
+      ...(first ? [removed, pair] : [pair, removed]),
+      { original, target: other, status: "matched", fields: [] },
+    ] });
+    await vi.waitFor(() => expect(root.querySelector(".version-pair__link")).not.toBeNull());
+    expect(root.querySelectorAll(".version-pair__link")).toHaveLength(1);
+    expect(root.querySelector(".version-pair__link")?.getAttribute("href")).toContain("r_ds=the-hollow-throne");
+    expect(root.textContent).toContain("对照资料不匹配");
+    expect(root.textContent).not.toContain("已移除");
+    expect(root.textContent).not.toContain(target.name);
   });
 
   it("does not interpret missing comparisons as removals", async () => {

@@ -1,0 +1,27 @@
+.mod-reading-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem .75rem;
+  padding-top: .65rem;
+}
+.mod-reading-picker select {
+  min-width: 0;
+  flex: 1 1 13rem;
+  max-width: 23rem;
+  color: var(--color-ink);
+  background: var(--color-surface);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
+}
+.mod-reading-picker .button { max-width: 100%; white-space: normal; }
+.mod-reading-picker .button[aria-disabled="true"] {
+  color: var(--color-muted);
+  background: transparent;
+  border-color: var(--color-line);
+  cursor: default;
+}
+@media (max-width: 35rem) {
+  .mod-reading-picker select { flex-basis: 100%; max-width: none; }
+  .mod-reading-picker .button { min-height: 2.75rem; }
+}

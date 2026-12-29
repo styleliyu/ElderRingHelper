@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterator
 from functools import lru_cache
 import json
 
@@ -9,6 +10,17 @@ from elden_rag.domain.text_sources import native_text_prefix
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
 
 _table_prefix = lru_cache(maxsize=64)(native_text_prefix)
+
+
+def chapter_rows(repo: DetailReadOnlyRepository) -> Iterator[tuple[str, str, str]]:
+    """Same local rows as enrichments_for_entity, without loading unrelated chapters."""
+    if repo.public_only or repo.is_mod_guide or not repo._table_exists("entry_enrichments"):
+        return
+    yield from repo._ro_conn().execute("""
+        SELECT entity_id, kind, section_json FROM entry_enrichments
+        WHERE build_id=? AND visibility='local_only' AND kind IN ('biography', 'mechanic')
+        ORDER BY entity_id, kind
+    """, (repo.build_id,))
 
 
 def guide_lines(repo: DetailReadOnlyRepository) -> dict[str, set[str]]:

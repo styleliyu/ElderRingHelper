@@ -39,7 +39,7 @@ export function commonWeaponContext(
   return (left.context ?? "pve") === (right.context ?? "pve") ? left.context ?? "pve" : undefined;
 }
 
-function hasWeaponEvidence(detail: EntryDetailResponse, guide: boolean): boolean {
+export function hasWeaponEvidence(detail: EntryDetailResponse, guide: boolean): boolean {
   if (guide) return !detail.mod_stats || Boolean(detail.mod_item?.sources.some(ref =>
     ref.revision?.trim() && ref.locator?.trim() && ref.url?.trim()));
   const data = weaponData(detail);

@@ -65,8 +65,11 @@ describe("skill and ash links", () => {
     mount();
     await vi.waitFor(() => expect(thumbs).toHaveBeenCalledTimes(2));
     expect(attach).toHaveBeenCalledOnce();
-    expect(document.querySelector('[data-kind="built_in"] h3')?.textContent).toBe("自带此战技 1");
-    expect(compatible().querySelector("h3")?.textContent).toBe("可安装此战灰 21");
+    expect(document.querySelector('[data-kind="built_in"] h3')?.textContent).toBe("自带此战技");
+    expect(document.querySelectorAll('[data-kind="built_in"] li')).toHaveLength(1);
+    expect(compatible().querySelector("h3")?.textContent).toBe("可安装此战灰");
+    expect(document.querySelector(".skill-links__count")).toBeNull();
+    expect(compatible().querySelector(".skill-links__pages button")?.textContent).toBe("查看全部");
     expect(compatible().querySelector("a")?.hash).toBe(entryHash(ash));
     expect(compatible().querySelectorAll("li")).toHaveLength(3);
     expect(thumbs.mock.calls[1]?.[0]).toEqual(["er:weapon:0", "er:weapon:1", "er:weapon:2"]);

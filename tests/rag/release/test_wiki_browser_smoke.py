@@ -68,6 +68,22 @@ def test_step_link_requires_actual_stage_id_even_when_order_differs() -> None:
         smoke.reading_target(link, marker + "s9")
 
 
+def test_search_card_preserves_grouped_article_and_exact_member_separately() -> None:
+    smoke.check_search_card("place:1", "#/entry/place%3A2", "place:1", "place:2")
+    smoke.check_search_card("item:1", "#/entry/item%3A1", "item:1", "item:1")
+    with pytest.raises(smoke.CheckFailed, match="wrong_result_article"):
+        smoke.check_search_card("place:2", "#/entry/place%3A2", "place:1", "place:2")
+
+
+@pytest.mark.parametrize("href", [
+    None, "#/entry/place%3A1", "#/entry/place%3A20", "#/entry/place%3A2?anchor=section-geography",
+    "https://example.invalid/#/entry/place%3A2",
+])
+def test_direct_search_rejects_missing_or_inexact_member_links(href: str | None) -> None:
+    with pytest.raises(smoke.CheckFailed, match="wrong_result_member"):
+        smoke.check_search_card("place:1", href, "place:1", "place:2")
+
+
 def test_reading_links_require_the_exact_article_section_and_mention() -> None:
     link = "#/entry/example%3Abook?anchor=section-overview&mention=example%3Aplace"
     assert smoke.reading_target(link, "section-overview", mention="example:place") == "example:book"
@@ -185,14 +201,18 @@ def test_missing_or_inconsistent_topic_must_not_pass(patch: dict) -> None:
         smoke.topic_counts({**data, **patch}, "quest-choices")
 
 
-def test_topic_probe_rejects_stale_home_counts_and_reports_only_totals(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_topic_probe_checks_home_tile_and_reports_only_verified_totals(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "playwright.sync_api", SimpleNamespace(Error=ConnectionError))
     browser = Mock()
     page = browser.new_context.return_value.new_page.return_value
     page.evaluate.return_value = 320
     page.url = ORIGIN + "/ui/#/topic/quest-choices"
     page.locator.return_value.count.return_value = 1
-    count = page.locator.return_value.locator.return_value.inner_text
+    tile = page.locator.return_value
+    label = tile.locator.return_value
+    label.inner_text.return_value = "支线分歧与错过"
+    label.count.return_value = 0
+    tile.evaluate.return_value = "#/topic/remembrances"
     response = Mock()
     response.json.return_value = {
         "id": "quest-choices", "dataset_id": "eldenring", "build_id": "private edition",
@@ -203,14 +223,21 @@ def test_topic_probe_rejects_stale_home_counts_and_reports_only_totals(monkeypat
     }
     page.expect_response.side_effect = lambda _: nullcontext(SimpleNamespace(value=response))
     monkeypatch.setitem(smoke.SCENARIOS, "test_topic", lambda probe: smoke.open_topic(probe, "quest-choices"))
-    count.return_value = "1 decision point · 1 branch"
+    wrong = smoke.run_case(browser, 320, 5198, "test_topic", 1000)
+    assert not wrong["ok"] and wrong["failure"] == "wrong_topic_tile"
+    tile.evaluate.return_value = "#/topic/quest-choices"
+    label.count.return_value = 1
+    extra = smoke.run_case(browser, 320, 5198, "test_topic", 1000)
+    assert not extra["ok"] and extra["failure"] == "redundant_topic_counts"
+    label.count.return_value = 0
+    response.json.return_value["relation_total"] = 1
     stale = smoke.run_case(browser, 320, 5198, "test_topic", 1000)
-    assert not stale["ok"] and stale["failure"] == "home_counts_stale"
-    count.return_value = "1 decision point · 2 branches"
+    assert not stale["ok"] and "topic_groups" not in stale
+    response.json.return_value["relation_total"] = 2
     result = smoke.run_case(browser, 320, 5198, "test_topic", 1000)
     assert result["ok"]
     assert (result["topic_groups"], result["topic_articles"], result["topic_relations"]) == (1, 1, 2)
-    assert "private" not in json.dumps([stale, result])
+    assert "private" not in json.dumps([wrong, extra, stale, result])
 
 
 def test_location_target_distinguishes_display_order_and_character_from_stage_id() -> None:

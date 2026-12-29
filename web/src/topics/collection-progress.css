@@ -1,0 +1,53 @@
+.collection-progress {
+  margin-block-end: .8rem;
+  font-size: .94rem;
+}
+.collection-progress > summary {
+  width: fit-content;
+  padding-block: .65rem;
+  color: var(--color-accent-strong);
+  font-weight: 600;
+  cursor: pointer;
+}
+.collection-progress__count {
+  margin-inline-start: .8rem;
+  white-space: nowrap;
+  color: var(--color-muted);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.collection-progress__tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .2rem 1.25rem;
+  padding-block-end: .6rem;
+}
+.collection-progress__filter,
+.collection-progress__check {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  gap: .55rem;
+  cursor: pointer;
+}
+.collection-progress__check {
+  flex: 0 0 2.5rem;
+  justify-content: center;
+}
+:is(.collection-progress__filter, .collection-progress__check) input[type="checkbox"] {
+  width: 1.12rem;
+  height: 1.12rem;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--color-accent-strong);
+  cursor: pointer;
+  scroll-margin-block: calc(var(--atlas-header-height, 0px) + 1.5rem) 1.5rem;
+}
+.collection-item:has(> .collection-progress__check) { gap: .45rem; }
+.collection-progress__check + .topic-article { min-width: 0; }
+@container (max-width: 35rem) {
+  .collection-item .collection-progress__check + .topic-article { gap: .5rem; }
+  .collection-progress__check + .topic-article .topic-icon { width: 2rem; height: 2rem; }
+}

@@ -1,4 +1,6 @@
 .git
+# Linked checkout inside the primary worktree has its own private inputs.
+graysby/
 .codegraph
 .venv
 .pytest_cache

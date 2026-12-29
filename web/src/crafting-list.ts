@@ -1,22 +1,28 @@
 import type { ApiClient } from "./api/client";
 import type { DatasetChoice, EntryDetailResponse } from "./api/types";
+import { vanillaCraftingClient } from "./api/local-crafting";
 import { MARKET_OWNER } from "./components/merchant-button";
 import { renderCraftingGroup } from "./crafting-list-group";
 import { CRAFTING_CHANGE, CRAFTING_PREFIX, readList, validGuideId, type CheckedRecipe, type CraftingList } from "./crafting-list-store";
 import { datasetIds, datasetShortName } from "./dataset-selection";
 import { checkedGuideRecipe } from "./entry-detail/guide-link-data";
+import { loadVanillaRecipe } from "./entry-detail/vanilla-recipe";
 import { datasetDisplayLabel, t } from "./i18n";
 import { resolveRoute } from "./router";
 import { element } from "./saved-row";
 import "./crafting-list.css";
 
-async function loadRecipes(api: ApiClient, list: CraftingList, signal: AbortSignal) {
+async function loadRecipes(api: ApiClient, list: CraftingList, signal: AbortSignal, vanillaBuild?: string) {
   const recipes = new Map<string, CheckedRecipe>();
   const builds = new Set<string>();
   const { dataset, products } = list;
   let client: ApiClient;
   try {
-    client = api.datasetId === dataset ? api : api.forDataset(dataset);
+    if (dataset === "eldenring") {
+      const local = vanillaBuild && await vanillaCraftingClient(api, vanillaBuild, signal);
+      if (!local) return { recipes, conflict: false, client: undefined };
+      client = local;
+    } else client = api.datasetId === dataset ? api : api.forDataset(dataset);
   } catch {
     return { recipes, conflict: false, client: undefined };
   }
@@ -26,6 +32,15 @@ async function loadRecipes(api: ApiClient, list: CraftingList, signal: AbortSign
       const id = products[next++]!.entity_id;
       try {
         if (client.datasetId !== dataset) continue;
+        if (dataset === "eldenring") {
+          if (!vanillaBuild) continue;
+          const recipe = await loadVanillaRecipe(client, id, vanillaBuild, signal);
+          if (!recipe || signal.aborted || client.datasetId !== dataset || api.datasetId !== dataset
+            || recipe.dataset !== dataset || recipe.entry.entity_id !== id || recipe.build_id !== vanillaBuild) continue;
+          builds.add(recipe.build_id);
+          recipes.set(id, recipe);
+          continue;
+        }
         const response = await client.entryDetail<EntryDetailResponse>(id, new URLSearchParams(), signal);
         if (signal.aborted || client.datasetId !== dataset || response?.entry?.entity_id !== id
           || response.schema_version !== "entry-detail-v1") continue;
@@ -43,9 +58,10 @@ async function loadRecipes(api: ApiClient, list: CraftingList, signal: AbortSign
 
 export function mountCraftingList(
   host: HTMLElement, api: ApiClient, ids: string[], choices?: readonly DatasetChoice[],
+  vanillaBuild?: string,
 ): () => void {
   host.classList.add("crafting-list-host");
-  const selected = datasetIds(ids).filter(validGuideId);
+  const selected = datasetIds(ids).filter(id => validGuideId(id) || (id === "eldenring" && !!vanillaBuild));
   const keys = new Set(selected.map(id => CRAFTING_PREFIX + id));
   const route = resolveRoute(location.hash).route;
   let jump = route.kind === "saved" && route.query.get("section") === "crafting";
@@ -73,7 +89,7 @@ export function mountCraftingList(
       loading.setAttribute("role", "status");
       group.append(element("h3", "", label), loading);
       host.append(group);
-      void loadRecipes(api, list, signal).then(({ recipes, conflict, client }) => {
+      void loadRecipes(api, list, signal, vanillaBuild).then(({ recipes, conflict, client }) => {
         if (signal.aborted) return;
         const idsForSale = choice?.mod_collection?.shop_ingredients;
         const shops = choice?.catalog_summary?.facets.guide_roles?.find(row => row.value === "shop_stock")?.count;

@@ -1,56 +1,51 @@
-.weapon-effects {
-  min-width: 0;
-  margin-block: 1rem .4rem;
-  padding-block: .8rem;
-  border-block: 1px solid var(--color-line);
-  font-size: .91rem;
-  line-height: 1.65;
-  overflow-wrap: anywhere;
-}
-
-[data-section-kind="weapon"][aria-busy="true"] .weapon-effects { visibility: hidden; }
-
-.weapon-effects__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: .25rem .85rem;
-}
-
-.weapon-effects .weapon-effects__head h3 {
-  margin: 0;
-  color: var(--color-accent-strong);
-  font-size: 1rem;
-  font-weight: 650;
-}
-
-.weapon-effects__head span {
-  color: var(--color-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.weapon-effects dl {
+.weapon-actions {
   display: grid;
   gap: .45rem;
-  margin: .65rem 0 0;
+  margin: 0;
+  font-size: .9rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
-
-.weapon-effects dl > div {
+.weapon-actions > div { display: grid; grid-template-columns: minmax(4.5rem, 15%) minmax(0,1fr); gap: .5rem; }
+.weapon-actions dt, :is(.ash-note,.coating-note) { color: var(--color-muted); }
+.weapon-actions dd { margin: 0; }
+.weapon-actions a { white-space: normal; }
+.weapon-effects { font-size: .88rem; }
+.weapon-effects > .muted { line-height: 2.5rem; }
+.weapon-effects-notice {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .15rem .75rem;
+  padding-block: .35rem;
+  color: var(--color-muted);
+  font-size: .88rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.weapon-effects-notice button { min-height: 2.5rem; }
+.weapon-effects .weapon-actions { grid-column: 1 / -1; }
+[data-section-kind=weapon][aria-busy=true] :is(.weapon-effects,.weapon-actions,.workshop-coating,.workshop-ash) { visibility: hidden; }
+.weapon-effects summary {
+  line-height: 2.5rem;
+  cursor: pointer;
+  color: var(--color-accent-strong);
+  list-style-position: inside;
+}
+.weapon-effects input[type="search"] { width: 100%; min-width: 0; min-height: 2.4rem; margin: 0 0 .35rem; }
+.workshop-options {
   display: grid;
-  grid-template-columns: minmax(6rem, 15%) minmax(0, 1fr);
-  gap: .25rem .8rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(8rem,100%), 1fr));
+  max-height: min(38vh, 21rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 .25rem;
 }
-
-.weapon-effects dt, .weapon-effects p { color: var(--color-muted); }
-.weapon-effects dd { margin: 0; }
-.weapon-effects[data-enchant="allowed"] strong { color: var(--color-positive); }
-.weapon-effects[data-enchant="blocked"] strong { color: var(--color-restricted); }
-.weapon-effects p { font-size: .83rem; margin: .7rem 0 0; }
-.weapon-effects a.text-link { white-space: normal; text-underline-offset: .2em; }
-
-@media (max-width: 640px) {
-  .weapon-effects dl { gap: .8rem; }
-  .weapon-effects dl > div { grid-template-columns: minmax(0, 1fr); gap: .05rem; }
-  .weapon-effects dt { font-size: .82rem; }
-  .weapon-effects a.text-link { padding-block: .15rem; }
-}
+.workshop-options strong { grid-column: 1 / -1; font-size: .8rem; color: var(--color-muted); margin-top: .5rem; }
+.workshop-options button { background: none; border: 0; color: var(--color-text); text-align: start; padding: .35rem .1rem; min-height: 2.5rem; cursor: pointer; }
+.workshop-options button:is(:hover,[aria-pressed=true]) { color: var(--color-accent-strong); text-decoration: underline; text-underline-offset: .3em; }
+:is(.ash-note,.coating-note) { grid-column: 2; font-size: .85rem; line-height: 1.6; overflow-wrap: anywhere; text-wrap: pretty; }
+:is(.ash-note,.coating-note):empty { display: none; }
+:is(.ash-note,.coating-note) a { margin-left: .65rem; }
+.entry-detail-content .mechanic-group .coated dd { color: var(--color-positive); font-weight: bold; }

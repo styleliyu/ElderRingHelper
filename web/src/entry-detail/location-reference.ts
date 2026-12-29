@@ -1,19 +1,12 @@
+import { element as node } from "../dom";
 import type { EntryIdentity } from "../api/types";
 import { isEn, t } from "../i18n";
-import "./location-reference.css";
 
 interface MapReference {
   uri: string;
   alt: string;
   caption: string;
   kind: "landmark" | "pickup" | "reference";
-}
-
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string): HTMLElementTagNameMap[K] {
-  const result = document.createElement(tag);
-  result.className = className;
-  if (text) result.textContent = text;
-  return result;
 }
 
 function readReference(row: Record<string, unknown>, entry: EntryIdentity): MapReference | null {

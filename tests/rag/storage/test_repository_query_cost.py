@@ -19,7 +19,10 @@ _GROUP = "er:identity:entry:convergence:weapon:7"
 _MEMBERS = ("owner", "variant-a", "variant-z")
 
 
-def _build(root: Path, *, extra_member: str = "variant-z", indexed: bool = True, noise: int = 0) -> Path:
+def _build(
+    root: Path, *, extra_member: str = "variant-z", indexed: bool = True, noise: int = 0,
+    with_evidence: bool = False,
+) -> Path:
     root.mkdir(exist_ok=True)
     schema = Path(storage.__file__).with_name("schema.sql").read_text(encoding="utf-8")
     database = root / "knowledge.sqlite3"
@@ -45,6 +48,10 @@ def _build(root: Path, *, extra_member: str = "variant-z", indexed: bool = True,
             ("legacy-variant", "active", "weapon", _GROUP.upper(), 0),
         ])
         db.executemany(insert, ((f"n{i}", "active", "item", None, 1) for i in range(noise)))
+        db.execute("UPDATE entities SET name_zh_normalized = 'the gate' WHERE entity_id IN ('owner','shield','previous')")
+        db.execute("UPDATE entities SET name_en_normalized = 'the gate' WHERE entity_id IN ('owner','variant-a')")
+        db.execute("UPDATE entities SET source_refs_json=? WHERE entity_id='owner'",
+                   (json.dumps([{"source_id": "detail_recipe_ammo_candidates"}]),))
         for key, public in (("z", 1), ("a", 0), ("b", 1), ("unrelated", 1)):
             db.execute(
                 "INSERT INTO chunks VALUES(?,'active',?,'text','test','test','title','text','en',"
@@ -53,12 +60,61 @@ def _build(root: Path, *, extra_member: str = "variant-z", indexed: bool = True,
             )
         link = "INSERT INTO chunk_entities VALUES('active',?,?,'direct','',1.0)"
         db.executemany(link, [("z", "owner"), ("a", "owner"), ("b", "owner"), ("b", "shield")])
+        if with_evidence:
+            db.executemany(link, [("z", "shield"), ("a", "shield")])
+            db.execute("UPDATE chunks SET entity_ids_json=? WHERE chunk_id IN ('z','a')",
+                       (json.dumps(["owner", "shield"]),))
+            # The index mentions the shield on b but the evidence does not support that entity.
+            db.execute("UPDATE chunks SET entity_ids_json=? WHERE chunk_id='b'", (json.dumps(["owner"]),))
         db.executemany(link, (("unrelated", f"n{i}") for i in range(noise)))
         db.commit()
     manifest = {"active_build_id": "active", "database_path": database.name, "manifest_sha256": digest,
                 "database_sha256": hashlib.sha256(database.read_bytes()).hexdigest()}
     (root / "current-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     return root
+
+
+@pytest.mark.parametrize("public", [False, True])
+def test_entry_projects_loaded_chunks_without_extra_point_reads(tmp_path: Path, public: bool) -> None:
+    from elden_rag.application.search_service import SearchService
+
+    with ReadOnlyRepository.open_current(_build(tmp_path, with_evidence=True), public_only=public) as repo:
+        service = SearchService(repo, defer_retrieval=True)
+        expected = [service._project_evidence("evidence-" + key, entity_id="shield")
+                    for key in (["z"] if public else ["a", "z"])]
+        statements = []
+        repo._connection.set_trace_callback(statements.append)
+        try:
+            actual = service.get_entity("shield").evidence
+        finally:
+            repo._connection.set_trace_callback(None)
+        assert actual == expected
+        assert len([sql for sql in statements if "FROM chunks " in sql]) == 1
+
+
+@pytest.mark.parametrize("public", [False, True])
+def test_entities_for_chunks_limits_after_redaction_and_reads_shared_entities_once(
+    tmp_path: Path, public: bool
+) -> None:
+    with ReadOnlyRepository.open_current(_build(tmp_path, with_evidence=True), public_only=public) as repo:
+        ids = ["z", "a", "absent", "b"]
+        expected = {key: repo.entities_for_chunk(key, limit=1) for key in ids}
+        assert expected["b"][0]["entity_id"] == ("shield" if public else "owner")
+        statements = []
+        repo._connection.set_trace_callback(statements.append)
+        try:
+            actual = repo.entities_for_chunks([*ids, "b", ""], limit=1)
+        finally:
+            repo._connection.set_trace_callback(None)
+        assert list(actual) == ids
+        assert actual == expected
+        assert len([sql for sql in statements if "SELECT " in sql]) == 2
+        across_batches = ["a", *(f"none{i}" for i in range(399)), "z"]
+        linked = repo.entities_for_chunks(across_batches)
+        assert all(linked[key] == repo.entities_for_chunk(key) for key in ("a", "z"))
+        assert linked["none100"] == ()
+        with pytest.raises(ValueError):
+            repo.entities_for_chunks([], limit=0)
 
 
 def test_identity_members_keep_build_type_prefix_and_navigation_boundaries(tmp_path: Path) -> None:
@@ -145,7 +201,19 @@ def test_single_chunk_batch_preserves_visibility_order_and_per_entity_limit(
         assert repo._connection.execute("PRAGMA query_only").fetchone()[0] == 1
 
 
-@pytest.mark.parametrize("operation", ["identity", "chunks"])
+def test_exact_name_keeps_bilingual_ties_unique_and_limits_before_public_projection(tmp_path: Path) -> None:
+    root = _build(tmp_path)
+    with ReadOnlyRepository.open_current(root) as repo:
+        rows = repo.find_entities_by_name("  ＴＨＥ  Gate ")
+        assert [row["entity_id"] for row in rows] == ["owner", "shield", "variant-a"]
+        assert repo.find_entities_by_name("the gate", limit=2) == rows[:2]
+        assert repo.find_entities_by_name("gate") == ()
+    with ReadOnlyRepository.open_current(root, public_only=True) as repo:
+        assert repo.find_entities_by_name("the gate", limit=1) == ()
+        assert [r["entity_id"] for r in repo.find_entities_by_name("the gate", limit=2)] == ["shield"]
+
+
+@pytest.mark.parametrize("operation", ["identity", "chunks", "names", "absent"])
 def test_indexed_point_reads_do_not_walk_unrelated_build_rows(tmp_path: Path, operation: str) -> None:
     with ReadOnlyRepository.open_current(_build(tmp_path, noise=2048)) as repo:
         if operation == "identity":
@@ -161,6 +229,10 @@ def test_indexed_point_reads_do_not_walk_unrelated_build_rows(tmp_path: Path, op
         try:
             if operation == "identity":
                 assert repo.identity_member_ids("variant-a") == _MEMBERS
+            elif operation == "names":
+                assert len(repo.find_entities_by_name("The Gate", limit=10)) == 3
+            elif operation == "absent":
+                assert repo.find_entities_by_name("missing", limit=10) == ()
             else:
                 assert len(repo.chunks_for_entities(["owner"])["owner"]) == 3
         finally:

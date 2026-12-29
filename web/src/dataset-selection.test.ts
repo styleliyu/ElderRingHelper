@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DatasetChoice } from "./api/types";
 import {
-  datasetScopeLabel, datasetShortName, datasetVersion, rememberDatasets, renderDatasetPicker, selectedDatasets,
+  datasetScopeLabel, datasetShortName, datasetVersion, guideScope, rememberDatasets, renderDatasetPicker, selectedDatasets,
 } from "./datasets";
 import { setLocale } from "./i18n";
 import { renderSearchHeading } from "./atlas-header";
@@ -157,6 +157,53 @@ describe("dataset selection and deep links", () => {
 });
 
 describe("dataset picker", () => {
+  it.each(["zh", "en"] as const)("identifies name-only catalogs by scope and edition without counters in %s", locale => {
+    setLocale(locale, false);
+    const en = locale === "en";
+    const scope = en ? "Names & categories only" : "仅名称与分类";
+    const limited = collections.map(choice => ({
+      ...choice, capabilities: { catalog_names_only: true },
+      catalog_summary: { total: 19, illustrated: 0, type_counts: { weapon: 19 }, category_counts: { weapons: 19 },
+        numeric_fields: {}, facets: {}, category_labels: {}, mod_diff_applicable: false },
+    }));
+    const { trigger, dialog, quick, action, check } = mount([limited[0]!.id], [...choices, ...limited]);
+    trigger.click();
+    for (const choice of limited) {
+      const row = check(choice.id).closest("label")!;
+      expect(row.querySelector(".dataset-picker__scope")?.textContent).toBe(scope);
+      expect(datasetVersion(choice)).toContain(en ? "Catalog 2026-12-26" : "目录 2026-12-26");
+      expect(row.querySelector(".dataset-picker__version")?.textContent).toBe(datasetVersion(choice));
+      expect(row.querySelector(".dataset-picker__coverage")?.textContent).toBe(scope);
+      expect(row.querySelector(".dataset-picker__totals")).toBeNull();
+      expect(row.querySelector(".dataset-picker__image-status")).toBeNull();
+      expect(quick.querySelector<HTMLOptionElement>(`option[value="${choice.id}"]`)?.label).toContain(scope);
+      expect(guideScope(choice)).toContain(en ? "Chinese or English name" : "中英文名称");
+      expect(guideScope(choice)).toContain(en ? "category" : "分类");
+      expect(guideScope(choice)).not.toMatch(/别名|正文|数值|反查|alias|description|stats/i);
+    }
+    expect(datasetScopeLabel({ ...limited[0]!, available: false })).toBe(en ? "Unavailable" : "暂不可用");
+    expect(datasetScopeLabel(collections[0]!)).toBe(en ? "Guide excerpts" : "玩法摘录");
+    expect(guideScope()).not.toMatch(/别名|玩法|alias|gameplay/i);
+    expect(guideScope(collections[0]!)).toContain(en ? "aliases" : "别名");
+    action("find").click();
+    const input = dialog.querySelector<HTMLInputElement>(".dataset-picker__query")!;
+    input.value = en ? "catalog" : "目录";
+    input.dispatchEvent(new Event("input"));
+    expect([...dialog.querySelectorAll<HTMLElement>(".dataset-picker__row:not([hidden])")].map(row => row.dataset.dataset))
+      .toEqual(limited.map(choice => choice.id));
+  });
+
+  it("does not use stale media or collection totals as a fallback for a names-only catalog", () => {
+    const stale = { ...choices[2]!, capabilities: { catalog_names_only: true, icon_search: true } };
+    const { trigger, action, check } = mount([stale.id], [stale, choices[0]!]);
+    trigger.click();
+    const row = check(stale.id).closest("label")!;
+    expect(action("by-image").disabled).toBe(true);
+    expect(row.querySelector(".dataset-picker__totals, .dataset-picker__image-status")).toBeNull();
+    expect(row.textContent).toContain("仅名称与分类");
+    expect(guideScope(stale)).not.toContain("装备");
+  });
+
   it.each(["zh", "en"] as const)("uses registered %s names, independent navigation symbols and explicit editions", locale => {
     setLocale(locale, false);
     const initial = mount(["eldenring"], registry(7));
@@ -171,6 +218,9 @@ describe("dataset picker", () => {
     expect(collections.map(datasetVersion)).toEqual([edition, edition, "1.5.0 · " + edition]);
     expect([...quick.options].slice(-3).map(option => option.label)).toEqual(names);
     expect(trigger.querySelector(".dataset-picker__label")?.textContent).toBe("ERTE");
+    expect(trigger.querySelector(".dataset-picker__badge")).toBeNull();
+    expect(trigger.textContent).toBe("ERTE");
+    expect(trigger.getAttribute("aria-label")).toBe(locale === "en" ? "Choose datasets · ERTE" : "选择资料库 · ERTE");
     trigger.click();
     const symbols = [...dialog.querySelectorAll(".dataset-picker__row .entry-sigil path")];
     expect(new Set(symbols.map(path => path.getAttribute("d"))).size).toBe(10);
@@ -206,6 +256,7 @@ describe("dataset picker", () => {
     expect(selectedDatasets(link.searchParams, reordered)).toEqual(ids);
     const reopened = mount(ids, reordered);
     expect(reopened.action("badge").textContent).toBe(String(size));
+    expect(reopened.trigger.getAttribute("aria-label")).toContain(`已选 ${size} 个`);
     reopened.trigger.click();
     expect(document.activeElement).toBe(reopened.check("eldenring"));
   });
@@ -249,7 +300,7 @@ describe("dataset picker", () => {
     expect(change).toHaveBeenCalledExactlyOnceWith(selected.slice(1));
   });
 
-  it("uses the catalog totals over the count of reviewed cards", () => {
+  it("keeps a single catalog's identity and focus without a badge, catalog totals or card counts", () => {
     const guide: DatasetChoice = {
       ...choices[2]!,
       catalog_summary: {
@@ -257,11 +308,19 @@ describe("dataset picker", () => {
         mod_diff_applicable: false, facets: {}, category_labels: {},
       },
     };
-    const { dialog } = mount([guide.id], [guide]);
-    expect(dialog.querySelector(".dataset-picker__totals")?.textContent).toBe("111 条 · 47 条带图");
+    const { trigger, dialog, action, check } = mount([guide.id], [guide]);
+    expect(trigger.querySelector(".dataset-picker__badge")).toBeNull();
+    expect(trigger.textContent).toBe("法环重铸");
+    trigger.click();
+    expect(document.activeElement).toBe(check(guide.id));
+    expect(dialog.querySelector(".dataset-picker__totals")).toBeNull();
+    expect(dialog.querySelector(".dataset-picker__coverage")?.textContent).toBe("精选图鉴搜图未标注");
+    expect(dialog.textContent).not.toMatch(/111 条|47 条|90 条|46 条|带图数/);
+    expect(action("count").getAttribute("role")).toBe("status");
+    expect(action("count").textContent).toBe("已选 1 / 1");
   });
 
-  it("keeps icon counts, image search, appearance search and service availability independent", () => {
+  it("keeps image search, appearance search and service availability independent without listing counts", () => {
     const list: DatasetChoice[] = [
       { ...choices[0]!, capabilities: { icon_search: true } },
       { ...choices[1]!, capabilities: { visual_search: true, similar_icons: true },
@@ -273,11 +332,15 @@ describe("dataset picker", () => {
     const { trigger, check, action } = mount(["reforged-guide"], list);
     const row = (id: string) => check(id).closest("label")!;
     trigger.click();
-    expect(row("eldenring").textContent).toContain("带图数未提供");
+    for (const { id } of list) {
+      expect(row(id).querySelector(".dataset-picker__totals")).toBeNull();
+      expect(row(id).textContent).not.toMatch(/带图数未提供|\d+ 条|条带图/);
+    }
+    expect(row("eldenring").querySelector(".dataset-picker__image-status")?.classList.contains("is-enabled")).toBe(true);
     expect(row("eldenring").querySelector(".dataset-picker__image-status")?.textContent).toBe("可搜图");
-    expect(row("convergence").textContent).toContain("18 条 · 7 条带图");
+    expect(row("convergence").querySelector(".dataset-picker__image-status")?.classList.contains("is-enabled")).toBe(false);
     expect(row("convergence").textContent).toContain("搜图未标注");
-    expect(row("reforged-guide").textContent).toContain("资料卡 4 条 · 0 条带图");
+    expect(row("reforged-guide").textContent).toContain("精选图鉴");
     expect(row("reforged-guide").textContent).toContain("未启用搜图");
     expect(check("reforged-guide").disabled).toBe(false);
     expect(row("offline").querySelector(".dataset-picker__image-status, .dataset-picker__totals")).toBeNull();
@@ -301,13 +364,13 @@ describe("dataset picker", () => {
       { ...collections[0]!, mod_collection: { items: 10, illustrated: 0, with_facts: 9 } },
       { ...collections[1]!, catalog_summary: { ...summary, illustrated: 3 } },
     ];
-    const { trigger, check, action, change } = mount(["reforged-guide"], list);
+    const { trigger, check, action, change, dialog } = mount(["reforged-guide"], list);
     expect(action("by-image").disabled).toBe(true);
     trigger.click();
-    const cell = (id: string, field = "image-status") =>
-      check(id).closest("label")!.querySelector(`.dataset-picker__${field}`)!.textContent;
+    const cell = (id: string) => check(id).closest("label")!.querySelector(".dataset-picker__image-status")!.textContent;
     expect(cell("reforged-guide")).toBe(en ? "No icons yet" : "暂无图");
-    expect(cell("reforged-guide", "totals")).toBe(en ? "253 entries · 0 illustrated" : "253 条 · 0 条带图");
+    expect(dialog.querySelector(".dataset-picker__totals")).toBeNull();
+    expect(dialog.textContent).not.toMatch(/253 entries|0 illustrated|253 条|条带图|Icon count unknown|带图数未提供/);
     expect(cell("convergence")).toBe(en ? "Image search off" : "未启用搜图");
     expect(cell("eldenring")).toBe(en ? "Image search unknown" : "搜图未标注");
     expect(cell("golden-age-guide")).toBe(en ? "No card icons" : "资料卡暂无图");
@@ -366,9 +429,12 @@ describe("dataset picker", () => {
     trigger.click();
     expect(action("by-image").disabled).toBe(true);
     expect(action("by-image").title).toContain("No datasets with confirmed image search support");
-    expect(dialog.textContent).not.toMatch(/NaN|undefined|0 illustrated|46 illustrated/);
-    for (const row of dialog.querySelectorAll(".dataset-picker__totals")) {
-      expect(row.textContent).toBe("5 entries · Icon count unknown");
+    expect(dialog.textContent).not.toMatch(/NaN|undefined|illustrated|5 entries|Icon count unknown/);
+    expect(dialog.querySelector(".dataset-picker__totals")).toBeNull();
+    for (const item of list) {
+      const row = check(item.id).closest("label")!;
+      expect(row.querySelector(".dataset-picker__image-status")?.textContent).toBe("Image search unknown");
+      expect(row.querySelector(".is-enabled")).toBeNull();
     }
     action("by-image").click();
     expect(check(list[0]!.id).checked).toBe(true);
@@ -382,7 +448,8 @@ describe("dataset picker", () => {
     expect(dialog.open).toBe(true);
     expect(document.activeElement).toBe(check("convergence"));
     expect(check("offline").disabled).toBe(true);
-    expect(dialog.textContent).toContain("90 条 · 46 条带图");
+    expect(check("reforged-guide").closest("label")?.textContent).toContain("精选图鉴");
+    expect(dialog.querySelector(".dataset-picker__totals")).toBeNull();
     action("clear").click();
     expect(action("apply").disabled).toBe(true);
     expect(action("count").textContent).toContain("已选 0");
@@ -437,6 +504,8 @@ describe("dataset picker", () => {
     expect(dialog.textContent).toContain("Linked dataset is not loaded");
     expect(dialog.textContent).not.toContain("never-loaded");
     expect(trigger.title).toContain("Library 1 not loaded");
+    expect(action("badge").textContent).toBe("3");
+    expect(trigger.getAttribute("aria-label")).toContain("3 selected, Library 1 not loaded");
     expect(trigger.getAttribute("aria-label")).not.toContain("never-loaded");
     expect(quick.selectedIndex).toBe(-1);
     quick.value = "reforged-guide";
@@ -514,6 +583,7 @@ describe("finding datasets inside the picker", () => {
     expect(document.activeElement).toBe(query);
     expect(action("tools").hidden).toBe(true);
     expect(action("filters").hidden).toBe(false);
+    expect(action("notice").textContent).toBe("");
     for (const [term, id] of [
       ["污染版", "erte-guide"], ["ＥＲＴＥ", "erte-guide"], ["重铸", "reforged-guide"], ["ERR", "reforged-guide"],
       ["Golden Age", "golden-age-guide"], ["褪色燃烧", "golden-age-guide"], ["AON", "age-of-night-guide"],
@@ -523,6 +593,7 @@ describe("finding datasets inside the picker", () => {
     ] as const) {
       search(term);
       expect(shown(), term).toEqual([id]);
+      expect(action("notice").textContent).toMatch(locale === "en" ? /^1 shown/ : /^显示 1 个/);
     }
     search("unregistered");
     expect(shown()).toEqual([]);
@@ -531,6 +602,7 @@ describe("finding datasets inside the picker", () => {
     action("reset-search").click();
     expect(document.activeElement).toBe(query);
     expect(shown()).toHaveLength(11);
+    expect(action("notice").textContent).toBe("");
     expect(check("eldenring").checked).toBe(true);
     expect(change).not.toHaveBeenCalled();
   });
@@ -542,7 +614,7 @@ describe("finding datasets inside the picker", () => {
     key("/");
     search("鬼武者，THT、重铸, offline");
     expect(shown()).toEqual(["reforged-guide", "offline", "the-hollow-throne", "onimusha-guide"]);
-    expect(action("notice").textContent).toContain("另已选 2 个");
+    expect(action("notice").textContent).toBe("显示 4 个 · 另已选 2 个");
     action("matches").click();
     expect(action("count").textContent).toBe("已选 5 / 10");
     expect(check("offline").checked).toBe(false);
@@ -589,6 +661,7 @@ describe("finding datasets inside the picker", () => {
   it("limits keyboard focus to visible and available rows and never submits a composing search", () => {
     const { query, action, search, shown, key, check, change, dialog } = start(["offline", "eldenring"]);
     key("/");
+    expect(action("notice").textContent).toBe("应用时会移除不可用的资料库");
     search("离线库, ERTE, 鬼武者");
     expect(action("notice").textContent).toContain("应用时会移除不可用的资料库");
     key("ArrowDown");

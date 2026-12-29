@@ -1,8 +1,11 @@
+import { button, element, textLink } from "../dom";
 import { ApiClientError, type ApiClient } from "../api/client";
 import type { EntryDetailResponse, EntryLinks, SkillLinkKind } from "../api/types";
 import { hydrateEntryThumbnails } from "../components/entry-image";
 import { displayEntryNames, t } from "../i18n";
 import { entryHash } from "../router";
+import { appendCursorPages } from "./cursor-pages";
+import { bindSkillPreview, bindSkillPreviewAshes } from "./skill-preview";
 import { weaponTypeLabel } from "../search/catalog";
 import "./skill-links.css";
 
@@ -28,32 +31,110 @@ interface Options {
   attach: (section: HTMLElement) => void;
 }
 
-function button(label: string, action?: () => void): HTMLButtonElement {
-  const item = document.createElement("button");
-  item.type = "button";
-  item.className = "button button--quiet";
-  item.textContent = label;
-  if (action) item.onclick = action;
-  return item;
+function initialView(saved?: LinkView): LinkView {
+  if (!saved || (saved.weaponType !== undefined && (!Number.isSafeInteger(saved.weaponType) || !weaponTypeLabel(saved.weaponType)))) {
+    return { expanded: false, cursors: [] };
+  }
+  const expanded = saved.expanded === true;
+  const cursors = expanded && Array.isArray(saved.cursors)
+    && saved.cursors.every(value => typeof value === "string" && value.length && value.length <= 2048) ? [...saved.cursors] : [];
+  return { expanded, cursors, ...(saved.weaponType !== undefined && { weaponType: saved.weaponType }) };
 }
 
-const initialView = (): LinkView => ({ expanded: false, cursors: [] });
+function equipmentCount(total: number) {
+  return t(`共 ${total} 件`, `${total} ${total === 1 ? "item" : "items"}`);
+}
+
+function weaponFilter(result: EntryLinks, selected: number | undefined, label: string, change: (id?: number) => void) {
+  const types = result.availability === "available" || result.availability === "empty"
+    ? result.weapon_types.filter(type => weaponTypeLabel(type)) : [];
+  if (types.length < 2 && selected === undefined) return;
+  const filter = element("select");
+  filter.setAttribute("aria-label", label + t(" · 武器类型", " · Weapon type"));
+  filter.append(new Option(t("全部武器类型", "All weapon types"), ""));
+  if (selected !== undefined && !types.includes(selected) && weaponTypeLabel(selected)) types.push(selected);
+  for (const id of types) filter.append(new Option(weaponTypeLabel(id), String(id)));
+  filter.value = selected === undefined ? "" : String(selected);
+  filter.onchange = () => change(filter.value ? Number(filter.value) : undefined);
+  return filter;
+}
+
+function linkedEntries(result: EntryLinks, ash: boolean) {
+  if (result.kind !== "ash_compatible" || result.availability !== "available") return [];
+  if (!ash && result.ash_ids !== undefined) return result.ash_ids;
+  const ids = new Set<string>();
+  for (const item of result.items) {
+    for (const binding of item.bindings) {
+      if (ash) {
+        if (binding.ash_id === result.entity_id && /^er:skill:\d+$/.test(binding.skill_id)) ids.add(binding.skill_id);
+      } else if (binding.ash_id && /^er:gem:\d+$/.test(binding.ash_id)) ids.add(binding.ash_id);
+    }
+  }
+  return [...ids];
+}
+
+function showRelated(
+  host: HTMLElement, ids: string[], ash: boolean, api: ApiClient, result: EntryLinks, signal: AbortSignal, pageOnly: boolean,
+) {
+  if (!ids.length) return;
+  const links = element("div", "skill-links__related");
+  const label = ash ? t("查看战技", "View skill") : t("查看战灰", "View Ash of War");
+  const single = ids.length === 1 ? textLink(entryHash(ids[0]!), label) : undefined;
+  const current = () => !signal.aborted && api.datasetId === result.dataset_id && links.isConnected;
+  if (single) links.append(single);
+  else links.setAttribute("role", "status");
+  host.append(links);
+  async function captions() {
+    if (!single) links.textContent = t("正在核对名称…", "Checking names…");
+    try {
+      const { items, missingIds } = await api.entrySummariesWithMissing(ids, signal, result.build_id);
+      if (!current()) return;
+      if (!ash) bindSkillPreviewAshes(result, items, missingIds);
+      const choices: HTMLAnchorElement[] = [];
+      for (const id of ids) {
+        const entry = items.get(id);
+        if (!entry || entry.entity_id !== id || entry.entity_type !== (ash ? "skill" : "ash_of_war")
+          || (!entry.name_zh?.trim() && !entry.name_en?.trim())) continue;
+        const name = displayEntryNames(entry.name_zh, entry.name_en).primary;
+        if (single) {
+          const prefix = ash ? t("战技", "Skill") : pageOnly ? t("本页适配", "On this page") : t("适配", "Compatible");
+          single.textContent = [prefix, name].join(" · ");
+          return;
+        }
+        const href = entryHash(id) + (ash ? "" : "?anchor=section-skill-links");
+        choices.push(textLink(href, name, "text-link skill-links__choice"));
+      }
+      if (single) {
+        single.remove();
+        return;
+      }
+      if (new Set(choices.map(link => link.textContent)).size < choices.length) {
+        choices.forEach((link, index) => link.prepend(`${index + 1} · `));
+      }
+      links.replaceChildren(...choices);
+      if (!choices.length) links.textContent = t("暂无可核对的词条。", "No confirmed entries.");
+    } catch {
+      if (!single && current()) links.replaceChildren(button(t("重试", "Retry"), () => void captions()));
+    }
+  }
+  void captions();
+}
 
 export function mountSkillLinks({ api, detail, signal, history, attach }: Options): void {
   const { entity_id: center, entity_type: type } = detail.entry;
   const ash = type === "ash_of_war";
   if (!ash && type !== "skill") return;
-  const area = document.createElement("section");
-  area.className = "detail-section skill-links";
+  const dataset = api.datasetId;
+  const build = detail.build_id;
+  const live = () => !signal.aborted && api.datasetId === dataset && detail.build_id === build && detail.entry.entity_id === center;
+  const area = element("section", "detail-section skill-links");
   area.dataset.sectionKind = "skill_links";
-  const heading = document.createElement("h2");
-  heading.textContent = t("关联装备", "Linked equipment");
+  const heading = element("h2", undefined, t("关联装备", "Linked equipment"));
   area.append(heading);
   let attached = false;
 
   function group(kind: SkillLinkKind) {
-    const list = document.createElement("section");
-    list.className = "skill-links__group";
+    const list = element("section", "skill-links__group");
     list.dataset.kind = kind;
     list.hidden = true;
     area.append(list);
@@ -69,120 +150,136 @@ export function mountSkillLinks({ api, detail, signal, history, attach }: Option
         attach(area);
       }
     };
-    function render(result: EntryLinks, view: LinkView, restoreFocus: boolean) {
+    function render(result: EntryLinks, view: LinkView, request: AbortSignal, action?: "page" | "filter") {
+      const focus = action && (document.activeElement === document.body || list.contains(document.activeElement));
       list.replaceChildren();
-      if (result.availability !== "available" && view.weaponType === undefined) {
+      const related = linkedEntries(result, ash);
+      const skillAshes = !ash && kind === "ash_compatible" && result.availability === "available";
+      const needsAsh = skillAshes && related.length !== 1;
+      // Older responses cannot attribute equipment on other pages to the Ash shown here.
+      const pageOnly = skillAshes && result.ash_ids === undefined && result.total > result.items.length;
+      if ((result.availability !== "available" || (needsAsh && !related.length)) && view.weaponType === undefined) {
         list.hidden = true;
         if (attached && !area.querySelector(".skill-links__group:not([hidden])")) area.hidden = true;
         return;
       }
-      const head = document.createElement("div");
-      head.className = "skill-links__head";
-      const title = document.createElement("h3");
-      title.textContent = label;
-      const count = document.createElement("span");
-      count.className = "skill-links__count";
-      count.textContent = String(result.total);
-      title.append(" ", count);
+      const head = element("div", "skill-links__head");
+      const groupLabel = needsAsh && related.length
+        ? pageOnly ? t("本页战灰 · 选择后查看装备", "Choose an Ash of War on this page")
+          : t("选择战灰查看可安装的装备", "Choose an Ash of War to see compatible equipment")
+        : label;
+      const title = element("h3", undefined, groupLabel);
       head.append(title);
-      const related = new Set(result.items.flatMap(item => item.bindings
-        .map(link => ash ? link.skill_id : link.ash_id).filter(id => Boolean(id))));
-      if (related.size === 1) {
-        const link = document.createElement("a");
-        link.className = "text-link";
-        link.href = entryHash([...related][0]!);
-        link.textContent = ash ? t("查看战技", "View skill") : t("查看战灰", "View Ash of War");
-        head.append(link);
+      const known = !needsAsh && (result.availability === "available" || result.availability === "empty");
+      const total = !known ? "" : pageOnly ? t(`本页 ${result.items.length} 件`, `${result.items.length} on this page`)
+        : equipmentCount(result.total);
+      if (known || pageOnly) {
+        const summary = element("div", "skill-links__total");
+        if (total) {
+          const count = element("strong", undefined, total);
+          count.setAttribute("role", "status");
+          summary.append(count);
+        }
+        if (!view.expanded && result.next_cursor) {
+          const more = button(t("查看全部", "See all"), () => void load({ ...view, expanded: true }, "page"));
+          more.setAttribute("aria-label", [more.textContent, groupLabel, weaponTypeLabel(view.weaponType), total].filter(Boolean).join(" · "));
+          summary.classList.add("skill-links__pages");
+          summary.append(more);
+        }
+        if (summary.childElementCount) head.append(summary);
       }
-      const types = result.weapon_types.filter(type => weaponTypeLabel(type));
-      if (types.length > 1 || view.weaponType !== undefined) {
-        const type = document.createElement("select");
-        type.setAttribute("aria-label", label + t(" · 武器类型", " · Weapon type"));
-        type.append(new Option(t("全部武器类型", "All weapon types"), ""));
-        for (const id of types) type.append(new Option(weaponTypeLabel(id), String(id)));
-        type.value = view.weaponType === undefined ? "" : String(view.weaponType);
-        type.onchange = () => void load({
-          expanded: view.expanded, cursors: [], weaponType: type.value ? Number(type.value) : undefined,
-        }, "filter");
-        head.append(type);
+      const filter = needsAsh && !pageOnly && view.weaponType === undefined ? undefined
+        : weaponFilter(result, view.weaponType, groupLabel, weaponType =>
+          void load({ expanded: view.expanded, cursors: [], weaponType }, "filter"));
+      if (filter) {
+        if (total) filter.setAttribute("aria-description", total);
+        head.append(filter);
       }
-      const grid = document.createElement("ul");
-      grid.className = "skill-links__list";
+      list.append(head);
+      showRelated(list, related, ash, api, result, request, pageOnly);
+      const finish = () => {
+        if ((known || pageOnly) && view.expanded && result.total > PREVIEW_SIZE) {
+          const nav = element("div", "skill-links__pages");
+          if (view.cursors.length || result.next_cursor) {
+            appendCursorPages(nav, view.cursors, result, PAGE_SIZE,
+              cursors => void load({ ...view, cursors }, "page"));
+          }
+          nav.append(button(t("收起", "Show less"),
+            () => void load({ ...view, expanded: false, cursors: [] }, "page")));
+          list.append(nav);
+        }
+        reveal();
+        if (!focus) return;
+        if (action === "filter" && filter) filter.focus({ preventScroll: true });
+        else {
+          title.tabIndex = -1;
+          title.focus({ preventScroll: true });
+          const bounds = head.getBoundingClientRect();
+          const inset = parseFloat(getComputedStyle(list).scrollMarginTop) || 100;
+          if (bounds.top < inset || bounds.bottom > window.innerHeight) {
+            list.scrollIntoView?.({ block: "start", behavior: "instant" });
+          }
+        }
+      };
+      if (!known || result.availability === "empty") {
+        if (!needsAsh || !related.length) {
+          const message = element("p", "muted", known ? t("没有符合此类型的装备。", "No equipment matches this type.")
+            : t("暂时无法核对这组装备。", "Equipment information unavailable."));
+          message.setAttribute("role", "status");
+          list.append(message);
+        }
+        finish();
+        return;
+      }
+      const grid = element("ul", "skill-links__list");
       const thumbnails = result.items.map(item => {
-        const row = document.createElement("li");
+        const row = element("li");
         const { primary: name, secondary } = displayEntryNames(item.name, item.name_en);
-        const link = document.createElement("a");
+        const link = element("a");
         link.href = entryHash(item.id);
         link.className = "skill-links__entry";
-        const title = document.createElement("span");
-        title.textContent = name;
+        const title = element("span", undefined, name);
         const category = weaponTypeLabel(item.weapon_type);
         if (category) {
-          const hint = document.createElement("small");
-          hint.textContent = category === name && secondary ? secondary : category;
+          const hint = element("small", undefined, category === name && secondary ? secondary : category);
           title.append(hint);
         }
         link.append(title);
         const preview = button(t("预览", "Preview"));
         preview.dataset.previewId = item.id;
         preview.setAttribute("aria-label", t(`预览${name}`, `Preview ${name}`));
+        preview.setAttribute("aria-description", label);
+        link.setAttribute("aria-description", label);
+        bindSkillPreview(link, result, item);
+        bindSkillPreview(preview, result, item);
         row.append(link, preview);
         grid.append(row);
         return { entityId: item.id, host: link, label: name };
       });
-      list.append(head, grid);
-      const nav = document.createElement("div");
-      nav.className = "skill-links__pages";
-      if (!view.expanded && result.next_cursor) {
-        nav.append(button(t(`查看全部 ${result.total} 项`, `See all ${result.total}`),
-          () => void load({ ...view, expanded: true }, "page")));
-      }
-      if (view.expanded) {
-        const page = view.cursors.length + 1;
-        const prev = button(t("上一页", "Previous"), () => void load({ ...view, cursors: view.cursors.slice(0, -1) }, "page"));
-        prev.disabled = !view.cursors.length;
-        const next = button(t("下一页", "Next"), () => void load({ ...view, cursors: [...view.cursors, result.next_cursor!] }, "page"));
-        next.disabled = !result.next_cursor;
-        if (!prev.disabled || !next.disabled) {
-          const pages = document.createElement("span");
-          pages.textContent = `${page} / ${Math.ceil(result.total / PAGE_SIZE)}`;
-          pages.setAttribute("role", "status");
-          nav.append(prev, pages, next);
-        }
-        nav.append(button(t("收起", "Show less"),
-          () => void load({ ...view, expanded: false, cursors: [] }, "page")));
-      }
-      if (nav.childElementCount) list.append(nav);
-      if (!result.total) list.append(t("没有符合此类型的装备。", "No equipment matches this type."));
-      reveal();
-      hydrateEntryThumbnails(thumbnails, api, pending?.signal, detail.build_id);
-      if (restoreFocus) {
-        title.tabIndex = -1;
-        title.focus({ preventScroll: true });
-        if (head.getBoundingClientRect().top < 100) list.scrollIntoView?.({ block: "start", behavior: "instant" });
-      }
+      list.append(grid);
+      finish();
+      hydrateEntryThumbnails(thumbnails, api, request, build);
     }
     async function load(view: LinkView, action?: "page" | "filter") {
-      if (signal.aborted) return;
+      if (!live()) return;
       pending?.abort();
       const request = pending = new AbortController();
       list.setAttribute("aria-busy", "true");
       try {
-        const result = await api.entryLinks(center, detail.build_id, {
+        const result = await api.entryLinks(center, build, {
           kind, direction: "in", limit: view.expanded ? PAGE_SIZE : PREVIEW_SIZE,
           cursor: view.cursors.at(-1), weaponType: view.weaponType,
         }, request.signal);
-        if (request.signal.aborted) return;
-        render(result, view, action === "page");
-        if (action === "filter") list.querySelector("select")?.focus({ preventScroll: true });
-        history?.write(kind, view);
+        if (request.signal.aborted || !live()) return;
+        render(result, view, request.signal, action);
+        try { history?.write(kind, view); } catch { /* Keep the list usable when history is unavailable. */ }
       } catch (error) {
-        if (request.signal.aborted) return;
+        if (request.signal.aborted || !live()) return;
         if (view.cursors.length && error instanceof ApiClientError && error.status === 409) {
-          return void load({ ...view, cursors: [] }, "page");
+          return void load({ ...view, cursors: [] }, action);
         }
         list.replaceChildren();
-        const msg = document.createElement("span");
+        const msg = element("span");
         msg.setAttribute("role", "status");
         msg.textContent = label + t(" · 加载失败", " · Failed to load");
         list.append(msg, button(t("重试", "Retry"), () => void load(view, "page")));
@@ -191,7 +288,7 @@ export function mountSkillLinks({ api, detail, signal, history, attach }: Option
         if (!request.signal.aborted) list.removeAttribute("aria-busy");
       }
     }
-    void load(history?.read(kind) ?? initialView());
+    void load(initialView(history?.read(kind)));
   }
   if (!ash) group("built_in");
   group("ash_compatible");

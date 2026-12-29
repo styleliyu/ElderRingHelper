@@ -7,6 +7,7 @@
 }
 
 .search-workspace .search-primary {
+  container: search-input / inline-size;
   display: grid;
   gap: 0.35rem;
   min-width: 0;
@@ -170,6 +171,10 @@
   clip-path: polygon(0 0, 74% 0, 74% 24%, 100% 24%, 100% 100%, 24% 100%, 24% 24%, 74% 24%, 74% 36%, 36% 36%, 36% 88%, 88% 88%, 88% 36%, 62% 36%, 62% 12%, 12% 12%, 12% 62%, 25% 62%, 25% 74%, 0 74%);
 }
 .search-actions .copy-status { order: -1; }
+.search-actions .icon-lookup-trigger::before {
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M8 4l1-1a5 5 0 017 7l-2 2M6 8l-2 2a5 5 0 007 7l1-1M7 13l6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+}
 .search-actions .copy-status:empty { display: none; }
 .category-quick { display: none; }
 
@@ -224,17 +229,12 @@
   width: 100%;
   padding: 0;
 }
-.category-fieldset legend small {
-  font-size: 0.72rem;
-  font-weight: 450;
-  letter-spacing: 0;
-}
 .search-filters .category-grid { grid-template-columns: minmax(0, 1fr); gap: 0.1rem; }
 .search-filters .category-chip[hidden], .category-quick button[hidden] { display: none; }
 .search-filters .category-chip input { width: 1px; height: 1px; min-height: 0; padding: 0; margin: 0; }
 .category-chip .category-choice {
   display: grid;
-  grid-template-columns: 1.2rem minmax(0, 1fr) auto;
+  grid-template-columns: 1.2rem minmax(0, 1fr);
   justify-content: start;
   gap: 0.55rem;
   border: 0;
@@ -265,12 +265,6 @@
   color: inherit;
 }
 .category-chip .category-choice .entry-sigil svg { width: 100%; height: 100%; }
-.category-count {
-  font-family: var(--font-body);
-  font-size: 0.76rem;
-  font-variant-numeric: tabular-nums;
-  font-weight: 500;
-}
 .search-filters .category-subtypes { gap: 0.32rem; }
 .search-filters .category-subtypes .check-field {
   padding: 0.28rem 0.36rem;
@@ -534,6 +528,7 @@
   min-width: 0;
 }
 .catalog-results .catalog-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem; }
+.catalog-results .place-variants a { min-height: 2.5rem; }
 .catalog-controls .save-control { min-width: 0; }
 .catalog-controls .button {
   background: none;
@@ -701,6 +696,8 @@
   }
   .search-bar .search-query input { min-height: 2.6rem; padding-block: 0.45rem; padding-right: 0.25rem; }
   .search-shortcut { display: none; }
+}
+@container search-input (max-width: 41rem) {
   .search-workspace .search-bar .button--primary {
     flex: none;
     min-height: 2.55rem;
@@ -734,6 +731,17 @@
     min-height: 2.25rem;
     background: var(--color-accent-soft);
   }
+}
+@container search-input (max-width: 20rem) {
+  .search-bar:not(:has(option[value="visual"]:checked)) {
+    display: grid;
+    grid-template-columns: 5.2rem minmax(0, 1fr) auto;
+  }
+  .search-bar .search-query { grid-column: 2 / -1; }
+  .search-bar .button--primary { grid-column: 1 / 3; }
+  .search-primary .search-bar .icon-trigger { grid-column: 3; grid-row: auto; width: 2.55rem; }
+}
+@media (max-width: 44rem) {
   .search-options { gap: 0.3rem; }
   .search-options .search-query-hint { max-width: none; flex: 1 1 100%; order: 1; }
   .search-options:has(.search-all-terms:not([hidden])) .search-query-hint {
@@ -744,7 +752,6 @@
     overflow: hidden;
   }
   .search-results .results-header h2 { font-size: 1.03rem; }
-  .search-results .results-header__title { gap: 0.32rem; }
   .category-quick { gap: 0.13rem; }
   .category-quick button { min-height: 2.4rem; padding-inline: 0.65rem; }
   .search-workspace .search-results { gap: 0.62rem; }
@@ -807,8 +814,7 @@
   .catalog-sort, .multi-size { font-size: 0.76rem; padding-inline: 0.25rem; }
   .search-results .catalog-pagination .catalog-page-status { flex: 1 1 100%; text-align: center; }
 }
-@media (max-width: 23rem) {
-  .search-workspace { --catalog-inset: 0.56rem; --catalog-mixed-icon: 2.65rem; }
+@container search-input (max-width: 21rem) {
   .search-options .search-actions .button {
     width: 2.35rem;
     min-height: 2.35rem;
@@ -819,6 +825,23 @@
   .search-options .search-actions .button::before { display: block; width: 1rem; height: 1rem; }
   .search-options .search-actions .save-toggle::before { width: 0.82rem; }
   .search-options .filter-orb { padding-inline: 0.38rem; font-size: 0.8rem; }
+}
+@container search-input (min-width: 21rem) and (max-width: 28rem) {
+  .search-options .search-actions :is([data-action=copy-url], .save-toggle).button {
+    width: 2.35rem;
+    min-height: 2.35rem;
+    padding: 0;
+    gap: 0;
+    font-size: 0;
+  }
+  .search-options .search-actions :is([data-action=copy-url], .save-toggle).button::before {
+    display: block;
+    width: 1rem;
+    height: 1rem;
+  }
+}
+@media (max-width: 23rem) {
+  .search-workspace { --catalog-inset: 0.56rem; --catalog-mixed-icon: 2.65rem; }
   .catalog-controls .button::before { display: none; }
   .catalog-controls .button { padding-inline: 0.27rem; }
   .catalog-view button { padding-inline: 0.35rem; }

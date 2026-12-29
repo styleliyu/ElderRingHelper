@@ -37,6 +37,8 @@ from elden_rag.application import (
     EntryDetailService,
     RelationGraphService,
 )
+from elden_rag.application.crafting_service import restricted_crafting
+from elden_rag.application.mechanic_presentation import player_mechanic_text
 from elden_rag.application.search_resources import attach_configured_scaling
 from elden_rag.config import (
     ConfigurationError,
@@ -78,12 +80,16 @@ from elden_rag.domain.entry_feedback import EntryFeedback
 from elden_rag.storage.feedback_repository import FeedbackRepository, FeedbackError
 from elden_rag.storage.entry_images import EntryImageStore
 from .boss_encounters import local_enemy_detail
+from elden_rag.storage.enemy_status_flags import EnemyStatusFlagReader
+from .boss_resistances import router as boss_resistances_router
 from .catalog_routes import install_catalog_routes
-from .entry_access import _approved_game, install_entry_access
+from .entry_access import _approved_game, attach_local_reading, install_entry_access
 from .entry_suggestions import install_entry_suggestions
 from .entry_links import install_entry_links
 from .reading_mentions import install_reading_mentions
 from .comparison_routes import install_comparison_route
+from .mod_change_index import install_mod_change_index
+from .mod_replacement_index import install_mod_replacement_index
 from .feedback import create_feedback_router
 from .map_points import install_map_points
 from .wiki_basemap import install_wiki_basemap
@@ -93,12 +99,21 @@ from .wiki_topics import install_wiki_topics
 from .provided_items import install_provided_items
 from .public_detail import public_detail
 from .public_read import is_public_release, listed_identity, public_read, show_media
+from .seo_urls import listed_article
 from .quest_places import install_quest_places
+from .quest_directory import install_quest_directory
+from .quest_crossings import install_quest_crossings
 from .quest_rewards import install_quest_rewards
+from .quest_text_items import install_quest_text_items
 from .search_routes import FilterBody, SearchBody, install_search_route
 from .visual_setup import release_visual_services
 from .weapon_effects import install_weapon_effects
+from .wearable_effects import install_wearable_effects
+from .mod_equipment import install_mod_equipment
+from .shield_ashes import install_shield_ashes
 from .weapon_matrix import install_weapon_matrix
+from .cookbook_recipes import install_cookbook_recipes
+from .elemental_weapons import install_elemental_weapons
 
 from .answer_sessions import (
     AnswerSessionConfig,
@@ -142,6 +157,7 @@ class EntrySummaryItem(BaseModel):
     entity_id: str
     entity_type: str
     subcategory: str | None = None
+    is_dlc: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     name_zh: str | None = None
     name_en: str | None = None
     image: Any | None = None
@@ -324,7 +340,7 @@ class _CachedUiStaticFiles(StaticFiles):
     async def get_response(self, path: str, scope: Any) -> Any:
         response = await super().get_response(path, scope)
         if getattr(response, "status_code", 0) == 200:
-            normalized = path.lstrip("/")
+            normalized = Path(path).as_posix().lstrip("/")
             if normalized.startswith("assets/"):
                 response.headers.setdefault(
                     "Cache-Control",
@@ -699,20 +715,32 @@ def create_app(
     @app.middleware("http")
     async def dataset_identity(request: Request, call_next):
         pair = getattr(app.state, "repair_pair", None)
-        path = request.url.path
-        reads_items = (
-            path in {"/v1/search", "/v1/catalog", "/v1/answer", "/v1/icon-search", "/v1/visual-search"}
-            or path.startswith(("/v1/entries/", "/v1/entities/", "/v1/map/", "/v1/topics/collections/"))
-        )
-        if (pair is not None and reads_items and not public_read(request)
-                and _approved_game(app, request, dataset_id="eldenring")
-                and app.state.search_service.repository is pair.search
-                and app.state.detail_projection_service.repository is pair.detail and pair.still_mounted()):
-            with use_repairs((pair.search, pair), (pair.detail, pair)):
+        # Mounted libraries receive the full path, including every parent ASGI mount.
+        path = request.url.path.removeprefix(request.scope.get("root_path", "").rstrip("/"))
+        public_page = path.startswith("/entries/")
+        reads_filters = public_page or path.startswith("/v1/entries/") or path in {
+            "/v1/boss-resistances", "/v1/mod-changes", "/v1/mod-replacements",
+            "/v1/datasets", "/v1/search", "/v1/catalog", "/v1/answer", "/v1/icon-search", "/v1/visual-search",
+        }
+        reads_items = reads_filters or path.startswith(("/v1/entities/", "/v1/map/", "/v1/topics/collections/"))
+        plan = None
+        if (pair is not None and reads_items and dataset_id == "eldenring"
+                and getattr(app.state.search_service, "repository", None) is pair.search
+                and getattr(app.state.detail_projection_service, "repository", None) is pair.detail
+                and getattr(app.state.catalog_service, "repository", None) is pair.detail and pair.still_mounted()):
+            if public_page or public_read(request):
+                if reads_filters:
+                    plan = pair.public_omissions
+            elif _approved_game(app, request, dataset_id="eldenring"):
+                plan = app.state.repair_pair = pair.for_request()
+        if plan is not None:
+            with use_repairs((pair.search, plan), (pair.detail, plan)):
                 response = await call_next(request)
             response.headers.setdefault("Cache-Control", "private, no-store")
         else:
             response = await call_next(request)
+        if path.startswith("/v1/entries/"):
+            response.headers["Cache-Control"] = "private, no-store"
         response.headers.setdefault("X-Elden-Dataset", dataset_id)
         return response
 
@@ -987,8 +1015,10 @@ def create_app(
             "/v1/map/routes", "/v1/map/places", "/v1/map/graces", "/v1/map/landmarks", "/v1/map/grace-pins",
         )):
             message = "无效的地点查询条件"
-        elif request.url.path.endswith(("/weapon-effects", "/enchantable-weapons")):
+        elif request.url.path.endswith(("/weapon-effects", "/enchantable-weapons", "/mod-equipment", "/shield-ashes")):
             message = "无效的武器配置"
+        elif request.url.path.endswith(("/v1/wearable-effects", "/v1/wearable-effects/catalog")):
+            message = "无效的防具或护符选择"
         elif request.url.path == "/v1/settings/answering":
             message = "answering settings request is invalid"
         else:
@@ -1109,7 +1139,8 @@ def create_app(
             response.headers["Cache-Control"] = "no-store"
         if request.url.path.endswith((
             "/v1/map/routes", "/v1/map/places", "/v1/map/graces", "/v1/map/landmarks", "/v1/map/grace-pins",
-            "/weapon-effects", "/enchantable-weapons",
+            "/weapon-effects", "/enchantable-weapons", "/mod-equipment", "/shield-ashes",
+            "/v1/wearable-effects", "/v1/wearable-effects/catalog",
         )):
             response.headers["Cache-Control"] = "private, no-store"
         return response
@@ -1179,6 +1210,9 @@ def create_app(
                 article_id = catalog_service.article_links.get(eid) if catalog_service is not None else None
             lookup_id = article_id or eid
             card = None if public else app_state.mod_items.get(lookup_id)
+            title = catalog_service.article_names.get(lookup_id) if public else row.get("name_zh")
+            if not public and row["entity_type"] == "mechanic":
+                title = player_mechanic_text(title)
             img = None
             if image_store is not None:
                 img_model = image_store.get(lookup_id, build_id=active_bid) or image_store.get(lookup_id, build_id=rag_bid)
@@ -1189,7 +1223,8 @@ def create_app(
                     entity_id=str(row["entity_id"]),
                     entity_type=str(row["entity_type"]),
                     subcategory=row.get("subcategory"),
-                    name_zh=catalog_service.article_names.get(lookup_id) if public else row.get("name_zh"),
+                    is_dlc=row.get("is_dlc") if dataset_id == "eldenring" and lookup_id == eid else None,
+                    name_zh=title,
                     name_en=catalog_service.article_names_en.get(lookup_id) if public else row.get("name_en"),
                     image=img,
                     mod_item=card.preview(source_version=mod_source_version(dataset_id, card)) if card else None,
@@ -1215,7 +1250,13 @@ def create_app(
 
     if effective_detail_enabled:
         install_entry_access(app, Path(project_root))
+        app.state.enemy_status_flags = EnemyStatusFlagReader(Path(project_root))
         install_entry_links(app)
+        install_cookbook_recipes(app)
+        app.include_router(boss_resistances_router)
+        install_mod_change_index(app)
+        if app.state.dataset_id == "eldenring":
+            install_mod_replacement_index(app)
         install_reading_mentions(app)
         install_map_routes(app)
         install_wiki_topics(app)
@@ -1224,9 +1265,16 @@ def create_app(
         install_wiki_basemap(app)
         install_provided_items(app)
         install_quest_rewards(app)
+        install_quest_directory(app)
+        install_quest_crossings(app)
+        install_quest_text_items(app)
         install_quest_places(app)
         install_weapon_matrix(app)
+        install_mod_equipment(app)
+        install_elemental_weapons(app)
         install_weapon_effects(app, Path(project_root))
+        install_wearable_effects(app, Path(project_root))
+        install_shield_ashes(app, Path(project_root))
 
         @app.get(
             "/v1/entries/{entity_id}/detail",
@@ -1262,12 +1310,16 @@ def create_app(
             response = require_facade().get_entry_detail(request)
             public = public_read(http_request)
             if public:
-                visible = public_detail(app_state, request.entity_id, response)
+                visible = public_detail(
+                    app_state, request.entity_id, response,
+                    released=is_public_release(http_request, entity_id=response.entry.entity_id),
+                )
                 if visible is None:
                     raise KnowledgeFacadeError(FacadeErrorCode.NOT_FOUND)
                 response = visible
             elif dataset_id == "eldenring":
                 response = local_enemy_detail(http_request, response)
+                response = attach_local_reading(http_request, request, response)
             eid = response.entry.entity_id
             item = None if public else app_state.mod_items.get(eid)
             replacements = () if public else app_state.mod_replacements.get(eid, ())
@@ -1298,10 +1350,14 @@ def create_app(
         )
         def entry_relations(
             entity_id: str,
+            http_request: Request,
             depth: int = Query(default=1, ge=1, le=2),
             limit: int = Query(default=50, ge=1, le=200),
             cursor: str | None = None,
         ) -> RelationGraph:
+            # The graph includes quotations and paths beyond the public chapter's scope.
+            if public_read(http_request):
+                raise KnowledgeFacadeError(FacadeErrorCode.NOT_FOUND)
             try:
                 request = RelationGraphRequest(
                     entity_id=entity_id,
@@ -1325,6 +1381,7 @@ def create_app(
         )
         def entry_crafting(
             entity_id: str,
+            http_request: Request,
             direction: Literal["inputs", "outputs", "both"] = "both",
             game_version: str | None = None,
             limit: int = Query(default=50, ge=1, le=200),
@@ -1340,6 +1397,11 @@ def create_app(
                 )
             except (TypeError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
+            if public_read(http_request):
+                catalog = app_state.catalog_service
+                if listed_article(catalog, request.entity_id) != request.entity_id:
+                    raise KnowledgeFacadeError(FacadeErrorCode.NOT_FOUND)
+                return restricted_crafting(request, catalog.build_id)
             return require_facade().get_crafting_links(request)
 
     @app.get(

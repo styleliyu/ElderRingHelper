@@ -1,5 +1,6 @@
-import { t } from "../i18n";
+import { getLocale, t } from "../i18n";
 import { requestErrorMessage } from "./player-messages";
+import { wearableBatch, wearableId } from "./wearable-effects";
 import { matchesMatrix, type WeaponMatrix } from "./weapon-matrix";
 import { validMapPage, validMapRegionQuery, type MapResponses } from "./map-routes";
 import type { MapPoints } from "./map-points";
@@ -74,6 +75,18 @@ export class ApiClient {
   }
 
   get datasetId(): string { return this.selectedDataset; }
+
+  localReader(): ApiClient | undefined {
+    if (this.mode !== "live" || !["http:", "https:"].includes(location.protocol)
+      || !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) return;
+    const endpoint = new URL(this.healthUrl, document.baseURI);
+    if (endpoint.origin !== location.origin || endpoint.pathname !== this.datasetPrefix + "/v1/health"
+      || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) return;
+    return new ApiClient({
+      datasetId: this.datasetId, baseUrl: location.origin, timeoutMs: this.timeoutMs,
+      fetcher: (url, init) => this.fetcher(url, { ...init, mode: "same-origin", redirect: "error", cache: "no-store" }),
+    });
+  }
 
   forDataset(datasetId: string): ApiClient {
     if (!/^[a-z][a-z0-9-]{0,47}$/.test(datasetId)) {
@@ -217,6 +230,28 @@ export class ApiClient {
     return this.getEntryResource<T>(entityId, "detail", query, signal);
   }
 
+  bossResistances(signal?: AbortSignal, memberType?: "creature" | "boss") {
+    const query = memberType === "creature" ? "?member_type=creature" : "";
+    return this.request<import("../boss-resistances").BossResistanceResponse>("/v1/boss-resistances" + query,
+      { signal, cache: "no-store" }, Math.max(this.timeoutMs, query ? 60_000 : 30_000));
+  }
+
+  elementalWeapons(field: string, signal?: AbortSignal, level: number | "max" = 0): Promise<unknown> {
+    const query = new URLSearchParams({ field });
+    if (level !== 0) query.set("level", String(level));
+    return this.request("/v1/elemental-weapons?" + query, { signal, cache: "no-store" });
+  }
+
+  modChanges(query: URLSearchParams, signal?: AbortSignal) {
+    return this.request<import("../mod-changes").ModChanges>("/v1/mod-changes?" + query, { signal, cache: "no-store" });
+  }
+
+  modReplacements<T>(query: URLSearchParams, signal: AbortSignal): Promise<T> {
+    const local = this.localReader();
+    if (!local || this.datasetId !== "eldenring") throw new ApiClientError("替换目录暂不可用", "invalid-response");
+    return local.request<T>("/v1/mod-replacements?" + query, { signal, cache: "no-store" });
+  }
+
   async wikiTopics(signal?: AbortSignal): Promise<WikiTopics> {
     const [validator, data] = await Promise.all([
       import("./wiki-topics"), this.request<WikiTopics>("/v1/topics", { signal, cache: "no-store" }),
@@ -227,25 +262,51 @@ export class ApiClient {
     return data;
   }
 
-  async wikiCollections(signal?: AbortSignal, build?: string, readingOnly = false): Promise<TopicCollections> {
+  async wikiCollections(signal?: AbortSignal, build?: string, readingOnly = false, article?: string): Promise<TopicCollections> {
     const dataset = this.datasetId;
-    const path = readingOnly ? "/v1/reading/collections" : "/v1/topics/collections";
+    const path = (readingOnly ? "/v1/reading/collections" : "/v1/topics/collections")
+      + (article ? "?article=" + encodeURIComponent(article) : "");
     const [validator, data] = await Promise.all([
       import("./wiki-topics"), this.request<unknown>(path, { signal, cache: "no-store" }),
     ]);
-    if (dataset !== this.datasetId || !validator.matchesCollections(data, dataset, build) || (readingOnly && !data.items.length)) {
+    if (dataset !== this.datasetId || !validator.matchesCollections(data, dataset, build) || (readingOnly && !article && !data.items.length)) {
       throw new ApiClientError(t("专题目录与资料库不符。", "Topic index does not match this library."), "invalid-response");
     }
     return data;
   }
 
+  async wikiDirectory(signal: AbortSignal) {
+    const dataset = this.datasetId;
+    const [validator, data] = await Promise.all([
+      import("./wiki-topics"), this.request<unknown>("/v1/topics/collections/directory", { signal, cache: "no-store" }),
+    ]);
+    if (dataset !== "eldenring" || this.datasetId !== dataset || !validator.matchesDirectory(data, dataset)) {
+      throw new ApiClientError("专题索引与资料库不符。", "invalid-response");
+    }
+    return data;
+  }
+
+  questItems(signal?: AbortSignal): Promise<unknown> {
+    return this.request<unknown>("/v1/topics/quest-choices/items", { signal, cache: "no-store" });
+  }
+
+  questDirectory(signal?: AbortSignal): Promise<unknown> {
+    return this.request<unknown>("/v1/topics/quest-choices/directory", { signal, cache: "no-store" }, Math.max(this.timeoutMs, 30_000));
+  }
+
+  questCrossings(actor: string, signal?: AbortSignal): Promise<unknown> {
+    return this.request<unknown>("/v1/entries/" + encodeURIComponent(actor) + "/quest-crossings", { signal, cache: "no-store" });
+  }
+
+  questTextItems(signal?: AbortSignal): Promise<unknown> {
+    return this.request<unknown>("/v1/topics/quest-choices/text-items", { signal, cache: "no-store" });
+  }
+
   async collectionAcquisitions(series: Collection, build: string, signal?: AbortSignal) {
     const invalid = () => new ApiClientError(t("专题记录与当前版本不符。", "Mismatched collection records."), "invalid-response");
-    if (!series.target || !/^[a-z]+(?:-[a-z0-9]+)*$/.test(series.slug)) throw invalid();
-    const [validator, data] = await Promise.all([
-      import("./wiki-topics"),
-      this.request<unknown>(`/v1/topics/collections/${series.slug}/acquisitions`, { signal, cache: "no-store" }),
-    ]);
+    const validator = await import("./wiki-topics");
+    if (!validator.hasItemRoutes(series) || !/^[a-z]+(?:-[a-z0-9]+)*$/.test(series.slug)) throw invalid();
+    const data = await this.request<unknown>(`/v1/topics/collections/${series.slug}/acquisitions`, { signal, cache: "no-store" });
     if (!validator.matchesCollectionAcquisitions(data, this.datasetId, build, series)) throw invalid();
     return data;
   }
@@ -301,9 +362,62 @@ export class ApiClient {
     return data;
   }
 
+  smithing(entityId: string, affinity: string, from: number, to: number, signal?: AbortSignal) {
+    return this.getEntryResource<import("../entry-detail/smithing").Smithing>(entityId, "smithing",
+      new URLSearchParams({ affinity, from_level: String(from), to_level: String(to) }), signal);
+  }
+
   weaponEffects(entityId: string, affinity: string, level: number, signal?: AbortSignal): Promise<unknown> {
     return this.getEntryResource<unknown>(entityId, "weapon-effects",
       new URLSearchParams({ affinity, upgrade_level: String(level) }), signal);
+  }
+
+  shieldAshes(id: string, affinity: string, level: number, signal?: AbortSignal): Promise<unknown> {
+    const local = this.localReader();
+    if (!local || this.datasetId !== "eldenring") throw new ApiClientError("无法读取盾牌配置", "invalid-response");
+    return local.getEntryResource<unknown>(id, "shield-ashes",
+      new URLSearchParams({ affinity, upgrade_level: String(level) }), signal);
+  }
+
+  async wearableBatch(entityIds: readonly string[], build: string, signal: AbortSignal) {
+    const local = this.localReader();
+    const invalid = () => new ApiClientError("暂时无法核对装备效果。", "invalid-response");
+    if (!local || this.datasetId !== "eldenring" || !build.trim() || entityIds.length > 32
+      || !entityIds.every(wearableId) || new Set(entityIds).size !== entityIds.length) throw invalid();
+    const response = await local.request<unknown>("/v1/wearable-effects", {
+      method: "POST", body: JSON.stringify({ entity_ids: entityIds, build_id: build }), signal,
+    });
+    const result = wearableBatch(response, build, entityIds);
+    if (!result || signal.aborted || this.datasetId !== "eldenring") throw invalid();
+    return result;
+  }
+
+  async wearableEffects(entityIds: readonly string[], build: string, signal: AbortSignal) {
+    return (await this.wearableBatch(entityIds, build, signal)).items;
+  }
+
+  async wearableOptions<T>(body: {
+    build_id: string; effect?: string; query?: string; types?: string[]; armor_slots?: string[];
+    offset?: number; limit?: number; sort?: string; max_weight?: number; match_traits?: boolean;
+  }, signal: AbortSignal): Promise<T> {
+    const local = this.localReader();
+    const invalid = () => new ApiClientError("暂时无法核对装备目录。", "invalid-response");
+    if (!local || this.datasetId !== "eldenring" || !body.build_id.trim()
+        || (body.max_weight !== undefined && (!Number.isFinite(body.max_weight) || body.max_weight < 0 || body.max_weight > 999))) throw invalid();
+    const page = await local.request<T & { dataset_id: string; build_id: string; game_version: string;
+      effect: string; sort: string; max_weight: number | null; match_traits?: boolean }>(
+      "/v1/wearable-effects/catalog", { method: "POST", body: JSON.stringify(body), signal },
+    );
+    if (signal.aborted || this.datasetId !== "eldenring" || page?.dataset_id !== "eldenring"
+      || page.build_id !== body.build_id || page.effect !== (body.effect ?? "") || page.game_version !== "1.17.1"
+      || (page.match_traits ?? false) !== (body.match_traits ?? false)
+      || page.sort !== (body.sort ?? "default") || page.max_weight !== (body.max_weight ?? null)) throw invalid();
+    return page;
+  }
+
+  affinityOptions(entityId: string, level: number, signal: AbortSignal): Promise<unknown> {
+    return this.getEntryResource<unknown>(entityId, "affinity-options",
+      new URLSearchParams({ upgrade_level: String(level) }), signal);
   }
 
   async enchantableWeapons(
@@ -324,6 +438,12 @@ export class ApiClient {
     return data;
   }
 
+  modEquipment<T>(id: string, signal?: AbortSignal): Promise<T> {
+    const local = this.localReader();
+    if (!local || this.datasetId === "eldenring") throw new ApiClientError("无法读取本库装备", "invalid-response");
+    return local.request<T>(`/v1/entries/${encodeURIComponent(id)}/mod-equipment`, { signal, cache: "no-store" });
+  }
+
   async weaponMatrix(id: string, build: string, version: string, signal?: AbortSignal): Promise<WeaponMatrix> {
     const data = await this.getEntryResource<WeaponMatrix>(id, "matrix", new URLSearchParams(), signal);
     if (!matchesMatrix(data, this.datasetId, id, build, version)) {
@@ -335,13 +455,17 @@ export class ApiClient {
   async readingMentions(
     entityId: string, buildId: string, limit: number, cursor?: string, signal?: AbortSignal,
   ): Promise<ReadingMentions> {
+    const dataset = this.datasetId;
+    const lang = dataset.endsWith("-guide") ? getLocale() : undefined;
     const query = new URLSearchParams({ limit: String(limit) });
+    if (lang) query.set("lang", lang);
     if (cursor) query.set("cursor", cursor);
     const [{ matchesReadingMentions }, data] = await Promise.all([
       import("./reading-mentions"),
       this.getEntryResource<ReadingMentions>(entityId, "mentions", query, signal),
     ]);
-    if (!matchesReadingMentions(data, this.datasetId, entityId, buildId, limit, cursor)) {
+    if (dataset !== this.datasetId || (lang && lang !== getLocale())
+      || !matchesReadingMentions(data, dataset, entityId, buildId, limit, cursor, lang)) {
       throw new ApiClientError(t("正文提及与当前词条不符。", "Mentions do not match this entry."), "invalid-response");
     }
     return data;
@@ -372,7 +496,7 @@ export class ApiClient {
   }
 
   async questRewards(entityId: string, buildId: string, signal?: AbortSignal): Promise<QuestRewards> {
-    const [data, { validItemMentions }] = await Promise.all([
+    const [data, { validItemMentions, validRewardPath }] = await Promise.all([
       this.getEntryResource<QuestRewards>(entityId, "quest-rewards", new URLSearchParams(), signal), import("./quest-places"),
     ]);
     const present = (value: unknown) => typeof value === "string" && !!value.trim() && !/[\x00-\x1f\x7f]/.test(value);
@@ -383,7 +507,7 @@ export class ApiClient {
       || !["available", "empty", "no_data", "not_applicable"].includes(data.availability)
       || !Array.isArray(data.items) || data.items.length !== data.total || (data.total > 0) !== (data.availability === "available")
       || !data.items.every(step => step && present(step.character_id) && present(step.quest_id) && present(step.stage_id)
-        && present(step.reward_id) && present(step.quest_name) && present(step.character_name)
+        && present(step.reward_id) && present(step.quest_name) && present(step.character_name) && validRewardPath(step)
         && optional(step.quest_name_en) && optional(step.character_name_en) && optional(step.title_zh) && optional(step.title_en)
         && (present(step.title_zh) || present(step.title_en)) && typeof step.has_warning === "boolean"
         && (step.amount === null || (Number.isSafeInteger(step.amount) && step.amount > 0))
@@ -409,11 +533,17 @@ export class ApiClient {
     if (cursor) query.set("cursor", cursor);
     if (weaponType !== undefined) query.set("weapon_type", String(weaponType));
     const data = await this.getEntryResource<EntryLinks>(entityId, "links", query, signal);
+    const ashes = data?.ash_ids;
     if (data?.dataset_id !== this.datasetId || data.build_id !== build || data.entity_id !== entityId
       || data.kind !== kind || data.direction !== direction || !Number.isSafeInteger(data.total) || data.total < 0
       || !Array.isArray(data.items) || data.items.length > Math.min(data.total, limit)
       || !Array.isArray(data.weapon_types) || !data.weapon_types.every(Number.isSafeInteger)
       || new Set(data.weapon_types).size !== data.weapon_types.length
+      || (ashes !== undefined && (!Array.isArray(ashes)
+        || !ashes.every(id => typeof id === "string" && /^er:gem:\d+$/.test(id))
+        || new Set(ashes).size !== ashes.length
+        || (ashes.length > 0 && (direction !== "in" || kind !== "ash_compatible"
+          || !/^er:skill:\d+$/.test(entityId) || data.availability !== "available"))))
       || !["available", "empty", "no_data", "not_applicable"].includes(data.availability)
       || (data.availability === "available") !== (data.items.length > 0)
       || (!data.items.length && (data.total !== 0 || data.next_cursor !== null))
@@ -428,6 +558,7 @@ export class ApiClient {
           binding?.source_kind === "equipment_binding" && typeof binding.edge_id === "string" && binding.edge_id
           && typeof binding.weapon_id === "string" && binding.weapon_id && typeof binding.skill_id === "string" && binding.skill_id
           && (binding.ash_id === null || typeof binding.ash_id === "string") && typeof binding.replaceable === "boolean"
+          && (!ashes?.length || (binding.ash_id !== null && ashes.includes(binding.ash_id)))
           && ["slot", "infusion_enabled"].includes(binding.replacement_basis)
           && (binding.weapon_type === null || data.weapon_types.includes(binding.weapon_type))
           && (item.weapon_type === null || binding.weapon_type === item.weapon_type)
@@ -436,11 +567,21 @@ export class ApiClient {
             : binding.slot_role === "compatible_candidate" && binding.replaceable && !!binding.ash_id)))) {
       throw new ApiClientError(t("词条关联与当前版本不符。", "Links do not match this edition."), "invalid-response");
     }
+    if (ashes?.length && data.items.length === data.total) {
+      const observed = new Set(data.items.flatMap(item => item.bindings.map(binding => binding.ash_id)));
+      if (ashes.some(id => !observed.has(id))) {
+        throw new ApiClientError(t("战灰与装备关联不符。", "Ashes do not match equipment links."), "invalid-response");
+      }
+    }
     return data;
   }
 
   relations<T>(entityId: string, query = new URLSearchParams(), signal?: AbortSignal): Promise<T> {
     return this.getEntryResource<T>(entityId, "relations", query, signal);
+  }
+
+  cookbookRecipes(entityId: string, signal?: AbortSignal): Promise<unknown> {
+    return this.getEntryResource<unknown>(entityId, "cookbook-recipes", new URLSearchParams(), signal);
   }
 
   crafting<T>(entityId: string, query = new URLSearchParams(), signal?: AbortSignal): Promise<T> {
@@ -500,7 +641,7 @@ export class ApiClient {
 
   private getEntryResource<T>(
     entityId: string,
-    resource: "detail" | "relations" | "crafting" | "links" | "matrix" | "weapon-effects" | "enchantable-weapons"
+    resource: "detail" | "relations" | "crafting" | "cookbook-recipes" | "links" | "matrix" | "smithing" | "weapon-effects" | "affinity-options" | "enchantable-weapons" | "shield-ashes"
       | "quest-rewards" | "quest-places" | "provided-items" | "mentions",
     query: URLSearchParams,
     signal?: AbortSignal,
@@ -529,6 +670,7 @@ export class ApiClient {
     const relayAbort = () => timeoutController.abort();
     init.signal?.addEventListener("abort", relayAbort, { once: true });
 
+    const expectedDataset = this.datasetId;
     try {
       const response = await this.fetcher(`${this.baseUrl}${registry ? "" : this.datasetPrefix}${path}`, {
         ...init,
@@ -536,6 +678,10 @@ export class ApiClient {
         signal: timeoutController.signal,
       });
       if (timeoutController.signal.aborted) throw timeoutController.signal.reason;
+      const owner = response.headers?.get("X-Elden-Dataset");
+      if (!registry && response.ok && owner != null && owner !== expectedDataset) {
+        throw new ApiClientError(t("返回的资料库与所选库不符，请重新选择。", "Unexpected library."), "invalid-response", response.status);
+      }
       const payload = (await response.json().catch(() => null)) as T | ApiErrorPayload | null;
       if (timeoutController.signal.aborted) throw timeoutController.signal.reason;
       if (!response.ok) {

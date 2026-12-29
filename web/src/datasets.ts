@@ -1,17 +1,25 @@
+import { componentElement, element } from "./dom";
 import type { DatasetChoice } from "./api/types";
 import { entrySigil } from "./components/sigil";
 import { createDatasetPresets } from "./dataset-presets";
 import { t } from "./i18n";
 import {
   datasetFilter, datasetFullName, datasetIds, datasetReferenceLabel, datasetScopeLabel, datasetSearchTerms, datasetShortName, datasetVersion,
-  isGuideDataset, rememberDatasets,
+  isGuideDataset, isNameOnlyCatalog, rememberDatasets,
 } from "./dataset-selection";
 import "./dataset-selection.css";
 
-export { datasetScopeLabel, datasetShortName, datasetVersion, isGuideDataset, rememberDatasets, selectedDatasets } from "./dataset-selection";
+export {
+  datasetScopeLabel, datasetShortName, datasetVersion, isGuideDataset, isNameOnlyCatalog, rememberDatasets, selectedDatasets,
+} from "./dataset-selection";
 
 export function guideScope(choice?: DatasetChoice): string {
-  if (choice?.mod_collection) return t(
+  if (!choice) return t("可按名称查找或按分类浏览。", "Search by name or browse by category.");
+  if (isNameOnlyCatalog(choice)) return t(
+    "此目录仅支持按中英文名称查找或按分类浏览。",
+    "This catalog only supports searches by Chinese or English name and browsing by category.",
+  );
+  if (choice.mod_collection) return t(
     "收录已核实的装备、物品和玩法说明，适用版本以词条为准。装备数值和战灰兼容信息尚不完整。",
     "Curated equipment, items and mechanics. Check each entry for its version. Full stats and Ash of War compatibility tables are unavailable.",
   );
@@ -22,9 +30,12 @@ export function guideScope(choice?: DatasetChoice): string {
 }
 
 export function guideQuery(query: URLSearchParams, choice?: DatasetChoice): URLSearchParams {
-  const unsupported = ["scope", "mod_diff", "context", "stat_field", "stat_min", "stat_max"];
+  const namesOnly = isNameOnlyCatalog(choice);
+  const unsupported = namesOnly
+    ? [...query.keys()].filter(key => !["q", "type", "types", "category", "mode", "all", "sort", "cursor", "offset"].includes(key))
+    : ["scope", "mod_diff", "context", "stat_field", "stat_min", "stat_max"];
   const modes = query.getAll("mode");
-  const visual = choice?.mod_collection?.illustrated && choice.capabilities?.visual_search;
+  const visual = !namesOnly && choice?.mod_collection?.illustrated && choice.capabilities?.visual_search;
   if (modes.length > 1 || modes.some(mode => mode !== "name" && !(mode === "visual" && visual))) {
     unsupported.push("mode");
   }
@@ -42,16 +53,14 @@ export function renderDatasetSelector(
   const active = choices.find(choice => choice.id === current);
   const name = active ? datasetFullName(active) : datasetReferenceLabel(current);
   if (!choices.length || (choices.length === 1 && active?.available)) {
-    const label = document.createElement("span");
-    label.className = "dataset-label";
+    const label = element("span", "dataset-label");
     label.title = label.textContent = name;
     host.append(label);
     return;
   }
 
-  const label = document.createElement("label");
-  label.className = "dataset-selector";
-  const select = document.createElement("select");
+  const label = element("label", "dataset-selector");
+  const select = element("select");
   select.setAttribute("aria-label", t("选择资料集", "Select dataset"));
   select.title = name;
   if (!active) {
@@ -59,16 +68,16 @@ export function renderDatasetSelector(
     unknown.disabled = true;
     select.append(unknown);
   }
-  const ordinary = document.createElement("optgroup");
+  const ordinary = element("optgroup");
   ordinary.label = t("游戏与 Mod", "Game and mods");
-  const guides = document.createElement("optgroup");
+  const guides = element("optgroup");
   guides.label = t("Mod 图鉴与指南", "Mod collections & guides");
   const grouped = choices.some(isGuideDataset);
   for (const choice of choices) {
     const full = datasetFullName(choice);
     const option = new Option(full, choice.id, false, choice.id === current);
     if (isGuideDataset(choice)) {
-      option.label = datasetShortName(choice);
+      option.label = datasetShortName(choice) + (isNameOnlyCatalog(choice) ? " · " + datasetScopeLabel(choice) : "");
       option.title = full;
     }
     option.disabled = !choice.available;
@@ -83,14 +92,7 @@ export function renderDatasetSelector(
   host.append(label);
 }
 
-function node<K extends keyof HTMLElementTagNameMap>(
-  tag: K, part: string, text?: string,
-): HTMLElementTagNameMap[K] {
-  const element = document.createElement(tag);
-  element.className = `dataset-picker__${part}`;
-  if (text !== undefined) element.textContent = text;
-  return element;
-}
+const node = componentElement("dataset-picker");
 
 function button(part: string, label: string): HTMLButtonElement {
   const control = node("button", part, label);
@@ -99,31 +101,20 @@ function button(part: string, label: string): HTMLButtonElement {
 }
 
 function supportsImageSearch(choice: DatasetChoice): boolean {
-  return choice.available === true && choice.capabilities?.icon_search === true;
+  return choice.available === true && !isNameOnlyCatalog(choice) && choice.capabilities?.icon_search === true;
 }
 
-function pickerStats(choice: DatasetChoice): { totals: string; imageStatus: string } {
+function imageSearchStatus(choice: DatasetChoice): string {
+  const support = choice.capabilities?.icon_search;
+  if (support === true) return t("可搜图", "Image search on");
+  if (support === false) return t("未启用搜图", "Image search off");
   const summary = choice.catalog_summary;
   const total = summary ? summary.total : choice.mod_collection?.items;
   const illustrated = summary ? summary.illustrated : choice.mod_collection?.illustrated;
-  const count = (n: number | undefined): n is number => n !== undefined && Number.isSafeInteger(n) && n >= 0;
-  const parts: string[] = [];
-  if (count(total)) parts.push(summary
-    ? t(`${total} 条`, total === 1 ? "1 entry" : `${total} entries`)
-    : t(`资料卡 ${total} 条`, total === 1 ? "1 card" : `${total} cards`));
-  if (count(illustrated) && (!count(total) || illustrated <= total)) {
-    parts.push(!summary && !count(total)
-      ? t(`${illustrated} 张资料卡带图`, `${illustrated} illustrated cards`)
-      : t(`${illustrated} 条带图`, `${illustrated} illustrated`));
-  } else parts.push(t("带图数未提供", "Icon count unknown"));
-  const support = choice.capabilities?.icon_search;
-  let imageStatus = t("搜图未标注", "Image search unknown");
-  if (support === true) imageStatus = t("可搜图", "Image search on");
-  else if (support === false) imageStatus = t("未启用搜图", "Image search off");
-  else if (support === undefined && count(total) && illustrated === 0) {
-    imageStatus = summary ? t("暂无图", "No icons yet") : t("资料卡暂无图", "No card icons");
+  if (support === undefined && total !== undefined && Number.isSafeInteger(total) && total >= 0 && illustrated === 0) {
+    return summary ? t("暂无图", "No icons yet") : t("资料卡暂无图", "No card icons");
   }
-  return { totals: parts.join(" · "), imageStatus };
+  return t("搜图未标注", "Image search unknown");
 }
 
 function pickerRow(choice: DatasetChoice, missing: boolean): HTMLLabelElement {
@@ -151,25 +142,32 @@ function pickerRow(choice: DatasetChoice, missing: boolean): HTMLLabelElement {
   }
   const coverage = node("span", "coverage");
   coverage.append(node("span", "scope", datasetScopeLabel(choice)));
-  if (choice.available) {
-    const stats = pickerStats(choice);
-    const imageStatus = node("span", "image-status", stats.imageStatus);
+  if (choice.available && !isNameOnlyCatalog(choice)) {
+    const imageStatus = node("span", "image-status", imageSearchStatus(choice));
     imageStatus.classList.toggle("is-enabled", supportsImageSearch(choice));
-    coverage.append(imageStatus, node("small", "totals", stats.totals));
+    coverage.append(imageStatus);
   }
   row.append(input, entrySigil(choice.id), details, coverage);
   return row;
 }
 
 let nextPickerId = 0;
+// The picker mounts before the search form. Keep only the restricted ID for this picker’s lifetime.
+let nameOnlyPicker: { id: string } | undefined;
+
+export function selectedCatalogNamesOnly(id: string): boolean {
+  return nameOnlyPicker?.id === id;
+}
 
 export function renderDatasetPicker(
   host: HTMLElement, choices: DatasetChoice[], selected: string[], change: (ids: string[]) => boolean | void,
+  articleOwner?: string,
 ): () => void {
   const current = datasetIds(selected);
   if (!current.length) current.push("eldenring");
   const primary = current[0]!;
   if (!choices.length) {
+    nameOnlyPicker = undefined;
     renderDatasetSelector(host, choices, primary, () => {});
     return () => host.replaceChildren();
   }
@@ -187,11 +185,13 @@ export function renderDatasetPicker(
   const title = t("选择资料库", "Choose datasets");
   const trigger = button("trigger", "");
   const one = current.length === 1;
+  const selection = one && isNameOnlyCatalog(byId.get(primary)) ? { id: primary } : undefined;
+  nameOnlyPicker = selection;
   const label = one ? names[0]! : t("资料库", "Datasets");
-  trigger.append(entrySigil(one ? primary : "mechanic"), node("span", "label", label),
-    node("span", "badge", String(current.length)));
+  trigger.append(entrySigil(one ? primary : "mechanic"), node("span", "label", label));
+  if (!one) trigger.append(node("span", "badge", String(current.length)));
   trigger.title = names.join(" · ");
-  trigger.setAttribute("aria-label", t(
+  trigger.setAttribute("aria-label", one ? `${title} · ${label}` : t(
     `${title}，已选 ${current.length} 个，${names.join("、")}`,
     `${title}, ${current.length} selected, ${names.join(", ")}`,
   ));
@@ -259,13 +259,20 @@ export function renderDatasetPicker(
   footer.append(notice, cancel, apply);
 
   const draft = new Set<string>();
+  const article = articleOwner && byId.get(articleOwner);
+  const articleHint = () => {
+    if (!article || !draft.size) return "";
+    if (!draft.has(article.id)) return t("无可靠对应时留在原文", "Keep this entry if there is no verified match");
+    if (draft.size > 1) return t(`保留${datasetShortName(article)}词条，可跨库并读`, "Keep this entry and read side by side");
+    return "";
+  };
   function focusSelection(): void {
     const [first] = draft;
     (inputs.find(input => input.value === first) ?? inputs[0] ?? close).focus();
   }
   const presets = createDatasetPresets(dialog.id, byId, () => [...draft], (ids, name) => {
     reset(ids);
-    notice.textContent = [t(`已勾选「${name}」，点应用切换`, `“${name}” selected. Choose Apply to switch.`), warning]
+    notice.textContent = [articleHint() || t(`已勾选「${name}」，点应用切换`, `“${name}” selected. Choose Apply to switch.`), warning]
       .filter(Boolean).join(" · ");
     focusSelection();
   });
@@ -316,7 +323,7 @@ export function renderDatasetPicker(
     only.setAttribute("aria-pressed", String(selectedOnly));
     matches.textContent = selectedOnly ? t("取消所示", "Uncheck") : t("加选结果", "Add shown");
     matches.disabled = !visible.length || (!selectedOnly && checked === visible.length);
-    const summary = t(`显示 ${shown} 个`, `${shown} shown`);
+    const summary = selectedOnly || query.value.trim() ? t(`显示 ${shown} 个`, `${shown} shown`) : "";
     const kept = outside ? t(`另已选 ${outside} 个`, `${outside} more selected`) : "";
     notice.textContent = [summary, kept, warning].filter(Boolean).join(" · ");
   }
@@ -358,7 +365,7 @@ export function renderDatasetPicker(
     presets.sync();
     if (!filters.hidden) return refreshFilter();
     notice.textContent = !draft.size ? t("请至少选择一个可用资料库", "Choose at least one available dataset")
-      : warning || (!searchable.length ? t("暂无可搜图库", "Image search unavailable")
+      : warning || articleHint() || (!searchable.length ? t("暂无可搜图库", "Image search unavailable")
         : t("可勾选多个资料库一起检索", "Search across datasets"));
   }
   function reset(ids: string[]): void {
@@ -407,7 +414,7 @@ export function renderDatasetPicker(
   all.onclick = () => reset(available);
   byImage.onclick = () => {
     reset(searchable);
-    if (!unavailable) notice.textContent = t("已勾选支持搜图的库，点应用切换", "Choose Apply to use these datasets.");
+    if (!unavailable && !articleHint()) notice.textContent = t("已勾选支持搜图的库，点应用切换", "Choose Apply to use these datasets.");
     focusSelection();
   };
   clear.onclick = () => reset([]);
@@ -465,6 +472,7 @@ export function renderDatasetPicker(
   dialog.append(panel);
   host.replaceChildren(trigger, dialog);
   return () => {
+    if (nameOnlyPicker === selection) nameOnlyPicker = undefined;
     dismiss(false);
     dialog.remove();
     trigger.remove();

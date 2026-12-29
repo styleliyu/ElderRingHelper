@@ -403,29 +403,35 @@ def chunks_for_entity_fast(
 def entities_for_chunk_fast(
     repository: Any, chunk_id: str, *, limit: int = 12
 ) -> tuple[dict[str, Any], ...]:
-    """Read linked entity IDs from ``chunk_entities`` first, then hydrate by PK."""
+    return entities_for_chunks_fast(repository, (chunk_id,), limit=limit)[chunk_id]
+
+
+def entities_for_chunks_fast(
+    repository: Any, chunk_ids: tuple[str, ...], *, limit: int = 12
+) -> dict[str, tuple[dict[str, Any], ...]]:
+    """Resolve shared entities once and apply each chunk's limit after visibility checks."""
 
     conn = _conn(repository)
-    rows = conn.execute(
-        "SELECT entity_id FROM chunk_entities WHERE build_id = ? AND chunk_id = ? ORDER BY entity_id",
-        (repository.build_id, chunk_id),
-    ).fetchall()
-    if not rows:
-        return ()
-    ordered_ids = [str(r[0]) for r in rows]
-    unique_ids = tuple(dict.fromkeys(ordered_ids))
-    entities = repository.get_entities_many(unique_ids)
-    result: list[dict[str, Any]] = []
-    for eid in ordered_ids:
-        ent = entities.get(eid)
-        if ent is None:
-            continue
-        redacted = repository._redact_entity(ent)
-        if redacted is not None:
-            result.append(redacted)
-            if len(result) >= limit:
-                break
-    return tuple(result)
+    links: dict[str, list[str]] = {key: [] for key in chunk_ids}
+    for batch in repository._batches(chunk_ids):
+        slots = ",".join("?" for _ in batch)
+        rows = conn.execute(
+            f"SELECT chunk_id, entity_id FROM chunk_entities WHERE build_id = ? AND chunk_id IN ({slots}) "
+            "ORDER BY chunk_id, entity_id",
+            (repository.build_id, *batch),
+        )
+        for chunk_id, entity_id in rows:
+            links[chunk_id].append(entity_id)
+    unique_ids = tuple(dict.fromkeys(key for group in links.values() for key in group))
+    entities: dict[str, dict[str, Any]] = {}
+    for batch in repository._batches(unique_ids):
+        for key, raw in repository.get_entities_many(batch).items():
+            if (entity := repository._redact_entity(raw)) is not None:
+                entities[key] = entity
+    return {
+        chunk_id: tuple(entities[key] for key in keys if key in entities)[:limit]
+        for chunk_id, keys in links.items()
+    }
 
 
 def same_named_entity_ids_fast(repository: Any, entity_id: str) -> tuple[str, ...]:
@@ -510,6 +516,7 @@ __all__ = [
     "creatures_for_drop_fast",
     "drops_for_creature_fast",
     "entities_for_chunk_fast",
+    "entities_for_chunks_fast",
     "same_named_entity_ids_fast",
     "skills_for_weapon_fast",
     "weapons_for_skill_fast",

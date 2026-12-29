@@ -90,6 +90,14 @@ describe("local topic responses", () => {
     ]) expect(matchesCollections({ ...edition, items: [{ ...item, ...patch }] }, dataset)).toBe(false);
   });
 
+  it.each(["reading", "topics"])("asks for matching article backlinks in %s, including an empty result", async endpoint => {
+    const fetcher = vi.fn().mockResolvedValue(Response.json({ ...edition, items: [] }));
+    const api = new ApiClient({ fetcher });
+    expect((await api.wikiCollections(undefined, build, endpoint === "reading", "er:goods:7")).items).toEqual([]);
+    expect(fetcher).toHaveBeenCalledWith(`/v1/${endpoint}/collections?article=er%3Agoods%3A7`,
+      expect.objectContaining({ cache: "no-store" }));
+  });
+
   it("limits a collection's batch of acquisition clues to its ordered members and current edition", async () => {
     const entries = ["er:weapon:1", "er:weapon:2"];
     const ch = { label: "龙", label_en: "Dragon", blurb: "龙剑", blurb_en: "Dragon swords", entries };
@@ -104,6 +112,25 @@ describe("local topic responses", () => {
     expect(fetcher).toHaveBeenCalledWith("/v1/topics/collections/dragon-swords/acquisitions",
       expect.objectContaining({ cache: "no-store" }));
     await expect(api.collectionAcquisitions({ ...series, target: 0 }, build)).rejects.toMatchObject({ kind: "invalid-response" });
+    const style = { ...series, target: 0, slug: "shield-offense" };
+    const routes = { ...page, slug: style.slug };
+    expect(matchesCollectionAcquisitions(routes, dataset, build, style)).toBe(true);
+    expect(matchesCollectionAcquisitions({ ...routes, items: [item] }, dataset, build, style)).toBe(false);
+    expect(matchesCollectionAcquisitions({ ...routes, items: [missing, item] }, dataset, build, style)).toBe(false);
+    expect(matchesCollectionAcquisitions(routes, dataset, build, { ...style, target: 1 })).toBe(false);
+    expect(matchesCollectionAcquisitions(routes, dataset, build + "a", style)).toBe(false);
+    const recipe = { ...record, acquisition_type: "crafting", acquisition_id: "p10-crafting:er:recipe:123" };
+    for (const slug of [style.slug, "godskin-black-flame"]) {
+      const valid = (records: typeof recipe[]) => matchesCollectionAcquisitions({
+        ...routes, slug, items: [{ ...item, records }, missing],
+      }, dataset, build, { ...style, slug });
+      expect(valid([recipe])).toBe(true);
+      expect(valid([recipe, recipe])).toBe(false);
+      expect(valid([{ ...recipe, acquisition_type: "pickup" }])).toBe(false);
+      expect(valid([{ ...recipe, acquisition_id: recipe.acquisition_id + "a" }])).toBe(false);
+    }
+    expect(matchesCollectionAcquisitions({ ...page, items: [{ ...item, records: [recipe] }, missing] },
+      dataset, build, series)).toBe(false);
     await expect(api.collectionAcquisitions({ ...series, slug: "../other" }, build)).rejects.toMatchObject({ kind: "invalid-response" });
     expect(fetcher).toHaveBeenCalledTimes(1);
     for (const patch of [

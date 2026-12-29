@@ -35,6 +35,8 @@ def test_directional_place_lookup_requires_one_linked_location_with_the_right_te
         "region": {"entity_id": "region", "name_zh": "白原", "entity_type": "location"},
     }))
     assert directional_place_lookup(p.plan("白原湖泊西侧"), repository) == ("shore", "望月湖（西岸）")
+    for qualifier in ("毒", "有毒", "猩红腐败", "泥泞", "被腐败侵蚀的", "月"):
+        assert directional_place_lookup(p.plan(f"白原{qualifier}湖泊西侧"), repository) is None
     assert directional_place_lookup(p.plan("白原雁鸣湖西侧"), repository) is None
     assert directional_place_lookup(p.plan("白原湖西侧有什么护符"), repository) is None
     linked.append("distant")
@@ -59,7 +61,11 @@ def test_directional_place_without_region_requires_location_evidence_for_the_lan
         {"title": "Cloudshadow Marsh", "content_type": "dialogue", "text": "I once saw scarlet rot."},
         {"title": "Cloudshadow Marsh", "content_type": "location", "text": "A marsh with cypress trees."},
     ]
+    for index, (chunk, owner) in enumerate(zip(chunks, ("marsh", "other", "other"))):
+        chunk.update(build_id="p5", entity_ids=[owner], evidence_kind="original_text",
+                     evidence_strength="direct", evidence_id=f"evidence:{index}")
     repository = SimpleNamespace(
+        build_id="p5",
         iter_catalog_entities=lambda: iter(rows.values()),
         enrichments_for_entity=lambda eid: (),
         search_chunks_fts=lambda query, limit: chunks,
@@ -68,6 +74,15 @@ def test_directional_place_without_region_requires_location_evidence_for_the_lan
     assert directional_place_lookup(p.plan("腐败湖沼南方水岸对应的地点记录"), repository) == ("south", "望月沼泽（南岸）")
     assert directional_place_lookup(p.plan("腐败的湖沼 南岸在哪里"), repository) == ("south", "望月沼泽（南岸）")
     assert directional_place_lookup(p.plan("腐败湿地北岸在哪"), repository) == ("north", "望月沼泽（北岸）")
+    original = chunks[0].copy()
+    for change in (
+        {"entity_ids": []}, {"entity_ids": ["other"]}, {"entity_ids": ["marsh", "other"]},
+        {"evidence_strength": "indirect"}, {"revoked": True}, {"build_id": "p4"},
+        {"text": "A marsh without scarlet rot."},
+    ):
+        chunks[0] = {**original, **change}
+        assert directional_place_lookup(p.plan("腐败湖沼南岸在哪"), repository) is None
+    chunks[0] = original
     chunks[-1]["text"] = "Scarlet rot covers the marsh."
     assert directional_place_lookup(p.plan("腐败湖沼南岸在哪"), repository) is None
 

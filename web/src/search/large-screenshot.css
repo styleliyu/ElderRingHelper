@@ -1,0 +1,7 @@
+.icon-dialog .large-screenshot {
+  display: block;
+  margin: .55rem auto 0;
+  min-height: 2.75rem;
+  max-width: 100%;
+  white-space: normal;
+}

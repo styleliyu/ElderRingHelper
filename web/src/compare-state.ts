@@ -1,3 +1,6 @@
+import { enchantmentGroup } from "./api/enchantment-medium";
+import { AFFINITY_LABELS_ZH } from "./i18n";
+
 export interface CompareSlot {
   dataset: string;
   id: string;
@@ -7,6 +10,7 @@ export interface CompareSlot {
   affinity?: string;
   phase?: number;
   context?: "shared" | "pve" | "pvp";
+  setup?: { build: string; ash: string; coating: string };
 }
 
 export interface ComparisonEntry extends Omit<CompareSlot, "dataset" | "label"> {
@@ -15,6 +19,34 @@ export interface ComparisonEntry extends Omit<CompareSlot, "dataset" | "label"> 
 }
 
 export type Slots = [CompareSlot | null, CompareSlot | null];
+
+// The URL carries a member ID, not its type. Shields and weapons share the
+// same ID namespace; confirmComparisonSetup checks the loaded entry as well.
+export function validSetup(slot: CompareSlot): slot is CompareSlot & {
+  setup: NonNullable<CompareSlot["setup"]>; upgrade: number; affinity: string;
+} {
+  const setup = slot.setup;
+  return !!setup && slot.dataset === "eldenring" && /^er:weapon:[1-9]\d{0,9}$/.test(slot.id)
+    && (slot.type === undefined || slot.type === "weapon" || (slot.type === "shield" && !setup.coating))
+    && slot.phase === undefined && slot.context === "shared"
+    && slot.upgrade != null && Number.isSafeInteger(slot.upgrade) && slot.upgrade >= 0 && slot.upgrade <= 25
+    && typeof slot.affinity === "string" && Object.hasOwn(AFFINITY_LABELS_ZH, slot.affinity)
+    && Object.keys(setup).every(key => ["build", "ash", "coating"].includes(key))
+    && typeof setup.build === "string" && /^[A-Za-z0-9._-]{1,96}$/.test(setup.build)
+    && typeof setup.ash === "string" && (!setup.ash || /^er:gem:[1-9]\d{0,9}$/.test(setup.ash))
+    && typeof setup.coating === "string" && (!setup.coating || !!enchantmentGroup(setup.coating))
+    && Boolean(setup.ash || setup.coating);
+}
+
+export function setupParams(slot: CompareSlot): URLSearchParams {
+  const params = new URLSearchParams();
+  if (slot.setup && validSetup(slot)) {
+    params.set("setup", slot.setup.build);
+    if (slot.setup.ash) params.set("ash", slot.setup.ash);
+    if (slot.setup.coating) params.set("coating", slot.setup.coating);
+  }
+  return params;
+}
 
 export function normalizeDatasetParam(value: string | null | undefined, fallback = "eldenring"): string {
   const raw = value?.trim().toLowerCase();
@@ -40,6 +72,7 @@ export function compareSlotsHash(slots: Slots): string {
     if (slot.affinity) params.set(key + "_affinity", slot.affinity);
     if (slot.phase) params.set(key + "_phase", String(slot.phase));
     if (slot.context) params.set(key + "_context", slot.context);
+    if (slot.setup) for (const [name, value] of setupParams(slot)) params.set(key + "_" + name, value);
   }
   return params.size ? "#/compare?" + params : "#/compare";
 }
@@ -64,13 +97,23 @@ export function parseCompareSlots(query: URLSearchParams, defaultDataset: string
     const phase = boundedIndex(query.get(key + "_phase"), 999);
     const affinity = query.get(key + "_affinity")?.trim();
     const context = query.get(key + "_context") ?? query.get("context");
-    return {
+    const slot: CompareSlot = {
       dataset, id,
       ...(upgrade !== undefined ? { upgrade } : {}),
       ...(affinity && affinity.length <= 40 ? { affinity } : {}),
       ...(phase ? { phase } : {}),
       ...(context === "shared" || context === "pve" || context === "pvp" ? { context } : {}),
     };
+    const build = query.get(key + "_setup");
+    if (build && !legacy && query.get(key + "_ds") === "eldenring" && query.get(key) === id
+        && query.get(key + "_context") === "shared" && !query.has(key + "_phase")
+        && query.get(key + "_upgrade") === String(upgrade) && query.get(key + "_affinity") === affinity
+        && ["", "_ds", "_context", "_upgrade", "_affinity", "_setup", "_ash", "_coating"]
+          .every(suffix => query.getAll(key + suffix).length <= 1)) {
+      slot.setup = { build, ash: query.get(key + "_ash") ?? "", coating: query.get(key + "_coating") ?? "" };
+      if (!validSetup(slot)) delete slot.setup;
+    }
+    return slot;
   };
   return [parse("l"), parse("r")];
 }

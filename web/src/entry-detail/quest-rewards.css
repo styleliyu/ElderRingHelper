@@ -21,9 +21,20 @@
   font-variant-numeric: tabular-nums;
 }
 .quest-rewards .quest-rewards__basis,
+.quest-rewards .quest-rewards__checks,
 .quest-rewards .quest-rewards__branch {
   font-size: .86rem;
   color: var(--color-muted);
+}
+.quest-rewards__checks {
+  display: flex;
+  align-items: baseline;
+  gap: .15rem .7rem;
+  flex-wrap: wrap;
+}
+.quest-rewards :is(.quest-rewards__checks, .quest-rewards__branch) a {
+  display: inline-block;
+  padding-block: .35rem;
 }
 .quest-rewards .quest-rewards__warning {
   font-size: .9rem;

@@ -13,6 +13,7 @@ from elden_rag.storage.world_landmarks import WorldReference, world_landmarks
 from tests.rag.interfaces.test_map_graces import FIRST, SECOND, _ref, _route
 from tests.rag.interfaces.test_map_routes import AREA, ITEM, OTHER, PLACE, TWIN, VARIANT, _source, mounted
 from tests.rag.interfaces.test_map_routes_current import current_vanilla
+from tests.rag.storage.test_acquisition_quarantine import HIDDEN as WITHDRAWN_PICKUPS, KEPT as PICKUP_CONTROLS
 
 
 AP = f"er-ap:55:42:{VARIANT}"
@@ -402,7 +403,11 @@ def test_current_named_reference_coverage_and_exact_reverse_lookups(current_vani
         existing = {p.entity_id for p in points if p.kind == "item_reference"}
         existing.update(r.entity_id for r in rows if r.place_id in place_ids or any(g.id in pins for g in r.grace_refs))
         by_route = {r.route_id: r for r in rows}
-        assert len(by_route) == len(rows) == 8120
+        assert len(by_route) == len(rows) == 8108
+        assert WITHDRAWN_PICKUPS.isdisjoint(r.acquisition_id for r in rows)
+        assert sum(row.method == "merchant" for row in rows) == 940
+        kept = "er-ap:7772748:1039530050:er:goods:4660"
+        binding = ("map-routes-v1", "eldenring", detail.build_id, detail.manifest["database_sha256"], "acquisition")
         matched = set()
         for endpoint, source, targets, projection, expected in (
             (LAND, refs, places, world.WorldLandmarkReader(), (73, 186, 158)),
@@ -411,6 +416,32 @@ def test_current_named_reference_coverage_and_exact_reverse_lookups(current_vani
             named_points = named.named_references(catalog, rows, source, targets)
             hits = [(eid, link) for eid, group in named_points.items() for link in group]
             assert (len(named_points), len(hits), len({link.entity_id for _, link in hits})) == expected
+            # Only the retained spell has a verified literal mention. The independent chests are measured.
+            assert [(eid, link.acquisition_id) for eid, link in hits if link.acquisition_id in PICKUP_CONTROLS] == (
+                [("er:place:630010", kept)] if endpoint == PINS else []
+            )
+            for key in WITHDRAWN_PICKUPS:
+                for query in (
+                    map_routes.MapQuery(acquisition_id=key),
+                    map_routes.MapQuery(route_id=map_routes.filter_hash((*binding, key))),
+                ):
+                    assert not projection.read(catalog, detail, reader, query=query).items
+            if endpoint == PINS:
+                for key, target in (
+                    (kept, "er:place:630010"),
+                    ("er-ap:7771862:20010480:er:goods:2003310", "er:place:200104"),
+                    ("p10-event:chest:2049430500:2049430500:1:er:goods:2003310", "er:place:690010"),
+                    ("p10-event:chest:2049430500:2049430501:1:er:goods:10106", "er:place:690010"),
+                ):
+                    query = map_routes.MapQuery(acquisition_id=key)
+                    pin, = projection.read(catalog, detail, reader, query=query).items
+                    assert pin.entity_id == target
+                    if key == kept:
+                        link, = pin.named_references
+                        assert pin.named_only and link.acquisition_id == kept and link.member_id == "er:goods:4660"
+                        assert link.route_id == map_routes.filter_hash((*binding, kept))
+                    else:
+                        assert pin.route_total == 1 and not hasattr(pin, "named_references")
             for eid, link in hits:
                 row = by_route[link.route_id]
                 assert not row.grace_refs and row.entity_id == link.entity_id and row.region == link.region

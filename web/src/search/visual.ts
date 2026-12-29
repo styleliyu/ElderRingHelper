@@ -1,12 +1,14 @@
+import { element as node } from "../dom";
 import { entryTypeLabel } from "../entry-detail/entry-controls";
 import { displayEntryNames, t } from "../i18n";
 import { entryHash } from "../router";
 import type { ResultActions } from "./catalog";
 import { catalogTextKey } from "./catalog-view";
 import { confirmObject, type ChooseObject } from "./icon-lookup";
+import { sharedEntries } from "./visual-shared";
 import "./visual.css";
 
-interface VisualEntry {
+export interface VisualEntry {
   id: string;
   type: string;
   name: string;
@@ -22,13 +24,6 @@ export interface VisualResponse {
 export function withoutSource(data: VisualResponse, id: string): VisualResponse {
   const cards = data.cards.map(card => ({ ...card, entries: card.entries.filter(entry => entry.id !== id) }));
   return { ...data, cards: cards.filter(card => card.entries.length) };
-}
-
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, name: string, text?: string): HTMLElementTagNameMap[K] {
-  const element = document.createElement(tag);
-  element.className = name;
-  if (text) element.textContent = text;
-  return element;
 }
 
 function ownedEntry(entry: VisualEntry, dataset: string): boolean {
@@ -63,8 +58,21 @@ function visibleCards({ cards, dataset_id: dataset }: VisualResponse) {
   });
 }
 
+function thumbnail(url: string | null): HTMLElement {
+  const missing = () => node("span", "visual-entry__missing", t("图标暂不可用", "Icon unavailable"));
+  if (!url) return missing();
+  const icon = node("img");
+  icon.width = icon.height = 160;
+  icon.loading = "lazy";
+  icon.decoding = "async";
+  icon.alt = "";
+  icon.addEventListener("error", () => icon.replaceWith(missing()), { once: true });
+  icon.src = url;
+  return icon;
+}
+
 function appendEntry(host: HTMLElement, entry: VisualEntry, response: VisualResponse, actions?: ResultActions,
-  choose?: ChooseObject, thumbnail?: string | null): void {
+  choose?: ChooseObject, icon?: HTMLElement): void {
   const { primary, secondary } = displayEntryNames(entry.name, entry.name_en);
   const link = node("a", "result-link visual-entry");
   link.href = entryHash(entry.id);
@@ -74,19 +82,8 @@ function appendEntry(host: HTMLElement, entry: VisualEntry, response: VisualResp
     alias.lang = "en";
     name.append(alias);
   }
-  if (thumbnail !== undefined) {
-    const missing = () => node("span", "visual-entry__missing", t("图标暂不可用", "Icon unavailable"));
-    if (thumbnail) {
-      const icon = document.createElement("img");
-      icon.width = icon.height = 160;
-      icon.loading = "lazy";
-      icon.decoding = "async";
-      icon.alt = "";
-      icon.addEventListener("error", () => icon.replaceWith(missing()), { once: true });
-      icon.src = thumbnail;
-      link.append(icon);
-    } else link.append(missing());
-  } else name.prepend(node("span", "visual-entry__type", entryTypeLabel(entry.type)));
+  if (icon) link.append(icon);
+  else name.prepend(node("span", "visual-entry__type", entryTypeLabel(entry.type)));
   link.append(name);
   host.append(link);
   if (choose) {
@@ -100,48 +97,39 @@ function appendEntry(host: HTMLElement, entry: VisualEntry, response: VisualResp
 
 export function renderVisualResults(host: HTMLElement, response: VisualResponse, actions?: ResultActions,
   image = false, choose?: ChooseObject): void {
-  const title = document.createElement("h2");
   const cards = visibleCards(response);
-  const count = cards.length;
-  title.textContent = count ? t(`相似图标 · ${count}`, `Similar icons · ${count}`)
-    : t("没有找到足够相似的图标", "No close matches");
-  const guide = document.createElement("p");
-  guide.className = "muted";
-  guide.textContent = image
-    ? count ? t("按图标相似度排列，相似外观不代表相同效果。", "Ranked by appearance. Similar icons may have different effects.")
-      : t("试试框选单个完整图标，或放宽筛选条件。", "Crop to one whole icon or remove some filters.")
-    : count
-    ? t("按外观和名称推荐。多个词条共用一张图时，可展开查看。", "Ranked by appearance and name. Expand shared icons to see other entries.")
-    : t("试试描述主体颜色、形状，或切回综合搜索查找名称。", "Try a colour and shape, or switch to standard search for names.");
-  host.replaceChildren(title, guide);
-  if (!count) return;
-  const grid = document.createElement("div");
-  grid.className = "visual-grid";
+  if (!cards.length) {
+    host.replaceChildren(node("h2", "", t("没有找到足够相似的图标", "No close matches")), node("p", "muted", image
+      ? t("试试框选单个完整图标，或放宽筛选条件。", "Crop to one whole icon or remove some filters.")
+      : t("试试描述主体颜色、形状，或切回综合搜索查找名称。", "Try a colour and shape, or switch to standard search for names.")));
+    return;
+  }
+  host.replaceChildren(node("h2", "", t("相似图标", "Similar icons")), node("p", "muted", image
+    ? t("按图标相似度排列，相似外观不代表相同效果。", "Ranked by appearance. Similar icons may have different effects.")
+    : t("按外观和名称推荐。", "Ranked by appearance and name.")));
+  const grid = node("div", "visual-grid");
   for (const card of cards) {
-    const [first, ...others] = card.entries;
+    const [first] = card.entries;
     if (!first) continue;
     const tile = node("article", "visual-card");
     tile.dataset.match = card.match;
     const meta = node("div", "visual-card__meta");
     const strong = card.match === "strong";
-    const label = node("span", "visual-match", strong ? t("较匹配", "Close match") : t("可能相关", "Possible match"));
+    const shared = card.entries.length > 1;
+    const label = node("span", "visual-match", strong
+      ? shared ? t("图标较匹配", "Close icon match") : t("较匹配", "Close match")
+      : t("可能相关", "Possible match"));
     if (strong) label.classList.add("visual-match--strong");
-    meta.append(node("span", "", entryTypeLabel(first.type)), label);
+    const category = card.entries.every(entry => entry.type === first.type)
+      ? entryTypeLabel(first.type) : t("多种类型", "Multiple types");
+    meta.append(node("span", "", category), label);
     tile.append(meta);
-    appendEntry(tile, first, response, actions, choose, card.thumbnail);
-    if (others.length) {
-      const details = node("details", "visual-shared");
-      details.open = !!choose && others.length <= 2;
-      const more = node("summary", "", t(`另有 ${others.length} 个词条共用此图`, `${others.length} more with this icon`));
-      const list = node("ul", "visual-shared__entries");
-      for (const entry of others) {
-        const row = document.createElement("li");
-        appendEntry(row, entry, response, actions, choose);
-        list.append(row);
-      }
-      details.append(more, list);
+    const icon = thumbnail(card.thumbnail);
+    if (shared) {
+      const details = sharedEntries(card.entries, icon, (row, entry) => appendEntry(row, entry, response, actions, choose));
+      details.open = !!choose && card.entries.length <= 3;
       tile.append(details);
-    }
+    } else appendEntry(tile, first, response, actions, choose, icon);
     grid.append(tile);
   }
   host.append(grid);

@@ -1,3 +1,4 @@
+import { componentElement } from "./dom";
 import type { DatasetChoice } from "./api/types";
 import { datasetFilter, datasetReferenceLabel, datasetSearchTerms, datasetShortName } from "./dataset-selection";
 import { loadPresets as load, NAME_LIMIT, nameKey, savePresets as save, type Preset } from "./dataset-preset-store";
@@ -5,14 +6,7 @@ import { t } from "./i18n";
 import { selectionHref } from "./router";
 import "./dataset-presets.css";
 
-function node<K extends keyof HTMLElementTagNameMap>(
-  tag: K, name: string, label?: string,
-): HTMLElementTagNameMap[K] {
-  const el = document.createElement(tag);
-  el.className = `dataset-presets__${name}`;
-  if (label !== undefined) el.textContent = label;
-  return el;
-}
+const node = componentElement("dataset-presets");
 
 function action(part: string, text: string): HTMLButtonElement {
   const button = node("button", part, text);
@@ -104,12 +98,13 @@ export function createDatasetPresets(
 
   function filterRows(): void {
     const match = datasetFilter(filter.value);
-    let shown = 0;
+    let matched = false;
     for (const { row, terms, name } of indexed) {
       row.hidden = !match(terms, name);
-      if (!row.hidden) shown++;
+      if (!row.hidden) matched = true;
     }
-    results.textContent = shown ? shown + " / " + indexed.length : t("无匹配", "No match");
+    results.hidden = matched || !indexed.length;
+    results.textContent = results.hidden ? "" : t("无匹配", "No match");
   }
 
   function focusFilter(): boolean {

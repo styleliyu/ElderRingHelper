@@ -207,7 +207,10 @@ it("filters a large number of incoming recipes by either language and jumps to t
   expect(section.querySelector("h2")?.textContent).toBe("Used to craft");
   expect(visible()).toHaveLength(6);
   const more = section.querySelector<HTMLButtonElement>(".guide-recipes__more")!;
-  expect(more.textContent).toBe("Show 5 more");
+  expect(more.textContent).toBe("Show more items");
+  const status = section.querySelector<HTMLElement>(".guide-recipes__count")!;
+  expect(status.hidden).toBe(true);
+  expect(status.textContent).toBe("");
   more.click();
   expect(visible()).toHaveLength(11);
   expect(more.getAttribute("aria-expanded")).toBe("true");
@@ -224,8 +227,10 @@ it("filters a large number of incoming recipes by either language and jumps to t
   expect(visible()[0]!.textContent).toContain("Autumn Arrow8");
   enter(input, "missing");
   expect(visible()).toHaveLength(0);
-  expect(section.querySelector(".guide-recipes__count")?.textContent).toBe("No matching items.");
+  expect(status.textContent).toBe("No matching items.");
+  expect(status.hidden).toBe(false);
   enter(input, "");
+  expect(status.hidden).toBe(true);
   expect(visible()).toHaveLength(6);
 });
 

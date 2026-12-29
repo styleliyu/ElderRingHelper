@@ -1,5 +1,6 @@
 import { combinedMaterials, matchesRecipe, setProduct, setStock, stockFor, writeList,
   type CheckedRecipe, type CraftingList } from "./crafting-list-store";
+import { craftingOrder } from "./crafting-order";
 import { batchTotals, stockQuantity } from "./entry-detail/guide-recipes-math";
 import { merchantButton, type MarketContext } from "./components/merchant-button";
 import { displayEntryNames, t } from "./i18n";
@@ -49,7 +50,8 @@ function quantity(label: string, value: number, minimum: 0 | 1) {
 
 function linkTo(dataset: string, id: string, label: string, recipe = false) {
   const link = element("a", "text-link", label);
-  link.href = datasetHref(dataset, entryHash(id) + (recipe ? "?anchor=section-guide-links" : ""));
+  const anchor = dataset === "eldenring" ? "?anchor=section-crafting" : "?anchor=section-guide-links";
+  link.href = datasetHref(dataset, entryHash(id) + (recipe ? anchor : ""));
   return link;
 }
 
@@ -128,12 +130,14 @@ export function renderCraftingGroup(
     const id = item.entity_id;
     const recipe = recipes.get(id);
     const name = recipe ? displayEntryNames(recipe.entry.name_zh, recipe.entry.name_en).primary
-      : id.slice(id.indexOf(dataset + "-") + dataset.length + 1).replaceAll("-", " ");
+      : dataset === "eldenring" ? "待核对成品 " + (products.childElementCount + 1)
+        : id.slice(id.indexOf(dataset + "-") + dataset.length + 1).replaceAll("-", " ");
     const row = element("div", "crafting-product");
     row.dataset.entityId = id;
     const summary = element("div", "crafting-product__summary");
     const result = element("small", "crafting-product__result");
-    summary.append(linkTo(dataset, id, name, true), result);
+    if (!recipe && dataset === "eldenring") summary.append(element("span", "", name), result);
+    else summary.append(linkTo(dataset, id, name, true), result);
     const target = element("label", "crafting-product__label", t("目标", "Target"));
     const input = quantity(t(name + "目标数量", name + " target quantity"), item.target, 1);
     target.append(input);
@@ -161,7 +165,10 @@ export function renderCraftingGroup(
         const next = setProduct(list, recipe, Number(input.value));
         if (next) replace(next);
       });
-      notice.append(element("span", "", t(quote.evidence_zh, quote.evidence_en)), apply);
+      const formula = "evidence_zh" in quote ? t(quote.evidence_zh, quote.evidence_en)
+        : recipe.rows.map(row => t(row.link.name_zh, row.link.name_en) + " ×" + row.input).join(" + ")
+          + " → " + name + " ×" + recipe.rows[0]!.output;
+      notice.append(element("span", "", formula), apply);
       row.append(notice);
     }
   }
@@ -212,6 +219,8 @@ export function renderCraftingGroup(
   }
   materials.append(table, actions, manual);
   grid.append(materials);
+  const order = craftingOrder(list, recipes);
+  group.append(order.panel);
   const update = (save: boolean) => {
     let invalid = false;
     const products = list.products.map(product => {
@@ -241,6 +250,7 @@ export function renderCraftingGroup(
     if (compare) compare.hidden = true;
     const totals = invalid ? null : combinedMaterials(next, recipes);
     if (!totals) {
+      order.update(next, null);
       message.textContent = invalid ? t("目标需为正整数，已有数量不能为负数或小数。",
         "Use positive whole targets and non-negative whole stock counts.")
         : t("合计数量过大或材料不一致，请调整后重试。", "Check the ingredient data or reduce the targets.");
@@ -253,7 +263,11 @@ export function renderCraftingGroup(
       cellsForRow.missing.textContent = String(row.missing);
       if (row.missing) needed.push(row.name + " ×" + row.missing);
     }
-    if (save && !commit(next)) return;
+    if (save && !commit(next)) {
+      order.update(next, null);
+      return;
+    }
+    order.update(next, totals);
     message.textContent = needed.length ? t(`尚缺 ${needed.length} 种材料`,
       `${needed.length} ${needed.length === 1 ? "ingredient" : "ingredients"} missing`)
       : t("材料已备齐", "All ingredients ready");

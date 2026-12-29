@@ -30,6 +30,7 @@ export interface EntryImage {
 
 export interface EntrySummaryItem {
   mod_item?: ModItemPreview | null;
+  is_dlc?: boolean | null;
   entity_id: string;
   entity_type: string;
   subcategory?: string | null;
@@ -74,6 +75,7 @@ export interface ScopeCapability {
 
 export interface DatasetCapabilities {
   entry_links?: boolean;
+  guide_mentions?: boolean;
   provided_items?: boolean;
   quest_rewards?: boolean;
   quest_places?: boolean;
@@ -83,12 +85,15 @@ export interface DatasetCapabilities {
   wiki_topics?: boolean;
   reading_collections?: boolean;
   dataset_comparison?: boolean;
+  mod_replacements?: boolean;
   visual_search?: boolean;
   similar_icons?: boolean;
   icon_search?: boolean;
+  batch_icon_build?: string;
   indexed_icon_sources?: string[];
   hybrid?: boolean;
   catalog?: boolean;
+  catalog_names_only?: boolean;
   detail?: boolean;
   content_scope?: ScopeCapability;
 }
@@ -212,6 +217,7 @@ export interface EntryLinks {
   items: SkillLinkItem[];
   next_cursor: string | null;
   weapon_types: number[];
+  ash_ids?: string[];
 }
 
 export interface IntegrationCapabilities {
@@ -426,7 +432,9 @@ export interface MatchedConfiguration {
 }
 
 export interface PlayerSearchResult {
-  intent_section?: "acquisition" | "questline" | "relationship_summary";
+  place_variants?: EntryDetailResponse["place_variants"];
+  intent_section?: "acquisition" | "questline" | "relationship_summary" | "geography";
+  intent_relation?: { relationship_id: string; build_id: string };
   intent_quest_stage?: { stage_id: string; display_order: number };
   mod_item?: ModItemPreview;
   same_name_hint?: string | null;
@@ -476,6 +484,7 @@ export interface SearchQuestion {
 
 export interface PlayerSearchResponse {
   query_conditions?: { applied?: { id: string; label: string; label_en?: string }[]; issues?: string[]; issues_en?: string[];
+    clauses?: { kind: string; label?: string }[][];
     notices?: string[]; notices_en?: string[]; equipment_subjects?: string[]; disjunction?: boolean; retention_unavailable?: boolean;
     interpretation?: string; interpretation_en?: string; choices?: { id: string; label: string; label_en?: string }[];
     question?: SearchQuestion };
@@ -593,6 +602,7 @@ export interface DetailStat {
 
 export interface EnemyStat {
   variant_id: string;
+  disabled_statuses?: string[] | null;
   value_scope: "npc_base";
   encounter?: {
     member_id: string;
@@ -741,6 +751,13 @@ export interface RewardBranch {
 
 export interface RewardStep {
   reward_id: string;
+  relation?: "guide_item" | "reward";
+  checks?: {
+    stage_id: string;
+    display_order: number;
+    has_warning: boolean;
+    alternatives: Omit<RewardBranch, "stage_id">[];
+  }[];
   amount: number | null;
   character_id: string;
   character_name: string;
@@ -927,6 +944,20 @@ export interface GuideSmithing {
 }
 
 export interface EntryDetailResponse {
+  mechanic_links?: {
+    entity_id: string;
+    entity_type: "mechanic" | "material" | "consumable" | "item";
+    name_zh: string;
+    name_en: string;
+    rule_language: "zh";
+  }[];
+  starting_gear_links?: {
+    entity_id: string;
+    entity_type: "class";
+    name_zh: string;
+    name_en: string;
+    kind: "starting_equipment" | "starting_spells";
+  }[];
   catalog_navigation?: {
     filters: { facet: string; value: string; label?: string | null }[];
     peers: { id: string; name: string; name_en?: string | null }[];
@@ -945,6 +976,7 @@ export interface EntryDetailResponse {
   mod_routes?: { region: string; method: string }[];
   mod_item?: ModItem;
   guide_links?: GuideLink[];
+  guide_layout?: Partial<Record<"zh" | "en", { intro_end: number; note_ends: number[]; rows: [start: number, split: number, end: number][] }>>;
   weapon_affinities?: {
     canonical_entity_id: string;
     note?: string | null;
@@ -952,6 +984,7 @@ export interface EntryDetailResponse {
     source_refs: DetailSourceReference[];
   } | null;
   same_name_configurations?: SameNameConfiguration[];
+  place_variants?: Array<{ entity_id: string; kind: "region" | "landmark" | "grace" }>;
   remembrance_rewards?: { entity_id: string; name_zh?: string | null; name_en?: string | null;
     requirements?: unknown; source_refs: DetailSourceReference[]; note?: string | null }[];
   reinforcement?: {
@@ -972,7 +1005,7 @@ export interface EntryDetailResponse {
     self: string;
     relations?: string | null;
     crafting?: string | null;
-    legacy_entity: string;
+    legacy_entity?: string | null;
   };
 }
 

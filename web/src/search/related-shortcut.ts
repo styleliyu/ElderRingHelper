@@ -74,7 +74,7 @@ export async function relatedShortcut(
     if (valid(data) && data.items.some(row => row.reward_id === id && row.character_id.startsWith("er:npc:")
       && row.quest_id.startsWith("er:quest:") && row.stage_id.startsWith(row.quest_id + ":stage:")
       && ["reviewed_derivation", "game_script", "guide"].includes(row.evidence_level))) {
-      return link("quest-rewards", t("支线奖励来源", "Quest reward sources"));
+      return link("quest-rewards", t("支线获取线索", "Quest clues"));
     }
   } else if (api.questPlaces && type === "location") {
     const data = await api.questPlaces(id, build, signal);

@@ -259,7 +259,7 @@ describe("Player Repair Round 2: Acquisition & Diff public views", () => {
     const node = renderDetailSection(section as any, entry, [section as any], "convergence");
     expect(node.querySelectorAll("tbody tr")).toHaveLength(6);
     const moreBtn = node.querySelector<HTMLButtonElement>(".dataset-diff-more")!;
-    expect(moreBtn.textContent).toContain("Show 2 more changes");
+    expect(moreBtn.textContent).toBe("Show more changes");
     moreBtn.click();
     expect(node.querySelectorAll("tbody tr")).toHaveLength(8);
     expect(node.textContent).toContain("Physical Negation");

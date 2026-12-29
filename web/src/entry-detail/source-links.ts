@@ -1,3 +1,4 @@
+import { element } from "../dom";
 import type { DetailSourceReference } from "../api/types";
 import { t } from "../i18n";
 
@@ -36,11 +37,15 @@ export function internalGuideText(value: string): boolean {
     || /(?:^|\s)er:[a-z_]+:|[a-z]:[\\/]|\\\\|参数表|导出文件|哈希|校验和|骨灰编号/i.test(value);
 }
 
-function publicRevision(value?: string | null): string {
+function publicRevision(value?: string | null, distinguishReview = false): string {
   if (typeof value !== "string" || value.includes("..") || !/^[\p{L}\p{N}_ .’'·()+（）–-]{1,96}$/u.test(value)) return "";
-  return value.replace(/(?:公开索引|public index read|reviewed|consulted) (?=\d{4}-\d{2}-\d{2})/gi, "")
-    .split(/\s*·\s*/).filter(part => part && !internalGuideText(part)
-      && !/^(?:(?:r|oldid |wiki )\d+|\d{5,}|[a-z-]+-guide|public table snapshot)$/i.test(part)).join(" · ");
+  return value.split(/\s*·\s*/).map(part => {
+    if (distinguishReview && /^reviewed \d{4}-\d{2}-\d{2}$/i.test(part)) {
+      return part.replace(/^reviewed /i, t("核对日期 ", "Reviewed "));
+    }
+    return part.replace(/(?:公开索引|public index read|reviewed|consulted) (?=\d{4}-\d{2}-\d{2})/gi, "");
+  }).filter(part => part && !internalGuideText(part)
+    && !/^(?:(?:r|oldid |wiki )\d+|\d{5,}|[a-z-]+-guide|public table snapshot)$/i.test(part)).join(" · ");
 }
 
 function publicLocator(value?: string | null): string {
@@ -50,40 +55,97 @@ function publicLocator(value?: string | null): string {
   return /^[\p{L}\p{N}_ .’'·()+（）,，、–—×-]+$/u.test(normalized) ? value : "";
 }
 
-type GuideSource = Pick<DetailSourceReference, "url" | "revision"> & { locator?: string | null; source_id?: string };
+type GuideSource = Pick<DetailSourceReference, "url" | "revision" | "usage_restrictions"> & {
+  locator?: string | null;
+  source_id?: string;
+};
+
+function sourceRevisions(sources: GuideSource[]) {
+  // Only local card records and full local references can establish distinct registrations.
+  const variants = new Map<string, Set<string>>();
+  for (const { revision, locator, usage_restrictions } of sources) {
+    const local = usage_restrictions === "local-full" || (typeof locator === "string" && locator.trim().length > 0);
+    if (!local || typeof revision !== "string" || !revision.trim()) continue;
+    const label = publicRevision(revision);
+    const originals = variants.get(label) ?? new Set<string>();
+    originals.add(revision);
+    variants.set(label, originals);
+  }
+  const labels = new Map<string, string>();
+  for (const [label, originals] of variants) {
+    for (const raw of originals) labels.set(raw, originals.size > 1 ? publicRevision(raw, true) : label);
+  }
+
+  const revisions = new Map<string, Set<string>>();
+  for (const source of sources) {
+    const revision = labels.get(source.revision ?? "") ?? publicRevision(source.revision);
+    const locator = publicLocator(source.locator);
+    const locations = revisions.get(revision) ?? new Set<string>();
+    if (locator) locations.add(locator);
+    revisions.set(revision, locations);
+  }
+  return { revisions, hidden: new Set(labels.values()).size < labels.size };
+}
+
+function sourceCaptions(revisions: Map<string, Set<string>>): string[] {
+  const captions: string[] = [];
+  for (const [revision, locations] of revisions) {
+    if (!locations.size && revision) captions.push(revision);
+    for (const location of locations) {
+      captions.push(revision && revision !== location ? location + " · " + revision : location);
+    }
+  }
+  return captions;
+}
 
 export function appendGuideSources(
   container: HTMLElement,
   sources: GuideSource[],
   imageUrl?: string | null,
 ): void {
-  const links = new Map<string, { host: string; revision: string; locator: string }>();
+  const links = new Map<string, GuideSource[]>();
   const image = guideSourceUrl(imageUrl);
   for (const source of sources) {
     const url = guideSourceUrl(source?.url);
     if (!url) continue;
-    const revision = publicRevision(source.revision);
-    const locator = publicLocator(source.locator);
-    const previous = links.get(url.href);
-    if (previous && (previous.locator || (!locator && previous.revision))) continue;
-    links.set(url.href, { host: url.hostname, revision, locator });
+    const group = links.get(url.href) ?? [];
+    group.push(source);
+    links.set(url.href, group);
   }
-  if (image && !links.has(image.href)) links.set(image.href, { host: image.hostname, revision: "", locator: "" });
+  if (image && !links.has(image.href)) links.set(image.href, []);
   if (!links.size) return;
-  const row = document.createElement("details");
-  row.className = "guide-sources";
-  const heading = document.createElement("summary");
-  heading.textContent = t("资料来源", "Sources") + " · " + links.size;
+  const row = element("details", "guide-sources");
+  const heading = element("summary", undefined, t("资料来源", "Sources"));
   row.append(heading);
-  for (const [href, { host, revision, locator }] of links) {
-    const anchor = document.createElement("a");
-    anchor.className = "text-link";
+  for (const [href, group] of links) {
+    const { revisions, hidden } = sourceRevisions(group);
+    const anchor = element("a", "text-link");
     anchor.href = href;
     anchor.target = "_blank";
     anchor.rel = "noopener noreferrer";
     const credit = href === image?.href ? t("配图", "Image") : "";
-    anchor.textContent = [...new Set([credit, host, locator, revision].filter(Boolean))].join(" · ") + " ↗";
+    const captions = sourceCaptions(revisions);
+    const single = captions.length === 1 && revisions.size === 1;
+    anchor.textContent = [credit, anchor.hostname, single && captions[0]].filter(Boolean).join(" · ") + " ↗";
     row.append(anchor);
+    if (hidden) {
+      const note = element("p", "muted");
+      note.textContent = t("此来源登记了多个不同的修订，部分标识已隐藏，无法逐一区分。",
+        "Multiple distinct revisions are registered. Details needed to tell them apart are hidden.");
+      row.append(note);
+    }
+    if (single || !captions.length) continue;
+    const list = element("ul");
+    for (const caption of captions) {
+      const item = element("li", undefined, caption);
+      list.append(item);
+    }
+    if (captions.length > 3) {
+      const more = element("details");
+      const summary = element("summary", undefined, t("引用明细", "References"));
+      more.append(summary, list);
+      row.append(more);
+    } else row.append(list);
   }
   container.append(row);
 }

@@ -47,6 +47,7 @@ export function mountRegisteredComparison(
         kind: "restricted", title: t("暂无可用的对比资料库", "No datasets available for comparison"),
         message: t("请稍后刷新页面重试。", "Please refresh and try again later."),
       }));
+      if (options.returnLink) host.querySelector(".state-panel > div")?.append(options.returnLink);
       return;
     }
     const available = new Set(datasets.map(choice => choice.id));

@@ -1,4 +1,4 @@
-import type { DetailSection } from "../api/types";
+import type { DetailSection, EvidenceItem } from "../api/types";
 import { isEn } from "../i18n";
 
 export function record(value: unknown): Record<string, unknown> | null {
@@ -37,4 +37,11 @@ export function displayGameVersion(value: string | null | undefined): string | n
   const tht = /^tht-([0-9.]+)(?:-[0-9.]+)?(?:\/regulation-[0-9]+)?$/.exec(value ?? "");
   if (tht) return isEn() ? `The Hollow Throne ${tht[1]}` : `重回巅峰 ${tht[1]}`;
   return /^\d+(?:\.\d+)+$/.test(value ?? "") ? value! : null;
+}
+
+export function evidenceOwner(item: EvidenceItem): string | null {
+  // Absence in an old response may use explicit roles; a new explicit null
+  // means the server could not establish ownership.
+  if (item.owner_entity_id !== undefined) return item.owner_entity_id;
+  return item.related_entities?.find((entity) => ["当前词条", "证据所属词条"].includes(entity.role))?.entity_id ?? null;
 }

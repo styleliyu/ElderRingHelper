@@ -6,6 +6,9 @@ import { linkDescription, mountReadingMentions } from "./reading-mentions";
 
 const entity = "er:goods:1";
 const target = "er:place:2";
+const guide = "age-of-night-guide";
+const weapon = "er:weapon:age-of-night-guide-first";
+const npc = "er:npc:age-of-night-guide-kale";
 const link: ReadingMention = { id: target, text: "圆桌厅堂", language: "zh", start: 3 };
 const page = (start = 0): ReadingMentions => ({
   dataset_id: "eldenring", entity_id: entity, build_id: "b1", availability: "available",
@@ -33,6 +36,15 @@ function context() {
   const args = { api, sections, entityId: entity, build: "b1", highlight: target,
     signal: controller.signal, attach: (area: HTMLElement) => sections.append(area) };
   return { api, body, sections, args, controller };
+}
+function guidePage(lang: "zh" | "en"): ReadingMentions {
+  return {
+    dataset_id: guide, entity_id: weapon, build_id: "b1", availability: "available",
+    outgoing: [{ id: npc, text: lang === "zh" ? "咖列" : "Kale", start: 3, language: lang }],
+    incoming: { total: 1, next_cursor: null, items: [
+      { id: "er:item:age-of-night-guide-first", name: "物品", name_en: "Item", entity_type: "item" },
+    ] },
+  };
 }
 beforeEach(() => { setLocale("zh", false); });
 
@@ -89,6 +101,8 @@ describe("in-text mentions", () => {
     const read = vi.spyOn(api, "readingMentions").mockResolvedValueOnce(page()).mockResolvedValueOnce(page(20));
     await mountReadingMentions(args);
     const nav = sections.querySelector(".reading-mentions__nav")!;
+    expect(sections.querySelector(".reading-mentions h2")?.textContent).toBe("其他词条中的提及");
+    expect(nav.querySelector("button")?.textContent).toBe("查看全部");
     expect(sections.querySelectorAll("li")).toHaveLength(3);
     expect(sections.querySelector("li a")?.getAttribute("href")).toBe("#/entry/er%3Agoods%3A10?anchor=section-overview&mention=er%3Agoods%3A1");
     nav.querySelector("button")!.click();
@@ -117,9 +131,52 @@ describe("in-text mentions", () => {
     await done;
     expect(sections.querySelector("a")).toBeNull();
   });
+
+  it.each(["zh", "en"] as const)("restores only %s guide cursors in the matching language", async lang => {
+    const { api, args, body, sections } = context();
+    api.setDataset(guide);
+    const write = vi.fn();
+    const history = { read: vi.fn().mockReturnValue({ expanded: true, cursors: ["zh-page"], lang: "zh" }), write };
+    const read = vi.spyOn(api, "readingMentions").mockResolvedValue(guidePage(lang));
+    setLocale(lang, false);
+    body.textContent = lang === "zh" ? "🌙与咖列" : "🌙 Kale";
+    await mountReadingMentions({ ...args, entityId: weapon, guideSummary: body, history });
+    expect(read).toHaveBeenCalledWith(weapon, "b1", 20, lang === "zh" ? "zh-page" : undefined, args.signal);
+    expect(write).toHaveBeenCalledWith("mentions", expect.objectContaining({ lang }));
+    expect(body.querySelector("a")?.textContent).toBe(lang === "zh" ? "咖列" : "Kale");
+    expect(sections.querySelector(".reading-mentions .muted")?.textContent)
+      .toContain(lang === "zh" ? "中文概述" : "English summaries");
+  });
+
+  it("ignores a late guide reply after switching languages", async () => {
+    const { api, args, body, sections } = context();
+    api.setDataset(guide);
+    vi.spyOn(api, "readingMentions").mockResolvedValue(guidePage("zh"));
+    body.textContent = "🌙与咖列";
+    const done = mountReadingMentions({ ...args, entityId: weapon, guideSummary: body });
+    setLocale("en", false);
+    await done;
+    expect(sections.querySelector("a, .reading-mentions")).toBeNull();
+  });
 });
 
 describe("mention transport", () => {
+  it.each(["zh", "en"] as const)("requests only the active %s guide language and rejects foreign spans or IDs", async lang => {
+    setLocale(lang, false);
+    const valid = guidePage(lang);
+    const fetcher = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(valid)));
+    const api = new ApiClient({ datasetId: guide, fetcher });
+    expect((await api.readingMentions(weapon, "b1", 20, "next")).outgoing[0]?.language).toBe(lang);
+    expect(fetcher.mock.calls[0]![0]).toBe("/datasets/" + guide + "/v1/entries/" + encodeURIComponent(weapon)
+      + "/mentions?limit=20&lang=" + lang + "&cursor=next");
+    const ok = (data: ReadingMentions) => matchesReadingMentions(data, guide, weapon, "b1", 20, undefined, lang);
+    expect(ok(valid)).toBe(true);
+    expect(ok(guidePage(lang === "zh" ? "en" : "zh"))).toBe(false);
+    expect(ok({ ...valid, outgoing: [{ ...valid.outgoing[0]!, id: "er:weapon:reforged-guide-first" }] })).toBe(false);
+    expect(ok({ ...valid, incoming: { ...valid.incoming, items: [{ ...valid.incoming.items[0]!, id: "er:npc:1" }] } })).toBe(false);
+    expect(matchesReadingMentions(valid, guide, weapon, "b1", 20)).toBe(false);
+  });
+
   it("identifies the exact library, edition and center", async () => {
     const fetcher = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(page())));
     const client = new ApiClient({ fetcher });

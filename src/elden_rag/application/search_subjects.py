@@ -6,9 +6,11 @@ import re
 from typing import Any
 
 from elden_rag.application.guide_conditions import asks_for_guide_value
+from elden_rag.domain.alias_keys import alias_lookup_key
 from elden_rag.retrieval.base import SearchRequest
 from elden_rag.retrieval.guide_text import has_other_guide_clues
 from elden_rag.retrieval.intent import QueryIntent
+from elden_rag.retrieval.mention import MentionResolver
 from elden_rag.retrieval.planner import CoveragePass, QueryPlan
 
 
@@ -48,6 +50,59 @@ def question_notice(
 
 
 _CLAUSE_BOUNDARY = re.compile(r"[，,;；。！？!?]")
+_TITLE_NUMBER = re.compile(r"\+\s*[0-9]+$")
+_UNMATCHED_NUMBER = re.compile(
+    r"\s*\+\s*([0-9]+)\s*(?=$|\.$|[?!。:」”]|的|怎么|如何|哪|在|有|从|能|什么|是|位置|效果|获取|获得|入手|"
+    r"好用|重量|多重|重不重|重多少|属性|面板|详情|说明|(?:['’]s\s+)?(?:location|effects?|stats?|where|how|"
+    r"weigh(?:s|t)?|details?|description)\b)"
+)
+
+
+def numbered_title(plan: QueryPlan, request: SearchRequest, resolver: MentionResolver | None) -> QueryPlan | None:
+    """A number in a title is distinct from a weapon configuration or a stat bonus."""
+    if (resolver is None or plan.request is None or len(plan.mention_matches) != 1
+            or plan.skill or request.semantic_queries):
+        return None
+    mention, = plan.mention_matches
+    ids = tuple(mention["entity_ids"])
+    if not ids or not {"name_zh", "name_en"}.intersection(mention["alias_types"]):
+        return None
+    start, end = mention["span"]
+    if "equipment:subject" in request.ignored_conditions and plan.diagnostics.get("condition_subject_ids"):
+        return None
+    if start == 0 and end == len(plan.normalized_query) and _TITLE_NUMBER.search(plan.normalized_query):
+        # Keep every exact homonym, but never let +10 through as a prefix match for +1.
+        scope = frozenset(ids)
+        if plan.request.allowed_entity_ids is not None:
+            scope &= plan.request.allowed_entity_ids
+        return replace(plan, request=replace(plan.request, allowed_entity_ids=scope))
+    if not request.automatic_conditions or "question" in request.ignored_conditions:
+        return None
+    if _TITLE_NUMBER.search(mention["normalized_text"]):
+        # A manual filter skips normal question focus. Keep a direct question on
+        # this rank without replacing a separately removable equipment subject.
+        conditions = plan.diagnostics["query_conditions"]
+        if (explicit_conditions(request) and plan.question and len(plan.question.parts) == 1
+                and plan.question.parts[0].reason in {"source_question", "named_question"}
+                and not plan.relationship_enabled and not plan.diagnostics.get("condition_subject_ids")
+                and not any(conditions.get(k) for k in ("issues", "route", "branches", "equipment", "clauses"))):
+            return _focus_names(plan, request, set(plan.question.goals))
+        return None
+    if not (number := _UNMATCHED_NUMBER.match(plan.normalized_query, end)):
+        return None
+    # A mechanic may cite the same name as an alias. Only formal names establish the item type.
+    entities = resolver.entities_for_ids(ids)
+    title = alias_lookup_key(mention["normalized_text"])
+    kinds = {
+        entity.get("entity_type") for entity in entities.values()
+        if any(alias_lookup_key(entity.get(field) or "") == title for field in ("name_zh", "name_en"))
+    }
+    if kinds != {"talisman"}:
+        return None
+    return question_notice(
+        plan, "clarify", message=f"当前库没找到这枚护符的 +{number[1]} 版本。请核对编号。",
+        message_en=f"No +{number[1]} version of this talisman was found in this library. Check or remove the number.",
+    )
 
 
 def _self_contained_guide_question(plan: QueryPlan, reasons: set[str]) -> bool:
@@ -133,9 +188,15 @@ def _focus_names(plan: QueryPlan, request: SearchRequest, goals: set[str]) -> Qu
     names = tuple(dict.fromkeys(m["normalized_text"] for m in plan.mention_matches))
     target = " ".join(names)
     types = request.entity_types or (plan.entity_types if len(ids) > 1 and len(names) == 1 else ())
+    filters = request.filters
+    # A named stat needs evidence for that field on the resolved item, even
+    # though the exact-name request no longer contains the property words.
+    if (goals == {"detail"} and len(ids) == 1 and plan.filters.stat_field
+            and len(plan.filters.values()) == 1 and "structured" in plan.channels):
+        filters = plan.filters
     focused = replace(
         plan.request, query=target, allowed_entity_ids=scope,
-        entity_types=types, filters=request.filters, semantic_queries=(),
+        entity_types=types, filters=filters, semantic_queries=(),
     )
     if "acquisition" in goals:
         intent = QueryIntent.ACQUISITION
@@ -145,9 +206,7 @@ def _focus_names(plan: QueryPlan, request: SearchRequest, goals: set[str]) -> Qu
         intent = QueryIntent.EXACT_ENTITY
 
     plan = question_notice(plan, "subject", subjects=names)
-    # Read the route for the same resolved IDs, retaining the title if this
-    # edition only has the guide entry and no structured acquisition records.
-    channels = ("exact", "structured") if "acquisition" in goals else ("exact",)
+    channels = ("exact", "structured") if "acquisition" in goals or filters.stat_field else ("exact",)
     diagnostics = dict(plan.diagnostics)
     conditions = dict(diagnostics["query_conditions"])
     if not types:
@@ -162,7 +221,7 @@ def _focus_names(plan: QueryPlan, request: SearchRequest, goals: set[str]) -> Qu
     return replace(
         plan, request=focused, intent=intent, fallback=False, keywords=names, anchor=target,
         entity_anchor_ids=ids, form_anchor_ids=plan.form_anchor_ids if len(names) == 1 else (),
-        filters=request.filters, entity_types=types, channels=channels,
+        filters=filters, entity_types=types, channels=channels,
         coverage_passes=(CoveragePass(names, target, False, len(names), "question_subject"),),
         matched_rules=(*plan.matched_rules, "question_subject"),
         reasons=(*plan.reasons, "resolved the subject of a named question in the selected dataset"),

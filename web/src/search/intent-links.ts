@@ -1,11 +1,21 @@
 import type { PlayerSearchResult } from "../api/types";
 import { questStageAnchor } from "../entry-detail/quest-text";
 import { t } from "../i18n";
-import { entryHash } from "../router";
+import { entryHash, relationRecord } from "../router";
+
+function isPlaceId(id: unknown): boolean {
+  return typeof id === "string" && /^er:place:[1-9]\d{0,19}$/.test(id);
+}
 
 /** The server checks evidence on the matched member, not on its folded article. */
 export function intentLink(result: PlayerSearchResult): { hash: string; label: string } | undefined {
-  if (!result.entity_id || result.matching_configurations?.length || result.hit_channels?.includes("fuzzy")) return;
+  const channels = result.hit_channels ?? [];
+  if (!result.entity_id || result.matching_configurations?.length || !Array.isArray(channels) || channels.includes("fuzzy")) return;
+  if (result.intent_section === "geography") {
+    if (result.entity_type !== "location" || !channels.includes("exact")
+      || !isPlaceId(result.entity_id) || (result.article_entity_id != null && !isPlaceId(result.article_entity_id))) return;
+    return { hash: entryHash(result.entity_id), label: t("查看此地点", "View this place") };
+  }
   const base = entryHash(result.entity_id) + "?anchor=";
   switch (result.intent_section) {
     case "acquisition":
@@ -15,7 +25,7 @@ export function intentLink(result: PlayerSearchResult): { hash: string; label: s
       if (result.intent_quest_stage !== undefined) {
         const step = result.intent_quest_stage;
         if (!step || !Number.isSafeInteger(step.display_order) || step.display_order < 1 || step.display_order > 1000
-          || !result.hit_channels?.includes("questline") || !result.entity_id.startsWith("er:npc:")
+          || !channels.includes("questline") || !result.entity_id.startsWith("er:npc:")
           || !/^er:quest:[a-z0-9][a-z0-9._-]*:stage:[a-z0-9][a-z0-9._-]*$/.test(step.stage_id)) return;
         return {
           hash: base + encodeURIComponent(questStageAnchor(step.stage_id)),
@@ -25,6 +35,15 @@ export function intentLink(result: PlayerSearchResult): { hash: string; label: s
       return { hash: base + "section-questline", label: t("查看支线", "View questline") };
     case "relationship_summary":
       if (result.entity_type !== "character" && result.entity_type !== "boss") return;
+      if (result.intent_relation) {
+        const { relationship_id: relation, build_id: edition } = result.intent_relation;
+        if (typeof relation === "string" && typeof edition === "string") {
+          const query = new URLSearchParams({ anchor: "section-relations", relation, edition });
+          if (relationRecord(query)) {
+            return { hash: entryHash(result.entity_id) + "?" + query, label: t("查看这条关系", "View this relationship") };
+          }
+        }
+      }
       return { hash: base + "section-relations", label: t("查看人物关系", "View relationships") };
   }
 }

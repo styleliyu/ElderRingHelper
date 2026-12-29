@@ -1,0 +1,86 @@
+.quest-items { min-width: 0; }
+.quest-items__tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .6rem;
+  max-width: 45rem;
+  margin-bottom: .65rem;
+}
+.quest-items__tools :is(input, select) { min-width: 0; }
+.quest-items__kind:lang(zh) { width: 8.5em; }
+.quest-items__status:not(:empty) { line-height: 1.7; margin-block-end: .65rem; }
+.quest-items__status .text-link {
+  margin-inline-end: .75rem;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.quest-items__results { list-style: none; padding: 0; }
+.quest-items__row {
+  display: grid;
+  grid-template-columns: minmax(13rem, 32%) minmax(0, 1fr);
+  gap: .25rem 1.25rem;
+  padding-block: .7rem;
+  border-top: 1px solid var(--color-line);
+  line-height: 1.6;
+}
+.quest-items__row :is(.quest-items__step, .quest-items__links) { min-width: 0; }
+.quest-items__row a {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  padding-block: .2rem;
+}
+.quest-items__row small {
+  display: block;
+  font-weight: 400;
+}
+.quest-items__group {
+  display: grid;
+  grid-template-columns: 5em minmax(0, 1fr);
+  align-items: baseline;
+  gap: .3rem;
+}
+.quest-items__group > span { padding-block: .2rem; }
+.quest-items__names {
+  display: flex;
+  gap: .25rem 1.4rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.quest-items__names a {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  min-width: 0;
+}
+.quest-items__names .topic-icon { width: 2rem; height: 2rem; }
+.quest-items__checks, .quest-items__conflict {
+  grid-column: 1 / -1;
+  font-size: .9rem;
+}
+.quest-items__checks summary {
+  width: fit-content;
+  padding-block: .2rem;
+  color: var(--color-accent);
+  cursor: pointer;
+}
+.quest-items__checks p {
+  max-width: 58em;
+  margin-block-start: .25rem;
+  padding-inline-start: .75rem;
+  border-inline-start: 1px solid var(--color-line-strong);
+  line-height: 1.75;
+}
+.quest-items__checks a { display: inline; }
+.quest-items :is(summary, a):focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
+@container (max-width: 40rem) {
+  .quest-items__row { grid-template-columns: minmax(0, 1fr); }
+  .quest-items__group { grid-template-columns: 4.5em minmax(0, 1fr); }
+  .quest-items__names { column-gap: 1rem; }
+  .quest-items__names small { display: inline-block; margin-inline-start: .5rem; }
+}
+@container (max-width: 23rem) {
+  .quest-items__tools { gap: .35rem; }
+  .quest-items__tools :is(input, select) { padding-inline: .45rem; font-size: .9rem; }
+}

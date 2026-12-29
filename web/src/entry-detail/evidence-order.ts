@@ -1,17 +1,13 @@
 import type { EvidenceItem } from "../api/types";
+import { evidenceOwner } from "./section-data";
 import { isEn, SOURCE_GROUP_LABELS_EN } from "../i18n";
+
+export { evidenceOwner } from "./section-data";
 
 export const SOURCE_GROUPS = ["游戏文本", "物品说明", "结构化数值", "攻略流程", "其他", "未归属"] as const;
 
 export function sourceGroupLabel(group: string): string {
   return isEn() ? (SOURCE_GROUP_LABELS_EN[group] ?? group) : group;
-}
-
-export function evidenceOwner(item: EvidenceItem): string | null {
-  // Absence in an old response may use explicit roles; a new explicit null
-  // means the server could not establish ownership.
-  if (item.owner_entity_id !== undefined) return item.owner_entity_id;
-  return item.related_entities?.find((entity) => ["当前词条", "证据所属词条"].includes(entity.role))?.entity_id ?? null;
 }
 
 export function sourceGroup(item: EvidenceItem): string {

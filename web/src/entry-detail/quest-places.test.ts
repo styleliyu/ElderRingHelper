@@ -51,21 +51,21 @@ describe("related quests on a location article", () => {
     const section = document.querySelector('[data-section-kind="quest_places"]')!;
     const groups = [...section.querySelectorAll<HTMLElement>(".quest-places__group")];
     expect(groups.map(group => group.dataset.relation)).toEqual(["stage_location", "text_mention"]);
-    expect(groups.map(group => group.querySelector("h3")?.textContent)).toEqual(["地点关联步骤（1）", "步骤中提到此地（1）"]);
+    expect(groups.map(group => group.querySelector("h3")?.textContent)).toEqual(["地点关联步骤", "步骤中提到此地"]);
+    expect(groups.map(group => group.querySelectorAll("article").length)).toEqual([1, 1]);
     const location = groups[0]!, reference = groups[1]!;
     expect(location.querySelectorAll("article")).toHaveLength(1);
-    expect(location.textContent).toContain("无法确认人物是否在此出现");
+    expect(location.querySelector(".quest-places__note")?.textContent).toBe("人物未必会在这里出现。");
     expect(location.textContent).toContain("本篇 · 值守");
     expect(location.textContent).toContain("第 2 步 · 取回信物");
-    expect(location.textContent).toContain("审核推断");
-    expect(location.textContent).toContain("步骤触发条件有分歧");
-    expect(location.querySelector(".quest-places__warning")).not.toBeNull();
+    expect(location.querySelector(".quest-places__basis")?.textContent).toBe("推测地点 · 触发条件说法不一");
+    expect(location.querySelector(".quest-places__warning")?.textContent).toBe("有提醒");
     const links = [...location.querySelectorAll<HTMLAnchorElement>("a")];
     expect(links.map(link => link.hash)).toEqual([actor, twin].map(character =>
       entryHash(character.member_id) + "?anchor=" + encodeURIComponent(questStageAnchor(step.stage_id))));
     expect(new Set(links.map(link => link.getAttribute("aria-label"))).size).toBe(2);
-    expect(reference.textContent).toContain("仅作文本索引，不能据此定位角色");
-    expect(reference.textContent).toContain("下一步 · 英文 · 攻略提及");
+    expect(reference.querySelector(".quest-places__note")?.textContent).toBe("攻略只提到地名，无法确定人物位置。");
+    expect(reference.querySelector(".quest-places__basis")?.textContent).toBe("下一步 · 英文 · 攻略提及 · 触发条件不明");
     expect(reference.querySelector(".quest-places__warning")).toBeNull();
     expect(reference.querySelector("a")?.hash).toBe(entryHash(actor.member_id) + "?anchor=" +
       encodeURIComponent(questStageAnchor(mention.stage_id)));
@@ -81,7 +81,10 @@ describe("related quests on a location article", () => {
     mount();
     await vi.waitFor(() => expect(attach).toHaveBeenCalledOnce());
     expect(document.querySelectorAll(".quest-places__group")).toHaveLength(1);
-    expect(document.body.textContent).toContain("Steps mentioning this place (2)");
+    expect(document.querySelector(".quest-places__group h3")?.textContent).toBe("Steps mentioning this place");
+    expect([...document.querySelectorAll(".quest-places__group article a")].map(a => a.getAttribute("href"))).toEqual(
+      [mention.stage_id, quest + ":stage:s3"].map(id => entryHash(actor.member_id) + "?anchor=" + encodeURIComponent(questStageAnchor(id))),
+    );
     expect(document.body.textContent).toContain("Next step · Chinese · Guide mention");
     expect(document.body.textContent).toContain("Next step · Chinese and English");
     expect(document.body.textContent).toContain("DLC · The Watch");
@@ -129,9 +132,11 @@ describe("related quests on a location article", () => {
       expect(route.query.get("anchor")).toBe(questStageAnchor(step.stage_id));
       dispose();
       dispose = mountEntryDetailPage(container, { ...options, entityId: route.entityId, query: route.query });
-      await vi.waitFor(() => expect(container.querySelector(".quest-step[open] .quest-step__title")?.textContent)
+      await vi.waitFor(() => expect(container.querySelector(".questline-stage--current[aria-current=step] .quest-step__title")?.textContent)
         .toBe(step.title_zh));
-      expect(container.querySelector<HTMLAnchorElement>(".quest-step[open] a.questline-link")?.hash).toBe(entryHash(id));
+      const selected = container.querySelector("details[data-section-kind=questline][open] [aria-current=step]")!;
+      expect(selected.id).toBe(questStageAnchor(step.stage_id));
+      expect(selected.querySelector<HTMLAnchorElement>("a.questline-link")?.hash).toBe(entryHash(id));
       expect(api.questPlaces).toHaveBeenCalledOnce();
     } finally {
       dispose();

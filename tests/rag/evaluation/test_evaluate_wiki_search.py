@@ -89,6 +89,12 @@ def test_display_order_variant_recall_status_and_evidence_are_separate():
     first, empty = checks_run["rows"]
     assert [row["id"] for row in first["display"]] == ["wrong", "A"]
     assert first["expanded_order"] == ["A", "folded", "wrong"]
+    display = first["display_ranking"]
+    assert display["ranked_entity_ids"] == ["wrong", "A"]
+    assert display["first_relevant_rank"] == 2
+    assert display["missing_required_at_20"] == ["folded", "not_in_build"]
+    assert display["folded_required"] == ["folded"]
+    assert display["forbidden_at_20"] == ["wrong"]
     assert first["missing_required_at_20"] == first["weak_ids"] == first["absent_in_build"] == ["not_in_build"]
     assert first["forbidden_at_20"] == ["wrong"]
     assert first["evidence_diagnostics"]["observed_types_for_failed_entities"]["A"] == ["description"]
@@ -97,10 +103,62 @@ def test_display_order_variant_recall_status_and_evidence_are_separate():
     }
     assert set(empty["issues"]) == {"status", "missing_display_source"}
     assert checks_run["metrics"]["recall_at_20"] == pytest.approx(2 / 3)
+    assert checks_run["display_metrics"]["recall_at_20"] == pytest.approx(1 / 3)
+    assert checks_run["display_metrics"]["mrr"] == 0.5
+    assert checks_run["display_metrics"]["top_1_hits"] == 0
+    assert checks_run["display_metrics"]["queries_with_folded_required"] == 1
+    assert checks_run["display_categories"]["empty"]["mrr"] is None
+    assert checks_run["display_categories"]["empty"]["recall_at_5"] is None
     assert checks_run["counts"]["retrieval"] == checks_run["counts"]["contracts"] == 1
     assert checks_run["counts"]["correct_status"] == 1 and checks_run["counts"]["questions"] == 2
     assert checks_run["categories"]["empty"]["retrieval"] == 0
     assert "private-text" not in json.dumps(checks_run)
+
+
+def test_display_ranking_follows_api_order_and_skips_unlisted_or_repeated_articles():
+    actual = response(hit("A"), hit("B"), hit("C"), hit("D"), hit("stale"))
+    actual.ordered_result_ids = ["stale", "D", "A", "B", "C"]
+    articles = {"A": "same", "D": "same", "B": "B", "C": "C"}
+    catalog = SimpleNamespace(article_for_member=articles.get, article_links=articles)
+    query = dict(question("example", "A", "C", "stale"), acceptable_entity_ids=["B"])
+    run = checks.replay(service({"example": actual}), (query,), catalog=catalog)
+    rank = run["rows"][0]["display_ranking"]
+    assert rank["ranked_entity_ids"] == ["D", "B", "C"]
+    assert rank["first_relevant_rank"] == 2
+    assert rank["recall_at_5"] == pytest.approx(1 / 3)
+    assert rank["unlisted_ids"] == ["stale"]
+    assert rank["folded_required"] == ["A"]
+    assert run["metrics"]["recall_at_20"] == 1
+    assert run["display_metrics"]["mrr"] == 0.5
+
+
+def test_display_metrics_keep_misses_in_denominator_and_exclude_negatives_and_weak_hits():
+    weak = response(status="no_results")
+    weak.weak_results = [hit("A")]
+    weak.weak_total = 1
+    active = service({"miss": weak, "empty": response(status="no_results"), "hit": response(hit("B"))})
+    queries = (question("miss", "A"), question("empty", expected="empty"),
+               dict(question("hit"), acceptable_entity_ids=["B"]))
+    run = checks.replay(active, queries)
+    miss, empty, _ = run["rows"]
+    assert miss["display_ranking"]["first_relevant_rank"] is None
+    assert miss["display_ranking"]["reciprocal_rank"] == 0
+    assert empty["display_ranking"]["reciprocal_rank"] is None
+    metrics = run["display_metrics"]
+    assert metrics["retrieval_queries"] == 2
+    assert metrics["recall_queries"] == 1
+    assert metrics["top_1_hits"] == 1 and metrics["top_1_rate"] == 0.5
+    assert metrics["mrr"] == 0.5
+    assert metrics["recall_at_20"] == 0
+
+
+def test_display_recall_uses_only_first_k_representatives():
+    actual = response(*(hit(str(i)) for i in range(6)))
+    run = checks.replay(service({"sixth": actual}), (question("sixth", "5"),))
+    metrics = run["display_categories"]["exact_entity"]
+    assert metrics["recall_at_5"] == 0
+    assert metrics["recall_at_20"] == 1
+    assert metrics["mrr"] == pytest.approx(1 / 6)
 
 
 def test_source_only_results_are_not_mistaken_for_missing_sources_or_evidence_contracts():

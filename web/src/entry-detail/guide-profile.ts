@@ -1,3 +1,4 @@
+import { element as makeElement, textLink } from "../dom";
 import type { EntryDetailResponse, GuideLink, ModItemFact } from "../api/types";
 import { isEn, t } from "../i18n";
 import { entryHash } from "../router";
@@ -7,10 +8,12 @@ import { guideUpgrades } from "./guide-upgrades";
 import { guideSmithing } from "./guide-smithing";
 import { guideOutfit } from "./guide-outfit";
 import { guideStock } from "./guide-stock";
+import { sellerLinks } from "./merchant-reading";
 import { guideFp } from "./guide-fp";
 import { decorateGuideInputs } from "./guide-inputs";
 import { guideExcerpt } from "./registry";
 import { appendGuideSources, internalGuideText } from "./source-links";
+import { relationLabel } from "./guide-links";
 import "./guide-profile.css";
 
 function clean(value: unknown): string {
@@ -46,6 +49,7 @@ interface FactRow {
   value: string;
   key: string;
   target: string | null;
+  seller?: GuideLink;
   group: FactGroup;
   order: number;
 }
@@ -134,7 +138,9 @@ function statScope(fact: ModItemFact): string {
     : t("仅能力需求和重量按 " + version + " 核对。", "Only requirements and weight were checked against " + version + ".");
 }
 
-function collectRows(facts: ModItemFact[], links: GuideLink[], summary: string): FactRow[] {
+function collectRows(
+  facts: ModItemFact[], links: GuideLink[], summary: string, sellers?: ReadonlyMap<ModItemFact, GuideLink>,
+): FactRow[] {
   const seen = new Set<string>();
   const rows: FactRow[] = [];
   const sentences = new Set([summary, ...summary.split(/(?<=[。！？])|(?<=[.!?])\s+/)].map(trimSentence));
@@ -148,14 +154,16 @@ function collectRows(facts: ModItemFact[], links: GuideLink[], summary: string):
     const pair = JSON.stringify([label, value]);
     if (!label || !value || seen.has(pair)) continue;
     seen.add(pair);
-    const group = classify(key);
+    const seller = sellers?.get(fact);
+    const sale = sellers && /^商店货源(?: [1-9]\d*)?$/.test(key);
+    const group = sale ? "route" : classify(key);
     const candidates = new Set(links
       .filter(link => link.name_zh === fact.value_zh && link.name_en === fact.value_en)
       .map(link => link.entity_id));
-    const target = candidates.size === 1 ? [...candidates][0]! : null;
+    const target = !sale && candidates.size === 1 ? [...candidates][0]! : null;
     if (!target && /^(?:说明|效果|用途|操作|获取方式|获取|玩法|描述)$/.test(key)
       && sentences.has(trimSentence(value))) continue;
-    rows.push({ label, value, key, target, group, order: orderInGroup(key, group) });
+    rows.push({ label, value, key, target, seller, group, order: orderInGroup(key, group) });
   }
   return rows;
 }
@@ -189,10 +197,9 @@ function repeatsReforgedFacts(summary: string, facts: ModItemFact[]): boolean {
 }
 
 function renderList(rows: FactRow[]): HTMLDListElement {
-  const list = document.createElement("dl");
-  list.className = "mod-facts";
-  for (const { label, key, value, target, group } of rows) {
-    const row = document.createElement("div");
+  const list = makeElement("dl", "mod-facts");
+  for (const { label, key, value, target, seller, group } of rows) {
+    const row = makeElement("div");
     if (value.length > (isEn() ? 30 : 16) || value.includes("\n")
       || label.length > (isEn() ? 18 : 8) || /攻击力|^基础|^防御强度/.test(key)) {
       row.classList.add("mod-fact--long");
@@ -200,14 +207,15 @@ function renderList(rows: FactRow[]): HTMLDListElement {
     if (group === "route") row.classList.add("mod-fact--route");
     if (REQUIREMENT.has(key) || COST.has(key)) row.classList.add("mod-fact--requirement");
     if (group === "version") row.classList.add("mod-fact--version");
-    const term = document.createElement("dt");
-    term.textContent = label;
-    const description = document.createElement("dd");
-    if (target) {
-      const anchor = document.createElement("a");
-      anchor.className = "text-link mod-fact__target";
-      anchor.href = entryHash(target);
-      anchor.textContent = value;
+    const term = makeElement("dt", undefined, label);
+    const description = makeElement("dd");
+    if (seller) {
+      const name = t(seller.name_zh, seller.name_en);
+      const start = isEn() ? "Sold by ".length : 0;
+      description.append(value.slice(0, start), textLink(entryHash(seller.entity_id), name, "text-link mod-fact__target"),
+        value.slice(start + name.length));
+    } else if (target) {
+      const anchor = textLink(entryHash(target), value, "text-link mod-fact__target");
       description.append(anchor);
     } else description.textContent = value;
     row.append(term, description);
@@ -216,16 +224,15 @@ function renderList(rows: FactRow[]): HTMLDListElement {
   return list;
 }
 
-function reforgedCostNote(links: GuideLink[]): HTMLElement {
-  const note = document.createElement("p");
-  note.className = "mod-fact__fp-note";
+function reforgedCostNote(links: GuideLink[], allowExternal = true): HTMLElement {
+  const note = makeElement("p", "mod-fact__fp-note");
   note.textContent = t(
     "重铸的 FP 刻度扩大十倍，原版的 50 FP 对应 500 FP。实际消耗另有调整，也会受强化等级等因素影响。",
     "Reforged uses a tenfold FP scale (50 FP in the base game corresponds to 500 FP here). Costs are rebalanced and can vary with upgrade level.",
   );
-  const reference = document.createElement("a");
-  reference.className = "text-link mod-fact__target";
+  const reference = makeElement("a", "text-link mod-fact__target");
   const related = links.find(link => link.entity_id === "er:mechanic:reforged-guide-fp-and-stamina");
+  if (!related && !allowExternal) return note;
   if (related) {
     reference.href = entryHash(related.entity_id);
     reference.textContent = t("FP 与精力", "FP and stamina");
@@ -240,10 +247,12 @@ function reforgedCostNote(links: GuideLink[]): HTMLElement {
 }
 
 function factList(
-  facts: ModItemFact[] | undefined, links: GuideLink[], summary: string, kind: EntryType, dataset: string,
+  facts: ModItemFact[] | undefined, links: GuideLink[], summary: string, detail: EntryDetailResponse, dataset: string,
 ): HTMLElement | null {
   if (!Array.isArray(facts)) return null;
-  const rows = collectRows(facts, links, summary);
+  const kind = detail.entry.entity_type;
+  const sellers = dataset === "reforged-guide" ? sellerLinks(detail, dataset, links) : undefined;
+  const rows = collectRows(facts, links, summary, sellers);
   if (!rows.length) return null;
   const groups = GROUPS.map(group => ({
     group, members: rows.filter(row => row.group === group).sort((a, b) => a.order - b.order),
@@ -251,17 +260,14 @@ function factList(
   const grouped = rows.length >= 7 && groups.filter(part => part.members.length > 1).length > 1;
   const upgrades = guideUpgrades(facts, kind, dataset);
   const parts = grouped ? groups : [{ group: null, members: groups.flatMap(part => part.members) }];
-  const panel = document.createElement("div");
-  panel.className = "mod-fact-book";
+  const panel = makeElement("div", "mod-fact-book");
   panel.lang = isEn() ? "en" : "zh-CN";
   for (const { group, members } of parts) {
-    const section = document.createElement("div");
-    section.className = "mod-fact-group";
+    const section = makeElement("div", "mod-fact-group");
     if (group) {
       section.dataset.group = group;
       if (members.length > 1) {
-        const heading = document.createElement("h3");
-        heading.textContent = groupTitle(group, kind);
+        const heading = makeElement("h3", undefined, groupTitle(group, kind));
         section.append(heading);
       }
     }
@@ -284,16 +290,71 @@ function factList(
   return panel;
 }
 
+function displayGuideText(
+  detail: EntryDetailResponse, dataset: string, original: HTMLParagraphElement, links: GuideLink[],
+): HTMLElement[] {
+  const body = original.textContent ?? "";
+  const layout = detail.guide_layout?.[original.lang === "en" ? "en" : "zh"];
+  if (!layout || !Array.isArray(layout.rows) || !Array.isArray(layout.note_ends)
+    || !Number.isInteger(layout.intro_end) || layout.intro_end < 1 || body[layout.intro_end] !== " ") return [original];
+  const notes: string[] = [];
+  let offset = layout.intro_end + 1;
+  for (const end of layout.note_ends) {
+    if (!Number.isInteger(end) || end <= offset || (end !== body.length && body[end] !== " ")) return [original];
+    notes.push(body.slice(offset, end));
+    offset = end + 1;
+  }
+  const rows: FactRow[] = [];
+  for (const [i, row] of layout.rows.entries()) {
+    if (!Array.isArray(row) || row.length !== 3) return [original];
+    const [start, split, end] = row;
+    if (start !== offset || !Number.isInteger(split) || split <= start || body[split] !== " "
+      || !Number.isInteger(end) || end <= split + 1 || (end !== body.length && body[end] !== " ")) return [original];
+    const label = body.slice(start, split);
+    const value = body.slice(split + 1, end);
+    rows.push({ key: label, label, value, group: "use", order: i, target: null });
+    offset = end + 1;
+  }
+  if (offset !== body.length + 1) return [original];
+  const parts: HTMLElement[] = [original];
+  const skills = links.filter(link => link.direction === "outgoing"
+    && (link.kind === "default_skill" || link.kind === "fixed_skill"));
+  const skill = skills.length === 1 ? skills[0] : null;
+  if (skill && skill.evidence_id === detail.entry.entity_id && !skill.qualifier_en && !skill.qualifier_zh
+    && skill.name_zh === skill.evidence_zh && skill.name_en === skill.evidence_en) {
+    const value = original.lang === "en" ? skill.name_en : skill.name_zh;
+    const index = notes.indexOf(value);
+    const shared = links.some(link => link !== skill && link.evidence_id === skill.evidence_id
+      && (original.lang === "en" ? link.evidence_en : link.evidence_zh) === value);
+    if (index >= 0 && index === notes.lastIndexOf(value) && !shared) {
+      const label = relationLabel(skill);
+      notes.splice(index, 1);
+      rows.unshift({ key: label, label, value, group: "use", order: -1, target: skill.entity_id });
+    }
+  }
+  original.textContent = body.slice(0, layout.intro_end);
+  for (const note of notes) {
+    const paragraph = makeElement("p", original.className);
+    paragraph.lang = original.lang;
+    paragraph.textContent = note;
+    parts.push(paragraph);
+  }
+  if (rows.length) parts.push(renderList(rows));
+  if (dataset === "reforged-guide" && rows.some(row =>
+    FP_COST.has(row.key) || /^(?:(?:Skill )?FP cost|Summon FP|Spirit Fury FP)$/.test(row.key))) {
+    parts.push(reforgedCostNote(links, false));
+  }
+  return parts;
+}
+
 export function guideProfile(detail: EntryDetailResponse, dataset: string, iconShown = false): {
   intro: HTMLParagraphElement | null;
   overview: HTMLElement;
   excerpt: HTMLElement;
 } {
-  const overview = document.createElement("section");
-  overview.className = "detail-section guide-profile";
+  const overview = makeElement("section", "detail-section guide-profile");
   overview.dataset.sectionKind = "overview";
-  const title = document.createElement("h2");
-  title.textContent = profileTitle(detail);
+  const title = makeElement("h2", undefined, profileTitle(detail));
   overview.append(title);
 
   const links = verifiedGuideLinks(detail, dataset);
@@ -316,7 +377,7 @@ export function guideProfile(detail: EntryDetailResponse, dataset: string, iconS
     if (detail.guide_outfit?.starting_class_zh) shown.add("开局出身");
   }
   const visibleFacts = shown.size ? item?.facts.filter(row => !shown.has(clean(row.label_zh))) : item?.facts;
-  const facts = factList(visibleFacts, links, summary, detail.entry.entity_type, dataset);
+  const facts = factList(visibleFacts, links, summary, detail, dataset);
   const fp = guideFp(detail, dataset);
   if (fp) facts?.querySelector(".mod-fact__fp-note")?.after(fp);
   const sources = Array.isArray(item?.sources) ? item.sources.filter(keepReference) : [];
@@ -336,18 +397,15 @@ export function guideProfile(detail: EntryDetailResponse, dataset: string, iconS
   let intro: HTMLParagraphElement | null = null;
   const tableOnly = dataset === "reforged-guide" && facts && item && repeatsReforgedFacts(summary, item.facts);
   if (summary && !tableOnly) {
-    const body = document.createElement("p");
-    body.className = "detail-description";
+    const body = makeElement("p", "detail-description");
     body.lang = isEn() ? "en" : "zh-CN";
     body.textContent = summary;
     if (facts && (separateExcerpt || (indexed && !original?.textContent))) intro = body;
     else overview.append(body);
   } else if (!summary && original) {
-    overview.append(original);
+    overview.append(...displayGuideText(detail, dataset, original, links));
   } else if (!facts && !stock && !smithing && !outfit) {
-    const empty = document.createElement("p");
-    empty.className = "muted";
-    empty.textContent = t("暂未收录玩法说明。", "No gameplay notes yet.");
+    const empty = makeElement("p", "muted", t("暂未收录玩法说明。", "No gameplay notes yet."));
     overview.append(empty);
   }
   if (smithing) overview.append(smithing);
@@ -360,9 +418,8 @@ export function guideProfile(detail: EntryDetailResponse, dataset: string, iconS
   // Existing links cite the exact guide excerpt, not the newer player summary.
   let excerpt: HTMLElement = overview;
   if (separateExcerpt) {
-    const archive = document.createElement("details");
-    const label = document.createElement("summary");
-    label.textContent = indexed ? t("关联引文", "Cited passages") : t("指南原文", "Original guide");
+    const archive = makeElement("details");
+    const label = makeElement("summary", undefined, indexed ? t("关联引文", "Cited passages") : t("指南原文", "Original guide"));
     archive.append(label, original);
     appendGuideSources(archive, references);
     overview.append(archive);

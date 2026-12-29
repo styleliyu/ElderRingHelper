@@ -1,0 +1,38 @@
+.wiki-home__collection-resume .wiki-home__line { flex-wrap: wrap; row-gap: .25rem; }
+.wiki-home__collection-resume > ul {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: clamp(1.5rem, 4vw, 3.5rem);
+  margin-top: .45rem;
+}
+.wiki-home .wiki-home__collection-resume li > a {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: 1fr auto;
+  align-items: baseline;
+  gap: .45rem .75rem;
+  min-height: 2.75rem;
+  height: 100%;
+  padding-block: .65rem;
+}
+.wiki-home__collection-resume small {
+  color: var(--color-muted);
+  font-size: .85rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.wiki-home__collection-resume progress {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: .2rem;
+  border: 0;
+  background: var(--color-line);
+  color: var(--color-accent);
+  appearance: none;
+}
+.wiki-home__collection-resume progress::-webkit-progress-bar { background: var(--color-line); }
+.wiki-home__collection-resume progress::-webkit-progress-value { background: currentColor; }
+.wiki-home__collection-resume progress::-moz-progress-bar { background: currentColor; }
+@media (max-width: 57rem) {
+  .wiki-home__collection-resume > ul { grid-template-columns: minmax(0, 1fr); }
+}

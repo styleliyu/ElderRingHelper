@@ -41,7 +41,7 @@ function rule() {
 }
 
 function anchor(detail: EntryDetailResponse) {
-  const section = detail.sections.find(item => item.kind === "weapon" || item.kind === "armor")!;
+  const section = detail.sections.find(item => ["weapon", "armor", "overview"].includes(item.kind))!;
   const rendered = renderDetailSection(section, detail.entry, detail.sections, "eldenring");
   entryDirectory(() => {}).add(rendered, section.kind, "Stats");
   return rendered.id;
@@ -105,10 +105,15 @@ describe("local equip-load check", () => {
     const source = rule();
     source.sections[0]!.data!.thresholds = [1, 2, 3, 4].map(value => ({ label: "ignored", range_display: value + "%" }));
     const view = loadControl(source)!;
-    expect(view.textContent).toContain("轻、中、重、过重");
-    expect(view.textContent).not.toMatch(/%|ignored|MenuValueTableParam/);
+    const guide = view.querySelector(".loadout-weight__guide")!;
+    expect(guide.textContent).toBe("按官方攻略估算，低于 30% 为轻，达到 30%、70%、100% 分别为中、重、过重。临界处以游戏为准。");
+    expect(guide.querySelector("a")?.href).toBe("https://www.bandainamcoent.com/news/elden-ring-introduction-part-2-advanced-stats");
+    expect(view.textContent).not.toMatch(/[1-4]%|ignored|MenuValueTableParam/);
     expect(view.querySelector("select")).toBeNull();
-    expect(values(view, "4", "4").value).toContain("剩余 0");
+    expect(values(view, "4", "4").value).toBe("总重量 4 / 4 · 剩余 0 · 100% · 过重");
+    expect(values(view, "3", "10").value).toBe("总重量 3 / 10 · 剩余 7 · 30% · 中");
+    expect(values(view, "7", "10").value).toBe("总重量 7 / 10 · 剩余 3 · 70% · 重");
+    expect(values(view, "2999.9", "10000").value).toBe("总重量 2999.9 / 10000 · 剩余 7000.1 · <30% · 轻");
     source.sections[0]!.source_refs.pop();
     expect(loadControl(source)).toBeUndefined();
     const other = rule();
@@ -132,10 +137,10 @@ describe("local equip-load check", () => {
     expect(result.value).toContain("剩余 1");
     select.selectedIndex = 1;
     select.dispatchEvent(new Event("change"));
-    expect(result.value).toBe("总重量 3.3 / 3.1 · 超出上限 0.2");
+    expect(result.value).toBe("总重量 3.3 / 3.1 · 超出上限 0.2 · 106.45% · 过重");
     select.selectedIndex = 2;
     select.dispatchEvent(new Event("change"));
-    expect(result.value).toBe("总重量 0.9 / 3.1 · 剩余 2.2");
+    expect(result.value).toBe("总重量 0.9 / 3.1 · 剩余 2.2 · 29.03% · 轻");
     expect(values(view, "0.2", "3.1").value).toContain("无法卸下");
     for (const input of [["", "3"], ["-1", "3"], ["1.23", "3"], ["2", "0"], ["2", ""]]) {
       expect(values(view, input[0]!, input[1]!).value).toContain("请输入");
@@ -152,12 +157,21 @@ describe("local equip-load check", () => {
     expect(view.querySelectorAll("option")).toHaveLength(3);
     expect(view.textContent).toContain("Equip <b>Sample</b>");
     expect(view.querySelector("b")).toBeNull();
-    expect(values(view, "1.1", "3.2").value).toBe("Load 1.1 / 3.2 · 2.1 remaining");
+    expect(values(view, "1.1", "3.2").value).toBe("Load 1.1 / 3.2 · 2.1 remaining · 34.38% · Medium");
   });
 });
 
 it("offers each supported example once for both actions and uses its rendered anchor", () => {
   const examples = ["weapon", "armor", "shield"].map((type, index) => page(type, loadExamples[index]));
+  const charm = page("talisman", "er:accessory:1032");
+  const equipment = charm.sections[0]!;
+  equipment.kind = "equipment";
+  equipment.data!.stats = [{ ...stat, affinity: null, upgrade_level: null }];
+  expect(loadEvidence(charm)).toBeUndefined();
+  charm.sections.push({ kind: "overview", availability: "available", context: { context: "shared" },
+    source_refs: [reference], data: { description: "示例护符说明" } });
+  examples.push(charm);
+  expect(loadExamples).toEqual(examples.map(item => item.entry.entity_id));
   expect(new Set(loadExamples).size).toBe(examples.length);
   for (const item of examples) expect(loadEvidence(item)?.anchor).toBe(anchor(item));
   expect(loadControl(rule(), examples)?.querySelectorAll("option").length).toBe(1 + examples.length * 2);

@@ -1,23 +1,12 @@
 import type { RelationGraphEdge, RelationGraphNode } from "../api/types";
+import { button, element, textLink } from "../dom";
 import { localizedName, t } from "../i18n";
 import { entryHash } from "../router";
 import { relationName } from "./relation-data";
 
 export type People = Map<string, RelationGraphNode>;
 
-export function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
-export function button(text: string, click?: () => void, cls = "button button--quiet") {
-  const node = element("button", cls, text);
-  node.type = "button";
-  if (click) node.onclick = click;
-  return node;
-}
+export { button, element };
 
 export function personName(node: RelationGraphNode) {
   return localizedName(node.name_zh, node.name_en, "未命名人物", "Unnamed character");
@@ -34,8 +23,7 @@ export function personActions(
 ) {
   const group = element("div", "relation-person");
   const name = personName(node);
-  const link = element("a", "relation-node-link", name);
-  link.href = entryHash(node.entity_id);
+  const link = textLink(entryHash(node.entity_id), name, "relation-node-link");
   link.dataset.nodeId = node.entity_id;
   group.append(link);
   if (node.entity_id !== article) {
@@ -67,7 +55,7 @@ function validSource(value: unknown): string | undefined {
 
 function renderEvidence(edge: RelationGraphEdge) {
   const disclosure = element("details", "relation-evidence");
-  disclosure.append(element("summary", undefined, t(`查看依据（${edge.evidence.length}）`, `Evidence (${edge.evidence.length})`)));
+  disclosure.append(element("summary", undefined, t("查看依据", "Evidence")));
   const list = element("div", "relation-evidence__items");
   for (const evidence of edge.evidence) {
     const item = element("article", "relation-evidence__item");
@@ -75,8 +63,7 @@ function renderEvidence(edge: RelationGraphEdge) {
     item.append(element("p", undefined, evidence.quote || t("当前资料未提供文字摘录。", "No excerpt provided.")));
     const href = validSource(evidence.source_url) ?? validSource(evidence.source_ref?.url);
     if (href) {
-      const source = element("a", "text-link", t("查看来源", "View source"));
-      source.href = href;
+      const source = textLink(href, t("查看来源", "View source"));
       source.target = "_blank";
       source.rel = "noreferrer noopener";
       item.append(source);

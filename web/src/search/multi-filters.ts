@@ -121,8 +121,7 @@ export function multiFilters(form: HTMLFormElement, choices: DatasetChoice[], in
   notice.classList.add("multi-applies");
   notice.setAttribute("aria-atomic", "true");
   const scope = form.querySelector<HTMLSelectElement>("[name=content_scope]")!;
-  const illustrated = form.querySelector<HTMLElement>(".illustrated-filter small.muted")!;
-  illustrated.title = t("所选可用库中带独立图标的词条总数", "Entries with verified icons across available datasets");
+  const illustrated = form.querySelector<HTMLInputElement>("[name=illustrated]")!;
   const diff = form.querySelector<HTMLSelectElement>("[name=mod_diff]")!;
   const visual = available.filter(choice => choice.capabilities?.visual_search);
   if (visual.length) form.dispatchEvent(new Event("enablevisual"));
@@ -139,17 +138,14 @@ export function multiFilters(form: HTMLFormElement, choices: DatasetChoice[], in
     }
   }
   syncScopeOptions();
-  const legend = form.querySelector(".category-fieldset legend small");
-  if (legend) legend.textContent = t("可查库收录", "Indexed entries");
   identifyControls(form);
   let signature = "";
 
   return (state: SearchState, groups: GroupSource[]): void => {
     syncScopeOptions();
     const eligible = groups.filter(group => group.choice.available);
-    const counts = eligible.map(group => iconCount(group.choice, group.inventory));
-    illustrated.textContent = counts.length && counts.every(n => n !== undefined)
-      ? String(counts.reduce<number>((total, n) => total + n!, 0)) : "";
+    illustrated.closest("label")!.hidden = !illustrated.checked && eligible.length > 0
+      && eligible.every(group => iconCount(group.choice, group.inventory) === 0);
     const metadata = combineFilters(eligible.filter(group => {
       const status = group.section?.dataset.status;
       return status !== "skipped" && status !== "missing-icons";

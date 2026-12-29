@@ -1,3 +1,4 @@
+import { element as node } from "../dom";
 import type { EntrySummaryItem } from "../api/types";
 import type { QuestChoiceGroup, QuestChoiceStage, RemembranceGroup } from "../api/wiki-topics";
 import { entryThumbnail } from "../components/entry-image";
@@ -7,12 +8,16 @@ import { questStageAnchor } from "../entry-detail/quest-text";
 import { displayEntryNames, localizedName, t } from "../i18n";
 import { acquisitionHash, entryHash } from "../router";
 import { articleName, kindName, scopeName, stepNumber, type RecordGroup } from "./index";
+import { showQuestRecord } from "./quest-directory";
 
-export function node<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, copy?: string) {
-  const el = document.createElement(tag);
-  if (cls) el.className = cls;
-  if (copy) el.textContent = copy;
-  return el;
+export { node };
+
+export function control(cls: string, title: string, entries: string[], label: (id: string) => string, value: string | null) {
+  const select = node("select", cls);
+  select.ariaLabel = title;
+  select.add(new Option(title, ""));
+  for (const key of new Set(entries)) select.add(new Option(label(key), key, false, key === value));
+  return select;
 }
 
 export function icon(id: string, title: string, kind: string) {
@@ -91,7 +96,7 @@ function exchange(body: HTMLElement, group: RemembranceGroup, matches: boolean[]
         }
         costs.append(line);
       }
-      const link = node("a", "text-link topic-acquisition", t("查看兑换记录 →", "Exchange record →"));
+      const link = node("a", "text-link topic-acquisition", t("查看兑换记录", "Exchange record"));
       link.href = acquisitionHash(acquisition.member_id, acquisition.acquisition_id, build);
       link.dataset.acquisitionId = acquisition.acquisition_id;
       link.dataset.build = build;
@@ -102,10 +107,9 @@ function exchange(body: HTMLElement, group: RemembranceGroup, matches: boolean[]
     options.append(block);
   });
   body.append(options);
-  const pending = group.pending_custom_rewards;
-  if (pending) body.append(node("p", "topic-caution", t(
-    `另有 ${pending} 项定制组合，尚未核对到独立词条，未计入上面的奖励。`,
-    `Custom combinations awaiting a separate entry are excluded from the rewards above (${pending} pending).`,
+  if (group.pending_custom_rewards) body.append(node("p", "topic-caution", t(
+    "尚未核对到独立词条的定制组合未列入上面的奖励。",
+    "Custom combinations awaiting a separate entry are excluded from the rewards above.",
   )));
 }
 
@@ -113,7 +117,7 @@ function stepLinks(group: QuestChoiceGroup, stage: QuestChoiceStage) {
   const nav = node("div", "topic-steps");
   for (const actor of group.characters) {
     const step = stepNumber(stage.display_order);
-    const label = t(`查看${articleName(actor)}的${step} →`, `${articleName(actor)} · ${step} →`);
+    const label = t(`查看${articleName(actor)}的${step}`, `${articleName(actor)} · ${step}`);
     const link = node("a", "topic-step-link text-link", label);
     link.href = entryHash(actor.member_id) + "?anchor=" + encodeURIComponent(questStageAnchor(stage.stage_id));
     nav.append(link);
@@ -156,8 +160,8 @@ function branching(body: HTMLElement, group: QuestChoiceGroup, matches: boolean[
     const block = card(matches?.[index]);
     const title = displayEntryNames(target.title_zh, target.title_en).primary;
     const label = localizedName(choice.label_zh, choice.label_en, "", "");
-    const evidence = choice.evidence_level === "reviewed_derivation" ? t("审核推断", "Reviewed inference")
-      : choice.evidence_level === "game_script" ? t("脚本依据", "Script evidence") : t("攻略记录", "Guide record");
+    const evidence = choice.evidence_level === "reviewed_derivation" ? t("据攻略推测", "Reviewed inference")
+      : choice.evidence_level === "game_script" ? t("游戏内已确认", "Script evidence") : t("攻略记载", "Guide record");
     block.append(node("small", "topic-branch-kind", kindName(choice.kind) + " · " + evidence),
       node("h3", "", label || title));
     const note = warning(target);
@@ -173,7 +177,7 @@ function branching(body: HTMLElement, group: QuestChoiceGroup, matches: boolean[
     "资料之间存在分歧，操作前请核对支线正文。", "Sources disagree. Check the quest steps before acting.",
   )));
   else if (statuses.some(status => status !== "verified")) body.append(node("p", "topic-note", t(
-    "这些步骤尚未全部通过游戏脚本核实，分支提示仅供参考。",
+    "部分选择可能还有其他条件。",
     "Some steps lack full script verification. Treat the branch warnings as guidance.",
   )));
 }
@@ -181,8 +185,9 @@ function branching(body: HTMLElement, group: QuestChoiceGroup, matches: boolean[
 export function showGroup(body: HTMLElement, group: RecordGroup, matches: boolean[] | undefined, build: string) {
   body.replaceChildren();
   if ("rewards" in group.data) exchange(body, group.data, matches, build);
+  else if ("stages" in group.data) showQuestRecord(body, group.data, matches);
   else branching(body, group.data, matches);
   for (const [index, element] of body.querySelectorAll<HTMLElement>("a, [data-preview-id]").entries()) {
-    element.dataset.topicKey = element.dataset.acquisitionId ?? `${group.id}/${index}`;
+    element.dataset.topicKey ??= element.dataset.acquisitionId ?? `${group.id}/${index}`;
   }
 }

@@ -1,13 +1,25 @@
-import type { EntryDetailResponse } from "../api/types";
+import { element } from "../dom";
+import type { DatasetChoice, EntryDetailResponse } from "../api/types";
 import { compareGroupForType } from "../compare-fields";
-import { compareHash } from "../compare-state";
-import { datasetIds } from "../dataset-selection";
+import { compareHash, type CompareSlot } from "../compare-state";
+import { datasetIds, isGuideDataset, isNameOnlyCatalog } from "../dataset-selection";
 import { datasetDisplayLabel, displayEntryNames, t } from "../i18n";
 import { entryHash, selectionHref } from "../router";
-import { entryEdition } from "./entry-controls";
+import { entryEdition, entryTypeLabel } from "./entry-controls";
 import "./replacements.css";
 
 type Replacement = NonNullable<EntryDetailResponse["replacements"]>[number];
+type SourceSettings = () => Pick<CompareSlot, "context" | "affinity" | "upgrade">;
+interface LinkContext {
+  entry: EntryDetailResponse["entry"];
+  owner: string;
+  selected: string[];
+  shownEdition?: string | null;
+  baseEdition?: string | null;
+  settings?: SourceSettings;
+  multiple: boolean;
+}
+
 const BASE = "eldenring";
 const MODS = new Map<string, [string, string]>([
   ["reforged-guide", ["法环重铸", "Reforged"]],
@@ -35,46 +47,56 @@ function edition(mod: string, version: string): string | null {
   return entryEdition({ id: mod, label: mod, version, available: true, scope: "excerpt" });
 }
 
-function destination(
-  entry: EntryDetailResponse["entry"], item: Replacement, owner: string, selected: string[], version: string,
-  shownEdition?: string | null,
-) {
+function readableLibrary(choices: readonly DatasetChoice[], id: string): DatasetChoice | undefined {
+  const matches = choices.filter(choice => choice.id === id);
+  const choice = matches[0];
+  if (matches.length !== 1 || !choice?.available || choice.capabilities?.detail !== true
+      || choice.capabilities.catalog === false || isNameOnlyCatalog(choice)) return;
+  if (choice.release && (choice.release.dataset !== id || choice.release.game !== BASE)) return;
+  return choice;
+}
+
+function destination(item: Replacement, version: string, context: LinkContext) {
+  const { entry, owner, selected, shownEdition, baseEdition, settings, multiple } = context;
   const fromBase = owner === BASE;
   const mod = t(...MODS.get(fromBase ? item.dataset : owner)!);
+  const modType = (fromBase ? item.entity_id : entry.entity_id).split(":")[1];
   const added = !selected.includes(item.dataset);
   const ids = added ? [...selected, item.dataset] : selected;
-  const row = document.createElement("div");
-  row.className = "entry-replacement-row";
-  const link = document.createElement("a");
-  link.className = "entry-replacement";
+  const row = element("div", "entry-replacement-row");
+  const link = element("a", "entry-replacement");
   link.href = selectionHref(item.dataset, ids, entryHash(item.entity_id));
-  const phrase = document.createElement("span");
-  const name = document.createElement("strong");
-  name.textContent = t(item.name, item.name_en);
+  const phrase = element("span");
+  const name = element("strong", undefined, t(item.name, item.name_en));
   if (fromBase) phrase.append(mod, t(" · 由 ", " · Replaced by "), name, t(" 替换", ""));
   else phrase.append(t("替换原版 · ", "Replaces "), name, t("", " in the base game"));
-  const stamp = document.createElement("small");
-  stamp.className = "entry-replacement__version";
-  stamp.textContent = fromBase ? version : mod + " " + version;
   link.append(phrase);
-  if (fromBase || version !== shownEdition) link.append(" ", stamp);
+  const labels = [];
+  if (multiple) labels.push(entryTypeLabel(modType ?? entry.entity_type));
+  if (fromBase) labels.push(version);
+  else {
+    if (baseEdition) labels.push(baseEdition);
+    if (version !== shownEdition) labels.push(mod + " " + version);
+  }
+  if (labels.length) link.append(" ", element("small", "entry-replacement__version", labels.join(" · ")));
   if (added) {
-    const note = document.createElement("small");
-    note.className = "entry-replacement__join";
+    const note = element("small", "entry-replacement__join");
     const target = fromBase ? mod : datasetDisplayLabel(BASE);
     note.textContent = t(`打开时加入「${target}」`, `Opening adds ${target}`);
     link.append(" ", note);
   }
   row.append(link);
   const group = compareGroupForType(entry.entity_type);
-  const modType = (fromBase ? item.entity_id : entry.entity_id).split(":")[1];
   if (group && group === compareGroupForType(modType)) {
-    const compare = document.createElement("a");
-    compare.className = "entry-replacement__compare";
-    compare.href = selectionHref(owner, ids, compareHash([
-      { dataset: owner, id: entry.entity_id },
-      { dataset: item.dataset, id: item.entity_id },
-    ]));
+    const compare = element("a", "entry-replacement__compare");
+    const sync = () => {
+      compare.href = selectionHref(owner, ids, compareHash([
+        { ...settings?.(), dataset: owner, id: entry.entity_id },
+        { dataset: item.dataset, id: item.entity_id },
+      ]));
+    };
+    sync();
+    if (settings) compare.addEventListener("weapon-configuration", sync);
     compare.textContent = t("并排对比", "Compare");
     const current = displayEntryNames(entry.name_zh, entry.name_en).primary;
     compare.setAttribute("aria-label", t(
@@ -111,16 +133,47 @@ export function verifiedReplacements(detail: EntryDetailResponse, owner: string,
 
 export function replacementLinks(
   detail: EntryDetailResponse, owner: string, ids: readonly string[], shownEdition?: string | null,
+  settings?: SourceSettings, allDatasets?: Promise<readonly DatasetChoice[]>,
 ): HTMLElement | undefined {
+  if (detail.status !== "found" || detail.entry?.availability !== "available") return;
   const selected = datasetIds(ids);
   if (!selected.includes(owner)) selected.unshift(owner);
-  const entries = verifiedReplacements(detail, owner, selected);
+  // With a registry, the heading can also offer verified destinations outside the search scope.
+  const entries = verifiedReplacements(detail, owner, allDatasets ? [owner] : selected);
   if (!entries.length) return;
-  const nav = document.createElement("nav");
-  nav.className = "entry-replacements";
+  const nav = element("nav", "entry-replacements");
   nav.setAttribute("aria-label", t("原版与 Mod 替换关系", "Base game and mod replacements"));
-  for (const record of entries) {
-    nav.append(destination(detail.entry, record.item, owner, selected, record.version, shownEdition));
+  const render = (records: typeof entries, baseEdition?: string | null) => {
+    const multiple = records.length > 1;
+    const list = multiple ? element("details", "entry-replacements__choices") : nav;
+    if (multiple) {
+      list.append(element("summary", undefined, t(`已核替换（${records.length}）`, `Verified replacements (${records.length})`)));
+      nav.append(list);
+    }
+    const context = {
+      entry: detail.entry, owner, selected, shownEdition, baseEdition, multiple,
+      settings: owner === BASE ? settings : undefined,
+    };
+    for (const { item, version } of records) list.append(destination(item, version, context));
+    nav.hidden = false;
+  };
+  if (!allDatasets) {
+    render(entries);
+    return nav;
   }
-  return nav.childElementCount ? nav : undefined;
+  nav.hidden = true;
+  void allDatasets.then(choices => {
+    const base = readableLibrary(choices, BASE);
+    if (!base) return nav.remove();
+    const current = entries.filter(({ item }) => {
+      const guide = readableLibrary(choices, owner === BASE ? item.dataset : owner);
+      // The heading's display date omits the revision, even for different releases on the same day.
+      return guide && isGuideDataset(guide) && (guide.release?.release ?? guide.version) === item.version
+        && (guide.version == null || guide.version === item.version);
+    });
+    if (!current.length) return nav.remove();
+    current.sort((a, b) => Number(selected.includes(b.item.dataset)) - Number(selected.includes(a.item.dataset)));
+    render(current, entryEdition(base));
+  }).catch(() => nav.remove());
+  return nav;
 }

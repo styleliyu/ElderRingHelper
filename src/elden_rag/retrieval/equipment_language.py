@@ -14,25 +14,30 @@ from elden_rag.retrieval.condition_vocabulary import (
     starts_class_name,
     starts_english_comparison,
 )
+from elden_rag.retrieval.configuration_lists import (
+    AFFINITY_NAMES as _AFFINITIES,
+    CONFIGURATION_EXCLUSION_KEYS as CONFIGURATION_EXCLUSION_KEYS,
+    EXCLUSION_HINT as _EXCLUSION_HINT,
+    NEGATED as _NEGATED,
+    UPGRADE_NUMBER as UPGRADE_NUMBER,
+    UPGRADE_RANGE_SEPARATOR,
+    configuration_exclusions,
+    exclusion_spans,
+)
 from elden_rag.retrieval.scaling_language import scaling_spans, scaling_terms
 
 
-_AFFINITIES = {
-    "普通": "standard", "标准": "standard", "厚重": "heavy", "锋利": "keen", "优质": "quality",
-    "火焰": "fire", "焰术": "flame_art", "雷电": "lightning", "神圣": "sacred", "魔力": "magic",
-    "寒冷": "cold", "毒": "poison", "血": "blood", "神秘": "occult",
-}
 _CN = "|".join(_AFFINITIES)
 _EN = "|".join(value.replace("_", " ") for value in dict.fromkeys(_AFFINITIES.values()))
 _AFFINITY = re.compile(
-    rf"(?P<cn>{_CN})\s*质变|质变\s*(?:为|是|成|[:：])\s*(?P<after>{_CN})|"
+    rf"(?:在\s*)?(?:(?P<cn>{_CN})\s*质变|质变\s*(?:为|是|成|[:：])\s*(?P<after>{_CN}))(?:之后|后|时)?|"
     rf"\b(?P<en>{_EN})[ -](?:affinity|infusion|infused)\b|\binfused with (?P<infused>{_EN})\b", re.I,
 )
 _BARE_AFFINITY = re.compile(rf"(?P<cn>{_CN})|\b(?P<en>{_EN})\b(?! (?:loss|build[ -]?up)\b)", re.I)
 _LEVEL = re.compile(
     r"(?:强化\s*(?:等级)?\s*(?:到|为|至|[:：])?\s*\+?"
     r"|\b(?:upgrade level|upgraded? to(?: level)?)\s*:?\s*\+?)\s*"
-    r"(?P<n>[0-9]{1,3})(?![\d.])(?:\s*级)?|未强化|不强化|\bunupgraded\b", re.I,
+    rf"(?P<n>{UPGRADE_NUMBER})(?:\s*级)?|未强化|不强化|\bunupgraded\b", re.I,
 )
 _MAX_LEVEL = re.compile(
     r"(?:在\s*)?(?:满强化|强化(?:等级)?(?:到|至|为)?(?:满级|最高级?|满|顶)|最高强化(?:等级)?+)"
@@ -45,8 +50,28 @@ _SCALING_MAX = re.compile(
     rf"{_MAX_LEVEL.pattern}|(?:在\s*)?(?:满级|满强(?!化)|升满)(?:之后|时|后|下)?"
     r"|\b(?:when )?(?:max(?:imum)?[ -]level|maxed(?:[ -]out)?)\b", re.I,
 )
-_PLUS = re.compile(r"(?<![\d.+])\+\s*(?P<n>[0-9]{1,3})(?![\d.])(?:\s*级)?")
-_LEVEL_RANGE = re.compile(r"\s*(?:或(?:者)?|和|到|至|~|-|or\b|to\b)\s*\+?\s*[零〇一二两三四五六七八九十百\d]", re.I)
+_PLUS = re.compile(rf"(?<![\d.+\-−±])\+\s*(?P<n>{UPGRADE_NUMBER})(?:\s*级)?")
+_FRAMED_PLUS = re.compile(rf"(?:在\s*)?{_PLUS.pattern}(?:之后|时|后)?")
+_SOURCE_REQUEST = r"(?:怎么|如何|在哪[里儿]?|哪[里儿])(?:获取|获得|入手|拿到?|找到?)"
+_REQUEST_START = re.compile(
+    r"^\s*(?:(?:请(?:帮我)?|我想)?(?:查[看询]?|看看|问)|(?:what(?:['’]s| is| are)|show(?: me)?)"
+    r"(?: the)?(?: (?:stats|attributes|weight|attack power) (?:of|for))?\b|how much does\b|"
+    rf"(?P<source>(?:where|how) (?:(?:can|do) i|to) (?:get|obtain|find)\b|{_SOURCE_REQUEST}))",
+    re.I,
+)
+_REQUEST_END = re.compile(
+    r"(?:的?\s*(?:面板(?:属性)?|属性|数值|重量|有?多重|重不重|(?:力量|灵巧|智力|信仰|感应)(?:需求|要求)|"
+    r"(?:物理|魔力|火焰|雷电?|神圣)?(?:攻击力|伤害))(?:是?多少|如何|怎么样)?"
+    r"|(?:['’]s\s*)?\b(?:stats?|attributes|weigh(?:t)?|(?:strength|dexterity|intelligence|faith|arcane) requirements?|"
+    r"(?:(?:physical|magic|fire|lightning|holy) )?(?:attack(?: power| rating)?|damage))\b"
+    rf"|(?P<source>{_SOURCE_REQUEST}|在哪[里儿]?|获取方式|位置))"
+    r"\s*[?!.。]*$", re.I,
+)
+_RANGE_TAIL = rf"(?:{UPGRADE_RANGE_SEPARATOR}|及?[以之][上下内外])"
+_LEVEL_RANGE = re.compile(
+    rf"\s*(?:{_RANGE_TAIL}|(?:或者?|和|or\b|to\b)\s*\+?\s*[零〇一二两三四五六七八九十百\d])", re.I,
+)
+_PLUS_RANGE = re.compile(rf"{_PLUS.pattern}\s*{_RANGE_TAIL}")
 _BONUS = re.compile(r"(?:点|力量|灵巧|智力|信仰|感应|攻击力|防御力|[a-z]+\s+(?:bonus|buff)\b)", re.I)
 _EN_BONUS = re.compile(r"(?:str|strength|dex|dexterity|int|intelligence|fai|fth|faith|arc|arcane|hp|fp|stamina)\b", re.I)
 _STATUS = r"(?:出血|流血|冻伤|冰冻|中毒|猩红腐败|催眠|睡眠|发狂|癫狂|死诞)"
@@ -78,7 +103,7 @@ _COUNTER = re.compile(
     r"(?:克制|对付|应对|针对|防御|防止|免疫|抵挡|对抗|抵抗|防|抗|不|不适合|\bagainst|\bcounter(?:ing)?|\bwithout|\bnot)\s*$",
     re.I,
 )
-_NEGATED = re.compile(r"(?:不|无|不能|不是|不要|没有|排除|无需|\bnot|\bwithout)\s*$", re.I)
+_FILTER_JOIN = re.compile(r"(?:[，,；;]|并且|且|以及|和|同时|与|及)(?:\s*(?:[，,；;]|并且|且|以及|和|同时|与|及))+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +114,7 @@ class EquipmentTerms:
     issues: tuple[str, ...]
     notices: tuple[str, ...]
     notices_en: tuple[str, ...]
+    exclusion_issue: bool = False
 
 
 def form_affinity(form_id: str | None) -> str | None:
@@ -101,7 +127,9 @@ def form_affinity(form_id: str | None) -> str | None:
 
 def equipment_spans(text: str) -> tuple[tuple[int, int], ...]:
     patterns = (_EN_BUILD, _EN_INNATE, _EN_EXCLUDE, _BUILD, _INNATE, _AFFINITY, _MAX_LEVEL, CHINESE_UPGRADE)
-    return scaling_spans(text) + tuple(match.span() for pattern in patterns for match in pattern.finditer(text))
+    return scaling_spans(text) + exclusion_spans(text) + tuple(
+        match.span() for pattern in patterns for match in pattern.finditer(text)
+    )
 
 
 def _status_terms(text: str, targets: tuple[str, ...], *, named_weapon: bool) -> str:
@@ -121,7 +149,7 @@ def _status_terms(text: str, targets: tuple[str, ...], *, named_weapon: bool) ->
         return match[0]
 
     def exclude(match: re.Match[str]) -> str:
-        mode = "排除" if match[1].casefold().startswith("exclu") else "不带"
+        mode = "排除已知" if match[1].casefold().startswith("exclu") else "不带"
         return mode + ENGLISH_STATUSES[match[2].casefold()]
 
     english_target = has_english_target(text, targets)
@@ -139,13 +167,18 @@ def _bonus(after: str) -> bool:
     if stat is None:
         return False
     tail = re.sub(r"^\s*(?:需求|要求|requirements?\b)", "", after[stat.end():], flags=re.I)
-    return not (_THRESHOLD.match(tail) or starts_english_comparison(tail))
+    return not (_THRESHOLD.match(tail) or starts_english_comparison(tail)
+                or re.match(r"\s*的?\s*(?:能力|属性)?补正", tail))
 
 
 def has_upgrade_request(text: str) -> bool:
     return bool(_LEVEL.search(text) or _MAX_LEVEL.search(text) or CHINESE_UPGRADE.search(text) or any(
         not _bonus(text[m.end():].lstrip()) for m in _PLUS.finditer(text)
     ))
+
+
+def asks_for_upgrade_source(text: str) -> bool:
+    return any(m and m["source"] for m in (_REQUEST_START.match(text), _REQUEST_END.search(text)))
 
 
 def _affinity_slots(text: str) -> tuple[re.Match[str], ...]:
@@ -209,9 +242,10 @@ def guide_upgrade_shorthand(text: str) -> str:
 
 def _affinity_shorthand(
     text: str, targets: tuple[str, ...], subject_of: Callable[[str], str], *, named_weapon: bool,
+    has_scaling: bool, excluded_levels: bool,
 ) -> str:
     """Expand a complete configuration phrase after the planner has removed verified names."""
-    if not has_upgrade_request(text):
+    if not excluded_levels and not has_upgrade_request(text) and not (has_scaling and _SCALING_MAX.search(text)):
         return text
     slots = _affinity_slots(text)
     bare = [m for m in slots if m.re is _BARE_AFFINITY]
@@ -219,7 +253,7 @@ def _affinity_shorthand(
         return text
 
     def subject_in(frame: str) -> str:
-        for pattern in (_MAX_LEVEL, _LEVEL, _PLUS):
+        for pattern in (_SCALING_MAX if has_scaling else _MAX_LEVEL, _FRAMED_LEVEL, _FRAMED_PLUS):
             frame = pattern.sub(" ", frame)
         return subject_of(frame).strip(" 的")
 
@@ -238,17 +272,22 @@ def _affinity_shorthand(
     return text
 
 
-def _upgrade_shorthand(text: str, targets: tuple[str, ...], *, supplied: bool) -> str:
+def _upgrade_shorthand(
+    text: str, targets: tuple[str, ...], *, supplied: bool, subject_of: Callable[[str], str],
+) -> str:
     """Expand an adjacent +level without consuming bonuses or explicit upgrades."""
     explicit = {match.start("n") for match in _LEVEL.finditer(text)}
+    frame = _FRAMED_PLUS.sub(" ", _AFFINITY.sub(" ", text))
+    complete = subject_of(frame).strip(" 的") in targets
 
     def expand(match: re.Match[str]) -> str:
         after = match.string[match.end():].lstrip()
         if match.start("n") in explicit or _bonus(after):
             return match[0]
+        after = re.sub(r"^(?:之后|后|时)?的?\s*", "", after)
         before = re.sub(r"\s+(?:at|is|are)$", "", match.string[:match.start()].rstrip(" ,，"), flags=re.I)
         noun = re.split(r"[\s,，的]", before)[-1]
-        if (noun in targets or after.startswith(targets) or adjacent_english_equipment(before, after, targets)
+        if (complete or noun in targets or after.startswith(targets) or adjacent_english_equipment(before, after, targets)
                 or (supplied and re.search(r"(?:^\s*(?:请问|请查|查询|看看|is)?|\bat|在)\s*$", match.string[:match.start()], re.I))
                 or _AFFINITY.match(after) or any(m.end() == len(before) for m in _AFFINITY.finditer(before))):
             return "强化+" + match["n"]
@@ -262,9 +301,13 @@ def equipment_terms(
     subject_of: Callable[[str], str] = condition_residue,
 ) -> EquipmentTerms:
     """Read qualifiers before numeric parsing, preserving explicit unknowns as issues."""
-    selected: dict[str, str | int] = {}
-    applied = []
-    issues = []
+    exclusions = configuration_exclusions(text, ignored, is_bonus=_bonus)
+    has_exclusions = text != exclusions.text
+    excluded_levels = has_exclusions and has_upgrade_request(text)
+    text = exclusions.text
+    selected = exclusions.selected
+    applied = exclusions.applied
+    issues = list(exclusions.issues)
     notices = []
     notices_en = []
     targets = ("武器", "盾牌", *weapon_targets)
@@ -288,25 +331,44 @@ def equipment_terms(
     has_scaling = scaling.text != text
     text = scaling.text
     max_level = _SCALING_MAX if has_scaling else _MAX_LEVEL
-    exact_level = _FRAMED_LEVEL if has_scaling or named_weapon else _LEVEL
     selected.update(scaling.selected)
     applied.extend(scaling.applied)
     issues.extend(scaling.issues)
-    if not selected and not max_level.search(text) and not re.search(
+    if not has_scaling and not has_exclusions and not max_level.search(text) and not re.search(
         r"质变|强化|\+|\b(?:affinity|infusion|infused|unupgraded|upgrade level|upgraded? to)\b", text, re.I,
     ):
-        return EquipmentTerms(text, selected, (), tuple(issues), tuple(notices), tuple(notices_en))
-    text = _affinity_shorthand(text, targets, subject_of, named_weapon=named_weapon)
+        return EquipmentTerms(text, selected, (), tuple(issues), tuple(notices), tuple(notices_en),
+                              exclusion_issue=bool(exclusions.issues))
+    if named_weapon and has_upgrade_request(text):
+        # The verified title is already masked. A panel or source question must not
+        # become free text that lets a different weapon satisfy the requested level.
+        intro, tail = _REQUEST_START.match(text), _REQUEST_END.search(text)
+        text = text[intro.end() if intro else 0:tail.start() if tail else None].rstrip(" .!?。")
+    text = _affinity_shorthand(text, targets, subject_of, named_weapon=named_weapon, has_scaling=has_scaling,
+                               excluded_levels=excluded_levels)
     if "+" in text:
-        text = _upgrade_shorthand(text, targets, supplied=has_scaling or named_weapon)
+        # In "+10到+12直剑" only the upper endpoint touches the target.
+        # Do not let shorthand turn that endpoint alone into a positive filter.
+        if ("equipment:level" not in ignored and _PLUS_RANGE.search(text)
+                and (named_weapon or has_exclusions or any(target in text for target in targets))):
+            issues.append("请指定一个强化等级，各配置分别查询。")
+        text = _upgrade_shorthand(text, targets, supplied=has_scaling or named_weapon, subject_of=subject_of)
+    consumed = has_scaling or has_exclusions
     for pattern, key, token in ((_AFFINITY, "affinity", "equipment:affinity"),
                                 (max_level, "upgrade_level", "equipment:level"),
-                                (exact_level, "upgrade_level", "equipment:level")):
+                                (_FRAMED_LEVEL, "upgrade_level", "equipment:level")):
         for match in pattern.finditer(text):
+            consumed = True
             if token in ignored:
                 continue
-            if _NEGATED.search(text[:match.start()]):
-                issues.append("暂不支持排除特定质变或强化等级，请改为明确指定一个配置。")
+            if _NEGATED.search(text[:match.start()]) or re.match(
+                r"\s*(?:除外|不要|排除|不考虑)(?=$|[，,；;。！？?])", text[match.end():],
+            ):
+                issues.append(_EXCLUSION_HINT)
+                continue
+            if (re.search(r"(?:或者?|或是|要么)[\s（(]*$", text[:match.start()])
+                    or re.match(r"[\s）)]*(?:或者?|要么)", text[match.end():])):
+                issues.append("质变和强化等级须适用于全部结果，请将不同配置分开查询。")
                 continue
             if key == "affinity":
                 english = match["en"] or match["infused"]
@@ -328,15 +390,22 @@ def equipment_terms(
                 else:
                     applied.append({"id": token, "label": match[0]})
         text = pattern.sub(" ", text)
-    if (named_weapon or "affinity" in selected) and "upgrade_level" in selected and any(
+    conflicts = exclusions.conflicts(selected)
+    issues.extend(conflicts)
+    if (exclusions.levels or (named_weapon or "affinity" in selected) and "upgrade_level" in selected) and any(
         not _bonus(text[m.end():].lstrip()) for m in _PLUS.finditer(text)
     ):
         issues.append("请指定一个强化等级，各配置分别查询。")
-    if re.search(r"质变(?:为|成|是)|[^可不无能]质变|强化(?:等级)?(?:到|至|为)?\s*(?:[><=+≤≥\d]|至少|不超过)"
+    if re.search(r"质变(?:为|成|是)|[^可不无能]质变|强化(?:等级)?(?:到|至|为)?\s*(?:[><=+≤≥\d]|至少|不超过"
+                 r"|(?:在|从|介于|区间|范围)\s*[:：+]?\s*[零〇一二两三四五六七八九十百\d])"
                  r"|\b(?:affinity|infusion|infused|(?<!max )(?<!maximum )upgrade level|upgraded? to)\b", text, re.I):
         issues.append("无法确认质变或强化等级，请使用明确配置，如「厚重质变 强化+12」。")
-    if selected:
+    if consumed:
+        # Removing a configuration in the middle can leave two sentence
+        # separators or two conjunctions between independent numeric bounds.
+        text = _FILTER_JOIN.sub(lambda m: "，" if re.search(r"[，,；;]", m[0]) else "且", text)
         text = re.sub(r"在\s+(?:(?:并且|且|和|及)\s+)?(?:时|下|的情况下)", " ", text)
         if has_scaling:
             text = re.sub(r"\band\b", "和", text, flags=re.I)
-    return EquipmentTerms(text, selected, tuple(applied), tuple(issues), tuple(notices), tuple(notices_en))
+    return EquipmentTerms(text, selected, tuple(applied), tuple(issues), tuple(notices), tuple(notices_en),
+                          exclusion_issue=bool(exclusions.issues or conflicts) or _EXCLUSION_HINT in issues)

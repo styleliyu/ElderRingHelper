@@ -142,7 +142,7 @@ describe("Batch A interaction, isolation and presentation fixes", () => {
     root.remove();
   });
 
-  it("displays server total in search header and lists weak suggestions separately", async () => {
+  it("keeps the search heading free of totals and lists weak suggestions separately", async () => {
     setLocale("zh");
     const api = {
       search: vi.fn(async (body: SearchRequest): Promise<SearchResponse> => {
@@ -167,8 +167,11 @@ describe("Batch A interaction, isolation and presentation fixes", () => {
       navigate: vi.fn(),
       currentUrl: () => "",
     });
-    await vi.waitFor(() => expect(root.querySelector(".results-header .count-badge")).not.toBeNull());
-    expect(root.querySelector(".results-header .count-badge")?.textContent).toBe("42");
+    await vi.waitFor(() => expect(root.querySelectorAll(".result-groups .result-link")).toHaveLength(1));
+    expect(root.querySelector(".results-header h2")?.textContent).toBe("搜索结果");
+    expect(root.querySelector(".results-header")?.textContent).not.toContain("42");
+    expect(root.querySelector(".results-header .count-badge")).toBeNull();
+    expect(root.querySelector(".pagination button")?.textContent).toBe("查看更多");
     expect(root.querySelector(".weak-results")?.textContent).toContain("弱建议武器");
     dispose();
     root.remove();

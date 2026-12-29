@@ -112,6 +112,56 @@ it("draws exactly the unpadded final row and column and places fractional zoom e
   expect(pending()).toHaveLength(0);
 });
 
+it("keeps the overview visible until the last new tile is decoded", async () => {
+  renderer.draw("M00", at(256, 256));
+  const overview = get("0/0/0");
+  event(overview);
+  const tile = get("2/0/0");
+  let finish!: () => void;
+  tile.decode = () => new Promise<void>(resolve => { finish = resolve; });
+  event(tile);
+  expect(tile.style.visibility).toBe("hidden");
+  expect(overview.hidden).toBe(false);
+  finish();
+  await Promise.resolve();
+  expect(tile.style.visibility).toBe("visible");
+  expect(overview.hidden).toBe(true);
+  expect(failed).not.toHaveBeenCalled();
+});
+
+it("leaves fallback pixels on a decoding error and retries the failed cell", async () => {
+  const view = at(256, 256);
+  renderer.draw("M00", view);
+  const overview = get("0/0/0");
+  event(overview);
+  const tile = get("2/0/0");
+  tile.decode = () => Promise.reject(new Error("decode failed"));
+  event(tile);
+  await Promise.resolve();
+  expect(overview.hidden).toBe(false);
+  expect(host.contains(tile)).toBe(false);
+  expect(failed).toHaveBeenCalledTimes(1);
+  renderer.draw("M00", view);
+  vi.advanceTimersByTime(50);
+  expect(pending()).toHaveLength(1);
+  settle();
+  expect(overview.hidden).toBe(true);
+});
+
+it("ignores an old decode settling after a different map is already sharp", async () => {
+  renderer.draw("M00", at(256, 256));
+  const tile = get("2/0/0");
+  let reject!: () => void;
+  tile.decode = () => new Promise<void>((_, fail) => { reject = fail; });
+  event(tile);
+  renderer.draw("M10", at(256, 155, 512, 310, 1, shadow));
+  settle();
+  reject();
+  await Promise.resolve();
+  expect(images()).toEqual([get("0/0/0", "M10")]);
+  expect(failed).not.toHaveBeenCalled();
+});
+
 it("retains a coarse overview while sharpening, respects device density, and discards obsolete levels", () => {
   const overview = at(1024, 768, 512, 384, .25);
   renderer.draw("M00", overview);
@@ -140,6 +190,42 @@ it("retains a coarse overview while sharpening, respects device density, and dis
   vi.advanceTimersByTime(50);
   expect(images()).toHaveLength(2);
   expect(get("2/1/1")).toBeTruthy();
+});
+
+it("keeps the previous view covered during zoom even if all destination tiles are cached", async () => {
+  renderer.draw("M00", at(1024, 768, 512, 384, .5));
+  settle();
+  const overview = get("0/0/0");
+  const previous = get("1/0/0");
+  expect(previous).toBeDefined();
+  renderer.draw("M00", at(1536, 1230));
+  let finish!: () => void;
+  renderer.hold(new Promise<void>(resolve => { finish = resolve; }));
+  vi.advanceTimersByTime(50);
+  settle();
+  expect(overview.hidden).toBe(false);
+  expect(host.contains(previous)).toBe(true);
+  finish();
+  await Promise.resolve();
+  expect(overview.hidden).toBe(true);
+  expect(host.contains(previous)).toBe(false);
+});
+
+it("releases a cancelled motion without retiring the newer view", async () => {
+  renderer.draw("M00", at(1024, 768, 512, 384, .25));
+  settle();
+  renderer.draw("M00", at(750, 530));
+  renderer.hold(Promise.reject(new Error("interrupted")));
+  let cancel!: () => void;
+  renderer.hold(new Promise((_, reject) => { cancel = reject; }));
+  vi.advanceTimersByTime(50);
+  settle();
+  await Promise.resolve();
+  expect(get("0/0/0").hidden).toBe(false);
+  cancel();
+  await Promise.resolve();
+  expect(get("0/0/0").hidden).toBe(true);
+  expect(failed).not.toHaveBeenCalled();
 });
 
 it("starts at the center, limits parallel image requests and pumps the remainder as slots free", () => {

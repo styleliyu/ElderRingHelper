@@ -182,7 +182,11 @@ def test_route_needs_an_authorized_same_version_local_pair(tmp_path, monkeypatch
         state.dataset_id = "convergence"
         assert "encounter" not in client.get(route).text
         state.dataset_id = "eldenring"
-        monkeypatch.setattr("elden_rag.interfaces.api.public_detail", lambda state, eid, response: response)
+        def public_projection(state, eid, response, *, released):
+            assert not released
+            return response
+
+        monkeypatch.setattr("elden_rag.interfaces.api.public_detail", public_projection)
         assert "encounter" not in client.get(route, headers={"X-Forwarded-For": "127.0.0.1"}).text
         monkeypatch.setenv("ELDEN_RAG_PUBLIC_BASE_URL", "https://example.invalid")
         assert "encounter" not in client.get(route).text

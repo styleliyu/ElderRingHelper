@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
 from urllib.parse import quote
 
-from elden_rag.domain.alias_keys import compact_alias_key
+from elden_rag.domain.alias_keys import alias_lookup_key, name_lookup_key
 from elden_rag.domain.vector import VectorQueryStore
 from elden_rag.storage.guide_links import guide_dataset_id, guide_evidence_languages
 from elden_rag.storage.local_repairs import active_repairs
@@ -27,6 +27,7 @@ from elden_rag.storage.relation_reads import (
     creatures_for_drop_fast,
     drops_for_creature_fast,
     entities_for_chunk_fast,
+    entities_for_chunks_fast,
     remembrance_offers,
     same_named_entity_ids_fast,
     skills_for_weapon_fast,
@@ -951,6 +952,8 @@ class ReadOnlyRepository:
                     return {"evidence_type": evidence_type, **deepcopy(repairs.by_id[evidence_id])}
             value = self._one(table, f"{key} = ?", (evidence_id,))
             if value is not None:
+                if table == "acquisitions" and repairs:
+                    value = repairs.project(value)
                 return {"evidence_type": evidence_type, **value}
         return None
 
@@ -995,7 +998,10 @@ class ReadOnlyRepository:
                 for row in self._evidence_rows(table, (key,), batch):
                     if table == "acquisitions" and row[key] in excluded:
                         continue
-                    value = {"evidence_type": evidence_type, **self._decode_row(table, row)}
+                    decoded = self._decode_row(table, row)
+                    if table == "acquisitions" and repairs:
+                        decoded = repairs.project(decoded)
+                    value = {"evidence_type": evidence_type, **decoded}
                     structured_rows[str(value.get(key) or "")] = value
 
         for evidence_id in ids:
@@ -1167,9 +1173,7 @@ class ReadOnlyRepository:
         """
 
         self._validate_limit(limit)
-        normalized = "".join(
-            " ".join(unicodedata.normalize("NFKC", query).casefold().split()).split()
-        )
+        normalized = name_lookup_key(query)
         if not normalized:
             return ()
         self._entity_scope_sql(entity_types, content_scope, allowed_entity_ids)
@@ -1205,8 +1209,10 @@ class ReadOnlyRepository:
             f"FROM {table_expr} WHERE build_id=? AND (?=0 OR subcategory NOT IN ('arrow', 'bolt'))",
             (self.build_id, int(self.public_only)),
         )
-        return tuple((row[0], str(row[1] or "").replace(" ", ""),
-                      str(row[2] or "").replace(" ", ""), row[3], row[4]) for row in rows)
+        return tuple(
+            (row[0], name_lookup_key(row[1] or ""), name_lookup_key(row[2] or ""), row[3], row[4])
+            for row in rows
+        )
 
     def find_alias_mentions(
         self,
@@ -1217,7 +1223,7 @@ class ReadOnlyRepository:
         """Keep compact alias keys, decoding entity metadata only for actual matches."""
 
         self._validate_limit(limit)
-        normalized = compact_alias_key(" ".join(unicodedata.normalize("NFKC", query).casefold().split()))
+        normalized = alias_lookup_key(query)
         if not normalized:
             return ()
         if getattr(self, "_overlay_mode", False) and not self.public_only:
@@ -1349,7 +1355,7 @@ class ReadOnlyRepository:
             (base_bid,),
         ):
             norm_s = str(r[3])
-            compact = compact_alias_key(norm_s)
+            compact = alias_lookup_key(norm_s)
             if len(compact) < 2:
                 continue
             eid_s, a_val_s, a_type_s, aid_s = str(r[0]), str(r[1]), str(r[2]), str(r[4])
@@ -1362,7 +1368,7 @@ class ReadOnlyRepository:
             "SELECT entity_id, alias, alias_type, normalized_alias, alias_id FROM main.ov_alias_local"
         ):
             norm_s = str(r[3])
-            compact = compact_alias_key(norm_s)
+            compact = alias_lookup_key(norm_s)
             if len(compact) < 2:
                 continue
             keys.append((compact, idx))
@@ -1382,7 +1388,7 @@ class ReadOnlyRepository:
             f"SELECT a.normalized_alias, a.alias_id FROM {source} WHERE a.build_id = ?{scope} ORDER BY a.alias_id",
             (self.build_id,),
         )
-        return tuple((compact, str(row[1])) for row in rows if len(compact := compact_alias_key(str(row[0]))) >= 2)
+        return tuple((compact, str(row[1])) for row in rows if len(compact := alias_lookup_key(str(row[0]))) >= 2)
 
     def non_primary_form_entities(self) -> tuple[dict[str, Any], ...]:
         """Return compact metadata needed for derived form suffix mentions."""
@@ -1454,14 +1460,20 @@ class ReadOnlyRepository:
                             seen_ids.append(eid)
             seen_ids.sort()
             return tuple(ent_map[eid] for eid in seen_ids[:limit] if eid in ent_map)
+        # Ordering the bilingual OR directly can make SQLite walk the whole build in ID order.
+        # Find IDs with each name index first, then limit the combined, ordered candidates.
         rows = self._connection.execute(
             """
             SELECT * FROM entities
-            WHERE build_id = ? AND (name_zh_normalized = ? OR name_en_normalized = ?)
+            WHERE build_id = ? AND entity_id IN (
+                SELECT entity_id FROM entities WHERE build_id = ? AND name_zh_normalized = ?
+                UNION
+                SELECT entity_id FROM entities WHERE build_id = ? AND name_en_normalized = ?
+            )
             ORDER BY entity_id
             LIMIT ?
             """,
-            (self.build_id, normalized, normalized, limit),
+            (self.build_id, self.build_id, normalized, self.build_id, normalized, limit),
         ).fetchall()
         result: list[dict[str, Any]] = []
         for row in rows:
@@ -1521,7 +1533,7 @@ class ReadOnlyRepository:
         keys = []
         for row in self.iter_alias_records():
             normalized = str(row["normalized_alias"])
-            compact = compact_alias_key(normalized)
+            compact = alias_lookup_key(normalized)
             if len(compact) >= 2:
                 keys.append((compact, str(row["alias_id"])))
             yield row
@@ -1570,8 +1582,8 @@ class ReadOnlyRepository:
         name_rows = []
         for row in rows:
             value = dict(row)
-            name_rows.append((value["entity_id"], str(value.pop("name_zh_normalized") or "").replace(" ", ""),
-                              str(value.pop("name_en_normalized") or "").replace(" ", ""), value["entity_type"], value["is_dlc"]))
+            name_rows.append((value["entity_id"], name_lookup_key(value.pop("name_zh_normalized") or ""),
+                              name_lookup_key(value.pop("name_en_normalized") or ""), value["entity_type"], value["is_dlc"]))
             value["identity_primary"] = bool(value["identity_primary"])
             value["is_dlc"] = None if value["is_dlc"] is None else bool(value["is_dlc"])
             yield value
@@ -2241,6 +2253,14 @@ class ReadOnlyRepository:
         ).fetchall()
         return tuple(self._decode_row("chunks", row) for row in rows)
 
+    def entities_for_chunks(
+        self, chunk_ids: Iterable[str], *, limit: int = 12
+    ) -> dict[str, tuple[dict[str, Any], ...]]:
+        """Return visible entity identities in the same order as individual chunk lookups."""
+
+        self._validate_limit(limit)
+        return entities_for_chunks_fast(self, self._normalise_id_batch(chunk_ids), limit=limit)
+
     def entities_for_chunk(
         self, chunk_id: str, *, limit: int = 12, use_legacy_sql: bool = False
     ) -> tuple[dict[str, Any], ...]:
@@ -2374,6 +2394,37 @@ class ReadOnlyRepository:
             return projection.chunks(ids,limit=limit,public_only=self.public_only,content_types=content_types)
         return {eid:tuple(row for row in rows if row['content_type'] in content_types)
                 for eid,rows in self.chunks_for_entities(ids,limit=limit).items()}
+
+    def entities_citing_any(self, references: Mapping[str, tuple[dict[str, Any], ...]]) -> frozenset[str]:
+        """Check caller-supplied provenance without returning the owner's text or redacted references."""
+        matched = set()
+        for batch in self._batches(self._normalise_id_batch(references)):
+            slots = ",".join("?" for _ in batch)
+            rows = self._connection.execute(
+                f"SELECT entity_id, source_refs_json FROM entities WHERE build_id=? AND entity_id IN ({slots})",
+                (self.build_id, *batch),
+            )
+            for row in rows:
+                entity = self._decode_row("entities", row)
+                declared = entity.get("source_refs")
+                if (isinstance(declared, list) and self._redact_entity(entity) is not None
+                        and any(ref in declared for ref in references[row["entity_id"]])):
+                    matched.add(row["entity_id"])
+        return frozenset(matched)
+
+    def registered_fact_sources(self, refs: tuple[dict[str, Any], ...]) -> tuple[dict[str, Any], ...]:
+        """Confirm only submitted P0 references. Unrelated sources on the same build stay private."""
+        result = []
+        source_ids = (ref["source_id"] for ref in refs)
+        for batch in self._batches(self._normalise_id_batch(source_ids)):
+            slots = ",".join("?" for _ in batch)
+            rows = self._connection.execute(
+                f"""SELECT source_id, kind, path, revision, captured_at, game_version, license, usage_restrictions
+                    FROM sources WHERE build_id=? AND dataset IS NULL AND kind='fact'
+                    AND source_id IN ({slots})""", (self.build_id, *batch),
+            )
+            result.extend(dict(row) for row in rows)
+        return tuple(ref for ref in refs if ref in result)
 
     def facts_for_entities(self, entity_ids: Iterable[str]) -> dict[str, tuple[dict[str, Any], ...]]:
         return self._structured_rows_for_entities("facts", "fact_id", entity_ids)
@@ -2824,6 +2875,8 @@ class ReadOnlyRepository:
                 if row[id_column] in excluded:
                     continue
                 value = self._decode_row(table, row)
+                if repairs:
+                    value = repairs.project(value)
                 entity_id = str(value.get("entity_id") or "")
                 if entity_id in grouped:
                     grouped[entity_id].append(value)

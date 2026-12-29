@@ -62,6 +62,6 @@ export async function nearbyShortcut(
   };
   return {
     href: "#/map?" + filters,
-    label: t(`${place}附近的${kind}（${single.article_total}）`, `${kind} near ${place} (${single.article_total})`),
+    label: t(`${place}附近的${kind}`, `${kind} near ${place}`),
   };
 }

@@ -308,9 +308,20 @@ def test_dataset_diff_enrichment_loads_in_catalog_filter_and_entry_detail(tmp_pa
                 "er:weapon:2000000": "modified",
                 "er:weapon:3000000": "added",
             }
-            detail = EntryDetailService(SearchService(repo)).get_detail("er:weapon:2000000")
+            search = SearchService(repo)
+            reader = EntryDetailService(search)
+            member = "er:weapon:2000000"
+            # A local row cannot supply its own serving identity.
+            assert not any(s.kind == "dataset_diff" for s in reader.get_detail(member).sections)
+            search.serving_dataset_id = "the-hollow-throne"
+            assert not any(s.kind == "dataset_diff" for s in reader.get_detail(member).sections)
+            search.serving_dataset_id = "convergence"
+            detail = reader.get_detail(member)
             diff_section = next(s for s in detail.sections if s.kind == "dataset_diff")
             assert diff_section.data is not None
+            assert diff_section.data.dataset_id == "convergence"
+            assert diff_section.data.paired_dataset_id == "eldenring"
+            assert diff_section.data.paired_entity_id == member
             assert diff_section.data.status == "modified"
             assert diff_section.data.diff_items[0].field == "attackBasePhysics"
             assert diff_section.data.diff_items[0].delta == "+30"

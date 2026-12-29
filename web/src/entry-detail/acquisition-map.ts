@@ -1,20 +1,29 @@
+import { element, textLink } from "../dom";
 import type { ApiClient } from "../api/client";
 import type { MapRoutes, RouteClue } from "../api/map-routes";
-import { displayEntryNames, t } from "../i18n";
+import { displayEntryNames, isEn, t } from "../i18n";
+import { entryHash } from "../router";
+import { applyMapLocation } from "./acquisition-view";
 
 function mapLink(query: URLSearchParams, title: string) {
-  const anchor = document.createElement("a");
-  anchor.className = "text-link";
-  anchor.href = "#/map?" + query;
-  anchor.textContent = title;
+  const anchor = textLink("#/map?" + query, title);
   return anchor;
 }
 
 function decorateRecords(
-  section: HTMLElement, data: MapRoutes, signal: AbortSignal,
+  section: HTMLElement, data: MapRoutes, entityId: string, signal: AbortSignal,
 ) {
   const list = section.querySelector(".acquisition-list");
   if (!list) return;
+  if (data.dataset_id === "eldenring" && isEn()) {
+    for (const link of section.querySelectorAll<HTMLAnchorElement>('[data-relation="location"] a')) {
+      const names = new Set(data.items.filter(row => row.entity_id === entityId && row.source_kind === "place_link"
+        && row.evidence_scope === "article" && row.precision === "place" && row.place_id
+        && entryHash(row.place_id) === link.hash && row.location_zh === link.textContent).map(row => row.location?.trim()));
+      const [name] = names;
+      if (name && names.size === 1) link.textContent = name;
+    }
+  }
   const rows = new Map<string, RouteClue | null>();
   for (const row of data.items) {
     if (!row.acquisition_id || row.evidence_scope !== "member" || row.source_kind !== "acquisition") continue;
@@ -25,8 +34,8 @@ function decorateRecords(
     for (const card of cards) {
       const row = rows.get(card.dataset.acquisitionId!);
       if (!row || card.querySelector(".acquisition-location-links")) continue;
-      const links = document.createElement("div");
-      links.className = "acquisition-location-links";
+      if (data.dataset_id === "eldenring" && row.entity_id === entityId) applyMapLocation(card, row);
+      const links = element("div", "acquisition-location-links");
       if (row.guide_source && row.location) {
         links.append(mapLink(new URLSearchParams({ location: row.location }),
           t(`同样标注「${row.location}」的物品`, `Items labelled “${row.location}”`)));
@@ -35,10 +44,13 @@ function decorateRecords(
         links.append(mapLink(new URLSearchParams({ route_id: row.route_id }), t("单独查看这条线索", "View this clue")));
       }
       const refs = row.grace_refs ?? [];
-      const more = document.createElement("details");
+      const more = element("details");
       if (refs.length > 2) {
-        const caption = document.createElement("summary");
-        caption.textContent = t(`按 ${refs.length} 处赐福查找附近物品`, `Find nearby items at ${refs.length} Sites of Grace`);
+        const caption = element(
+          "summary",
+          undefined,
+          t("按赐福查找附近物品", "Find nearby items by Site of Grace"),
+        );
         more.append(caption);
         links.append(more);
       }
@@ -72,7 +84,7 @@ export async function acquisitionMapLink(
   if (signal.aborted || api.datasetId !== dataset || data.dataset_id !== dataset || data.build_id !== build) return;
   let title: string;
   if (data.availability === "available" && data.total && data.items.length) {
-    if (!isPlace && acquisition) decorateRecords(acquisition, data, signal);
+    if (!isPlace && acquisition) decorateRecords(acquisition, data, id, signal);
     title = guide ? t("查看获取指引", "Acquisition guide")
       : isPlace ? t("此地的物品", "Items here") : t("按地点查看线索", "Browse locations");
   } else {

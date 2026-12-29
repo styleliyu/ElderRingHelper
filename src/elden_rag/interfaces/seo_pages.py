@@ -8,10 +8,13 @@ from the active read-only ``CatalogService`` and ``KnowledgeFacade``.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import html
 import json
+import math
+import re
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
@@ -35,6 +38,15 @@ from elden_rag.application.entry_chapters import (
     compose_entry, displayable, displayable_record, entry_displayable, section_id,
 )
 from elden_rag.application.facade import EntryDetailRequest, FacadeErrorCode, KnowledgeFacadeError
+from elden_rag.application.quest_labels import _label
+from elden_rag.domain.entry_detail import CatalogFilterLink, CatalogNavigation
+from elden_rag.interfaces.catalog_titles import browse_titles
+from elden_rag.interfaces.guide_text import GuideTextParts, guide_text_parts, visible_guide_links
+from elden_rag.interfaces.public_detail import entry_target_visibility
+from elden_rag.interfaces.public_read import GAME_DATASETS, names_only
+from elden_rag.interfaces.seo_entry_reading import (
+    TopicPassage, catalog_attribute_label, chapter_target_titles, entry_reading_links, interactive_chapter_id,
+)
 from elden_rag.interfaces.seo_guide_links import EXCERPT_ID, GUIDE_LINK_STYLE, render_guide_links
 from elden_rag.interfaces.seo_publication import catalog_node, catalog_version, directory_schema, guide_citations
 from elden_rag.interfaces.seo_urls import (
@@ -110,7 +122,7 @@ _DIFF_FIELD_LABELS_EN = {
 _TYPE_LABELS = {
     "weapon": "武器",
     "shield": "盾牌",
-    "ammo": "箭矢／弩箭",
+    "ammo": "弹药",
     "armor": "防具",
     "talisman": "护符",
     "sorcery": "魔法",
@@ -154,6 +166,7 @@ _STAT_LABELS = {
     "slots": "记忆空格",
     "poise": "强韧度",
     "critical": "致命一击",
+    "guard_boost": "防御强度",
     "strike": "打击",
     "slash": "斩击",
     "pierce": "突刺",
@@ -182,6 +195,7 @@ _STAT_LABELS_EN = {
     "slots": "Memory Slots",
     "poise": "Poise",
     "critical": "Critical",
+    "guard_boost": "Guard Boost",
     "strike": "Strike",
     "slash": "Slash",
     "pierce": "Pierce",
@@ -248,6 +262,23 @@ def _base_styles(dataset_id: str) -> str:
         ".muted{color:var(--muted)}"
         ".pager{display:flex;gap:12px;align-items:center;margin-top:18px;font-size:.92rem}"
         "footer{border-top:1px solid var(--border);padding:18px 16px;color:var(--muted);font-size:.85rem;text-align:center}"
+        "@media(max-width:48rem){"
+        "header{padding:10px 0 6px}.topbar{gap:4px}.brand{font-size:1rem;line-height:1.45;overflow-wrap:anywhere}"
+        ".topbar>.nav{flex:0 1 100%;min-width:0;flex-wrap:nowrap;overflow-x:auto;scroll-padding-inline:6px;"
+        "scrollbar-width:thin;scrollbar-color:var(--accent) var(--border);"
+        "background:linear-gradient(#121417,#121417) right/24px 100% no-repeat local,"
+        "linear-gradient(to left,var(--accent-bg),transparent) right/24px 100% no-repeat}"
+        ".topbar>.nav a{display:inline-flex;flex:none;align-items:center;min-height:44px;white-space:nowrap}"
+        ".topbar>.nav a:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}}"
+        "@media(max-width:36rem){"
+        ".hero:has(>img){display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0;padding:14px;overflow-wrap:anywhere}"
+        ".hero:has(>img)>div{display:contents}.hero :is(.badges,.edition,.coverage,.actions){grid-column:1/-1}"
+        ".hero :is(h1,.en){grid-column:1}.hero img{grid-area:2/2/4/3;align-self:center;margin-inline-start:12px;"
+        "width:clamp(5rem,24vw,7rem);height:auto;aspect-ratio:1}"
+        "#section-dataset-diff{padding-inline:12px}"
+        "#section-dataset-diff table{table-layout:fixed;font-variant-numeric:tabular-nums}"
+        "#section-dataset-diff :is(th,td){padding-inline:4px;overflow-wrap:anywhere}"
+        "#section-dataset-diff th:first-child{width:32%}}"
     )
 
 
@@ -351,13 +382,58 @@ def _chapter_card(kind: str, heading: str, body: str) -> str:
     return f'<section class="card" id="{section_id(kind)}"><h2>{_escape(heading)}</h2>{body}</section>'
 
 
+_GUIDE_TEXT_STYLE = (
+    "<style>.guide-text{overflow-wrap:anywhere;scroll-margin-top:16px}"
+    ".guide-text p{margin:0;max-width:76ch;line-height:1.8;white-space:pre-line}"
+    ".guide-text p+p{margin-top:12px;padding-inline-start:14px;border-inline-start:2px solid var(--accent)}"
+    ".guide-text table{margin-top:16px;table-layout:fixed;border-top:1px solid var(--border)}"
+    ".guide-text th,.guide-text td{vertical-align:top;white-space:pre-line;padding:10px}"
+    ".guide-text th{width:30%;color:var(--accent)}.guide-text td{font-variant-numeric:tabular-nums}"
+    "@media(max-width:540px){.guide-text :is(table,tbody,tr,th,td){display:block;width:100%}"
+    ".guide-text th{padding:10px 0 2px;border-bottom:0}.guide-text td{padding:0 0 10px}}</style>"
+)
+
+
+def _guide_state(app: FastAPI | None, dataset: str) -> Any:
+    if app is None:
+        return None
+    state = app.state
+    if getattr(state, "dataset_id", None) != dataset:
+        child = (getattr(state, "dataset_apps", None) or {}).get(dataset)
+        state = getattr(child, "state", None)
+    return state if getattr(state, "dataset_id", None) == dataset else None
+
+
+def _guide_layout(
+    state: Any, dataset: str, build_id: str | None,
+    entity_id: str, lang: str, raw_desc: str, links: list[dict[str, Any]],
+) -> GuideTextParts | None:
+    if state is None or not build_id:
+        return None
+    quotes = tuple(link["evidence_" + lang] for link in links if link["evidence_id"] == entity_id)
+    parts = guide_text_parts(state, dataset, build_id, entity_id, lang, raw_desc, quotes=quotes)
+    return parts if parts is not None and parts.source_text == raw_desc else None
+
+
+def _structured_guide_text(parts: GuideTextParts, anchor: str) -> str:
+    prose = " ".join(f"<p>{_escape(text)}</p>" for text in (parts.intro, *parts.notes))
+    rows = " ".join(
+        f'<tr><th scope="row">{_escape(label)}</th> <td>{_escape(value)}</td></tr>'
+        for label, value in parts.rows
+    )
+    table = f" <table><tbody>{rows}</tbody></table>" if rows else ""
+    return f'<div class="guide-text"{anchor}>{prose}{table}</div>'
+
+
 def _render_dataset_diff_section(data: dict[str, Any], dataset_id: str, lang: str = "zh") -> str:
     if dataset_id == "eldenring" or str(data.get("dataset_id") or "") == "eldenring":
         return ""
     return _render_projected_diff(project_public_dataset_diff_dict(data), dataset_id, lang)
 
 
-def _render_projected_diff(projected: dict[str, Any], dataset_id: str, lang: str) -> str:
+def _render_projected_diff(
+    projected: dict[str, Any], dataset_id: str, lang: str, *, reference_path: str = "",
+) -> str:
     is_en = lang == "en"
     diff_items = projected.get("diff_items") or []
     if not diff_items:
@@ -368,23 +444,16 @@ def _render_projected_diff(projected: dict[str, Any], dataset_id: str, lang: str
         if is_en
         else _DIFF_STATUS_LABELS.get(str(status), str(status or ""))
     )
-    paired_ds = projected.get("paired_dataset_id")
-    paired_id = projected.get("paired_entity_id")
     mod_dataset_id = str(projected.get("dataset_id") or dataset_id)
     mod_label = _dataset_label(mod_dataset_id, lang)
-    paired_name = (
-        (projected.get("paired_name_en") or projected.get("paired_name_zh") or paired_id)
-        if is_en
-        else (projected.get("paired_name_zh") or projected.get("paired_name_en") or paired_id)
-    )
     parts: list[str] = []
     if status_label:
         parts.append(f"<p>{'Status: ' if is_en else '对比状态：'}<strong>{_escape(status_label)}</strong>")
-        if paired_ds and paired_id:
+        if reference_path:
+            name = projected.get(f"paired_name_{lang}") or projected.get("paired_name_zh" if is_en else "paired_name_en")
             parts.append(
-                f' · {"Paired entry: " if is_en else "对应条目："}'
-                f'<a href="{_escape(_entry_path(str(paired_ds), str(paired_id), lang))}">'
-                f"{_escape(_dataset_label(str(paired_ds), lang))} - {_escape(paired_name)}</a>"
+                f' · {"Referenced base game entry: " if is_en else "本篇引用的原版词条："}'
+                f'<a href="{_escape(reference_path)}">{_escape(name or _dataset_label("eldenring", lang))}</a>'
             )
         parts.append("</p>")
     rows = []
@@ -430,7 +499,7 @@ def _render_stats_section(kind: str, data: dict[str, Any], lang: str = "zh") -> 
     if not isinstance(stats, list) or not stats:
         return ""
     first = stats[0]
-    if not isinstance(first, dict):
+    if not displayable_record(first):
         return ""
     stat_labels = _STAT_LABELS_EN if is_en else _STAT_LABELS
     modern = first.get("projection_version") == "p10-equipment-v1"
@@ -442,21 +511,36 @@ def _render_stats_section(kind: str, data: dict[str, Any], lang: str = "zh") -> 
         ("requirements", "能力需求", "Requirement"),
         ("scaling_coefficients" if modern else "scaling", "能力补正", "Scaling"),
     )
+    if kind != "armor":
+        groups += (("status_buildup", "异常累积（基础值）", "Base status buildup"),)
+    if modern and kind == "weapon":
+        groups += (("guard_absorption", "防御减伤率", "Guarded damage negation"),)
     excluded = first.get("not_applicable_fields") or ()
     pairs: list[tuple[str, Any]] = []
     for key, zh, en in groups:
         group = first.get(key)
-        if key in excluded or not displayable(group):
+        if key in excluded or not displayable_record(group):
             continue
         for field, value in group.items():
             if (field not in stat_labels or type(value) not in (int, float)
-                    or f"{key}.{field}" in excluded):
+                    or not math.isfinite(value) or f"{key}.{field}" in excluded):
                 continue
-            suffix = "%" if key == "damage_negation" else ""
+            if key == "status_buildup" and field not in {
+                "poison", "scarlet_rot", "bleed", "frost", "sleep", "madness", "death_blight",
+            }:
+                continue
+            if key == "guard_absorption" and field not in {"physical", "magic", "fire", "lightning", "holy"}:
+                continue
+            suffix = "%" if key in ("damage_negation", "guard_absorption") else ""
             pairs.append((f"{en if is_en else zh} - {stat_labels[field]}", f"{value}{suffix}"))
-    for key in ("weight", "fp_cost", "stamina_cost", "slots", "poise", "critical"):
+    fields = ("weight", "fp_cost", "stamina_cost", "slots", "poise", "critical")
+    if modern and kind == "weapon":
+        fields += ("guard_boost",)
+    for key in fields:
         value = first.get(key)
-        if key not in excluded and type(value) in (int, float):
+        if key not in excluded and type(value) in (int, float) and math.isfinite(value):
+            if key == "fp_cost" and data.get("equipment_type") == "spirit_ash" and value < 0:
+                continue
             pairs.append((stat_labels[key], value))
     table = _format_kv_table(pairs)
     if not table:
@@ -482,6 +566,7 @@ def _render_stats_section(kind: str, data: dict[str, Any], lang: str = "zh") -> 
 
 _ACQ_TYPE_LABELS = {
     "pickup": "拾取",
+    "author_guide": "作者说明",
     "map_lot": "地图拾取",
     "chest": "宝箱",
     "merchant": "商人购买",
@@ -497,28 +582,38 @@ _ACQ_TYPE_LABELS = {
 }
 _ACQ_TYPE_LABELS_EN = {
     "pickup": "Pickup",
-    "map_lot": "Map Pickup",
+    "author_guide": "Author’s Guide",
+    "map_lot": "World Pickup",
     "chest": "Chest",
     "merchant": "Merchant",
     "enemy_drop": "Enemy Drop",
     "boss_reward": "Boss Reward",
     "remembrance_exchange": "Remembrance Exchange",
-    "dragon_communion_exchange": "Dragon Communion",
-    "ash_duplication": "Ash Duplication",
+    "dragon_communion_exchange": "Dragon Communion Exchange",
+    "ash_duplication": "Ash of War Duplication",
     "quest_reward": "Quest Reward",
     "crafting": "Crafting",
     "starting_equipment": "Starting Equipment",
     "unknown": "Acquisition",
 }
+_ACQUISITION_SOURCES = {
+    "er_quest_tracker": "er-quest-tracker · mhogeveen",
+    "questpath_lang_zh_cn": "QuestPath-Lang · QuestPath contributors",
+    "questpath_lang_en": "QuestPath-Lang · QuestPath contributors",
+}
 
 
-def _render_acquisition_section(data: dict[str, Any] | None, lang: str = "zh") -> str:
+def _render_acquisition_section(
+    data: dict[str, Any] | None, lang: str = "zh", *, has_tags: bool = False, dataset_id: str = "",
+    target_titles: dict[str, str] | None = None,
+) -> str:
     is_en = lang == "en"
     heading = "Acquisition" if is_en else "如何获得"
     fallback = UNCONFIRMED_ACQUISITION_EN if is_en else UNCONFIRMED_ACQUISITION_ZH
+    empty = "" if has_tags else _chapter_card("acquisition", heading, f'<p class="muted">{_escape(fallback)}</p>')
     records = data.get("records") if isinstance(data, dict) else None
     if not isinstance(records, list) or not records:
-        return _chapter_card("acquisition", heading, f'<p class="muted">{_escape(fallback)}</p>')
+        return empty
     items: list[str] = []
     for raw_rec in records[:25]:
         if not isinstance(raw_rec, dict):
@@ -527,7 +622,23 @@ def _render_acquisition_section(data: dict[str, Any] | None, lang: str = "zh") -
         if rec is None:
             continue
         acq_type = str(rec.get("acquisition_type") or "unknown")
-        type_label = (_ACQ_TYPE_LABELS_EN if is_en else _ACQ_TYPE_LABELS).get(acq_type, acq_type)
+        labels = _ACQ_TYPE_LABELS_EN if is_en else _ACQ_TYPE_LABELS
+        type_label = labels.get(acq_type, labels["unknown"])
+        if acq_type == "quest_reward" and rec.get("via_dialogue") is True:
+            type_label = "Dialogue reward" if is_en else "对话奖励"
+        elif acq_type == "enemy_drop" and rec.get("via_npc") is True:
+            type_label = "NPC drop" if is_en else "NPC 掉落"
+        elif acq_type == "merchant" and rec.get("unconfirmed_merchant") is True:
+            type_label = "Merchant unconfirmed" if is_en else "商人待确认"
+        guide_step = (
+            dataset_id == "eldenring" and acq_type == "quest_reward"
+            and str(rec.get("acquisition_id")).startswith("er:quest-acquisition:")
+            and not (rec.get("location") or rec.get("location_zh"))
+            and {"er_quest_tracker", "p9_full_mapping"} <= {
+                ref.get("source_id") for ref in rec.get("source_refs") or ()
+                if isinstance(ref, dict) and ref.get("kind") == "fact"
+            }
+        )
         if is_en:
             loc = rec.get("location") or rec.get("location_zh") or ""
             reg = rec.get("region") or rec.get("region_zh") or ""
@@ -541,18 +652,35 @@ def _render_acquisition_section(data: dict[str, Any] | None, lang: str = "zh") -
             str(loc) if loc else None,
         )
         place_parts = [place_text] if place_text else []
-        if not place_parts and needs_location_placeholder(rec):
+        if guide_step:
+            type_label = "Quest clue" if is_en else "支线获取线索"
+            if reg:
+                place_parts = [f"Guide region: {reg}" if is_en else f"攻略关联地区为{reg}"]
+            place_parts.append("Check the quest step for the exact location." if is_en else "具体地点请核对步骤说明。")
+        elif not place_parts and needs_location_placeholder(rec):
             place_parts.append("Location pending verification" if is_en else "地点待核实")
         req_texts = format_condition_texts(rec.get("requirements"), is_en=is_en)
         pre_texts = format_condition_texts(rec.get("prerequisites"), is_en=is_en)
-        notes = str(rec.get("notes")).strip() if isinstance(rec.get("notes"), str) and rec.get("notes").strip() else ""
         summary_parts = [type_label, *place_parts, *req_texts, *pre_texts]
-        if notes:
-            summary_parts.append(notes)
-        if summary_parts:
-            items.append(f"<li>{_escape(' · '.join(summary_parts))}</li>")
+        if rec.get("is_repeatable") is True:
+            summary_parts.append("Repeatable" if is_en else "可重复获得")
+        elif rec.get("is_repeatable") is False:
+            summary_parts.append("One-time only" if is_en else "不可重复获得")
+        summary = _escape(" · ".join(summary_parts))
+        actor = rec.get("source_entity_id")
+        if isinstance(actor, str) and target_titles and actor in target_titles:
+            target = _entry_path(dataset_id, actor, lang)
+            summary += f' · <a href="{_escape(target)}">{_escape(target_titles[actor])}</a>'
+        sources = dict.fromkeys(
+            label for ref in rec.get("source_refs") or ()
+            if isinstance(ref, dict) and (label := _ACQUISITION_SOURCES.get(ref.get("source_id")))
+        )
+        if sources:
+            prefix = "Source" if is_en else "来源"
+            summary += f' <small class="muted">{prefix} · {_escape(" / ".join(sources))}</small>'
+        items.append(f"<li>{summary}</li>")
     if not items:
-        return _chapter_card("acquisition", heading, f'<p class="muted">{_escape(fallback)}</p>')
+        return empty
     return _chapter_card("acquisition", heading, f'<ul>{"".join(items)}</ul>')
 
 
@@ -585,8 +713,23 @@ def _render_skill_section(data: dict[str, Any], dataset_id: str, lang: str = "zh
     return _chapter_card("skill", heading, "".join(blocks))
 
 
-def _render_relationships_section(data: dict[str, Any], dataset_id: str, lang: str = "zh") -> str:
+def _render_relationships_section(
+    data: dict[str, Any], dataset_id: str, lang: str = "zh", *, target_titles: dict[str, str] | None = None,
+) -> str:
     is_en = lang == "en"
+    if "related_entity_ids" in data:
+        ids = data["related_entity_ids"]
+        if not isinstance(ids, list) or not target_titles:
+            return ""
+        visible = dict.fromkeys(eid for eid in ids if isinstance(eid, str) and eid in target_titles)
+        if not visible:
+            return ""
+        links = [
+            f'<a href="{_escape(_entry_path(dataset_id, eid, lang))}">{_escape(target_titles[eid])}</a>'
+            for eid in list(visible)[:20]
+        ]
+        heading = "Related Entries" if is_en else "关联词条"
+        return _chapter_card("relationship_summary", heading, f'<div class="nav">{"".join(links)}</div>')
     rels = data.get("relations") or data.get("items") or []
     if not isinstance(rels, list) or not rels:
         return ""
@@ -618,39 +761,83 @@ def _render_relationships_section(data: dict[str, Any], dataset_id: str, lang: s
     return _chapter_card("relationship_summary", heading, f'<ul>{"".join(items)}</ul>')
 
 
-def _render_starting_class_section(data: dict[str, Any], dataset_id: str, lang: str = "zh") -> str:
+_CLASS_ATTRIBUTES = (
+    ("vigor", "生命力", "Vigor"), ("mind", "集中力", "Mind"), ("endurance", "耐力", "Endurance"),
+    *((key, _STAT_LABELS[key], _STAT_LABELS_EN[key]) for key in
+      ("strength", "dexterity", "intelligence", "faith", "arcane")),
+)
+_CLASS_SLOTS = {
+    "right_hand": ("右手武器", "Right hand"), "right_hand_2": ("右手副武器", "Right hand 2"),
+    "left_hand": ("左手装备", "Left hand"), "left_hand_2": ("左手副装备", "Left hand 2"),
+    "ammo": ("弹药", "Ammo"), "helm": ("头盔", "Helm"), "chest": ("铠甲", "Chest"),
+    "gauntlets": ("臂甲", "Gauntlets"), "legs": ("腿甲", "Legs"),
+}
+
+
+def _render_starting_class_section(
+    data: dict[str, Any], dataset_id: str, lang: str = "zh", *, visible: Callable[[str], bool] | None = None,
+) -> str:
     is_en = lang == "en"
-    parts: list[str] = []
-    summary = (data.get("summary_en") or data.get("summary") or data.get("description")) if is_en else (data.get("summary") or data.get("description"))
-    if summary:
-        parts.append(f"<p>{_escape(summary).replace(chr(10), '<br />')}</p>")
-    groups = (
-        (("equipment", "Starting Gear"), ("guide_items", "Class Guide Recommendations"))
-        if is_en
-        else (("equipment", "初始装备"), ("guide_items", "职业导引推荐"))
-    )
-    for list_key, label in groups:
-        entries = data.get(list_key)
-        if isinstance(entries, list) and entries:
-            li = []
-            for item in entries[:30]:
-                if isinstance(item, dict):
-                    name = (
-                        (item.get("name_en") or item.get("name") or item.get("name_zh") or item.get("label") or "")
-                        if is_en
-                        else (item.get("name_zh") or item.get("name") or item.get("label") or "")
-                    )
-                    eid = item.get("entity_id")
-                    if eid and name:
-                        li.append(f'<li><a href="{_escape(_entry_path(dataset_id, str(eid), lang))}">{_escape(name)}</a></li>')
-                    elif name:
-                        li.append(f"<li>{_escape(name)}</li>")
-            if li:
-                parts.append(f"<h3>{label}</h3><ul>{''.join(li)}</ul>")
-    if not parts:
+    if data.get("dataset_id") != dataset_id or type(data.get("level")) is not int or data["level"] < 1:
         return ""
-    heading = "Starting Class Guide" if is_en else "初始职业导引"
+    parts: list[str] = []
+    summary = data.get("summary")
+    if isinstance(summary, str) and summary.strip():
+        parts.append(f"<p>{_escape(summary).replace(chr(10), '<br />')}</p>")
+    pairs = [("Starting level" if is_en else "初始等级", data["level"])]
+    stats = data.get("stats")
+    if displayable_record(stats):
+        for key, zh, en in _CLASS_ATTRIBUTES:
+            value = stats.get(key)
+            if type(value) is int:
+                pairs.append((en if is_en else zh, value))
+    parts.append(_format_kv_table(pairs))
+    groups = (
+        ("starting_equipment", "初始装备", "Starting gear"),
+        ("starting_spells", "初始法术", "Starting spells"),
+        ("starting_items", "携带道具", "Starting items"),
+    )
+    for list_key, zh, en in groups:
+        entries = data.get(list_key)
+        if not isinstance(entries, list):
+            continue
+        rows = []
+        for item in entries:
+            if not displayable_record(item) or item.get("dataset_id", dataset_id) != dataset_id:
+                continue
+            eid, slot = item.get("entity_id"), item.get("slot")
+            if eid is not None and (not isinstance(eid, str) or not eid or not visible or not visible(eid)):
+                continue
+            name = item.get("name_en") if is_en and item.get("name_en") else item.get("name")
+            if not isinstance(name, str) or not _label(name) or not isinstance(slot, str):
+                continue
+            label = ""
+            if list_key == "starting_equipment":
+                if slot not in _CLASS_SLOTS:
+                    continue
+                label = _CLASS_SLOTS[slot][is_en]
+            elif list_key == "starting_spells" and (match := re.fullmatch(r"spell_([1-9][0-9]?)", slot)):
+                label = f"Slot {match[1]}" if is_en else f"法术槽 {match[1]}"
+            prefix = f'<span class="muted">{label} · </span>' if label else ""
+            title = _escape(name)
+            if eid:
+                title = f'<a href="{_escape(_entry_path(dataset_id, eid, lang))}">{title}</a>'
+            quantity = item.get("quantity")
+            count = f" ×{quantity}" if type(quantity) is int and quantity > 1 else ""
+            rows.append(f"<li>{prefix}{title}{count}</li>")
+        if rows:
+            parts.append(f"<h3>{en if is_en else zh}</h3><ul>{''.join(rows)}</ul>")
+    heading = "Starting class stats and gear" if is_en else "职业属性与开局装备"
     return _chapter_card("starting_class", heading, "".join(parts))
+
+
+_MECHANIC_LABELS = {
+    "mode": {"randomizer": ("随机模式", "Randomizer mode"), "challenge": ("挑战模式", "Challenge mode")},
+    "evidence_level": {
+        "game_param": ("游戏数值", "Game stats"), "game_text": ("游戏说明", "In-game text"),
+        "author_manual": ("作者教程", "Author’s guide"), "pending": ("待核实", "Pending verification"),
+    },
+}
 
 
 def _render_mechanic_section(data: dict[str, Any], dataset_id: str, lang: str = "zh") -> str:
@@ -737,6 +924,12 @@ def _render_mechanic_section(data: dict[str, Any], dataset_id: str, lang: str = 
             parts.append(f"<h3>{'Related Entries' if is_en else '相关词条'}</h3><ul>{''.join(li)}</ul>")
     if not parts:
         return ""
+    labels = [
+        choices[value][is_en] for key, choices in _MECHANIC_LABELS.items()
+        if isinstance(value := data.get(key), str) and value in choices
+    ]
+    if labels:
+        parts.insert(0, f'<p class="muted">{" · ".join(labels)}</p>')
     heading = "Game Mechanic" if is_en else "机制规则"
     return _chapter_card("mechanic", heading, "".join(parts))
 
@@ -745,26 +938,153 @@ def _current_publication(catalogs: tuple[PublicCatalog, ...], dataset_id: str) -
     return next((item for item in catalogs if item.dataset_id == dataset_id), PublicCatalog(dataset_id))
 
 
+def _filter_label(link: CatalogFilterLink, lang: str) -> str | None:
+    facet, value = link.facet, link.value
+    if not _label(value):
+        return None
+    if facet == "types":
+        return _type_label(value, lang)
+    if facet == "acquisition_types":
+        if value == "quest_reward":
+            return "Quest clues" if lang == "en" else "支线获取线索"
+        methods = _ACQ_TYPE_LABELS_EN if lang == "en" else _ACQ_TYPE_LABELS
+        return methods.get(value) or _label(link.label) or value.replace("_", " ").capitalize()
+    if facet == "effects":
+        return (_STAT_LABELS_EN if lang == "en" else _STAT_LABELS).get(value)
+    return catalog_attribute_label(link, lang)
+
+
+def _render_catalog_navigation(nav: CatalogNavigation, edition: PublicCatalog, lang: str) -> tuple[str, bool]:
+    if not nav.filters or nav.filters[0].facet != "types":
+        return "", False
+    is_en = lang == "en"
+    dataset = edition.dataset_id
+    kind = nav.filters[0].value
+    groups: dict[str, list[str]] = {}
+    acquisition_region = False
+    filters = nav.filters[:1] if edition.is_guide else nav.filters
+    for tag in filters:
+        label = _filter_label(tag, lang)
+        if not label:
+            continue
+        if tag.facet == "types":
+            path = _with_lang(_catalog_path(dataset) + "?" + urlencode({"type": kind}), lang)
+        else:
+            # Each link adds exactly one facet to the type. No region/method pair is implied.
+            query = urlencode({"type": kind, tag.facet: tag.value})
+            path = f"{_spa_home_url(dataset, lang)}#/search?{query}"
+        group = "attributes"
+        if tag.facet == "acquisition_types":
+            group = "methods"
+        elif tag.facet in ("regions", "place_regions"):
+            group = "regions"
+            acquisition_region = acquisition_region or tag.facet == "regions"
+        groups.setdefault(group, []).append(f'<a class="badge" href="{_escape(path)}">{_escape(label)}</a>')
+    body = []
+    for group, zh, en in (
+        ("attributes", "类型", "Type") if edition.is_guide else ("attributes", "分类与特征", "Attributes"),
+        ("methods", "获取标签", "Acquisition tags"),
+        ("regions", "地区标签", "Region tags"),
+    ):
+        if tags := groups.get(group):
+            body.append(f'<div class="badges"><strong>{en if is_en else zh}</strong>{"".join(tags)}</div>')
+    if "methods" in groups or acquisition_region:
+        note = ("Use these tags as separate filters. They do not establish an acquisition route."
+                if is_en else "标签仅供分类查找，不能据此确定获取路线。")
+        body.append(f'<p class="muted">{note}</p>')
+    peers = []
+    for peer in nav.peers:
+        name = _label(peer.name_en) if is_en else None
+        name = name or _label(peer.name)
+        if name and _label(peer.id) and edition.can_link(peer.id):
+            peers.append(f'<a href="{_escape(_entry_path(dataset, peer.id, lang))}">{_escape(name)}</a>')
+    if peers:
+        body.append(f'<h3>{"Similar entries" if is_en else "同类词条"}</h3><div class="nav">{"".join(peers)}</div>')
+    if not body:
+        return "", False
+    heading = "Browse by attribute" if is_en else "按特征查找"
+    if edition.is_guide:
+        heading = "Browse by type" if is_en else "按类型浏览"
+    return _chapter_card("catalog_navigation", heading, "".join(body)), "methods" in groups
+
+
+def _render_topic_passages(passages: tuple[TopicPassage, ...], article: str, lang: str) -> str:
+    body = []
+    types = _TYPE_LABELS_EN if lang == "en" else _TYPE_LABELS
+    for card, chapter, peers in passages:
+        query = urlencode({"set": card.slug, "pick": article})
+        path = f'{_spa_home_url("eldenring", lang)}#/topic/collections?{query}'
+        title, heading, text = ((card.title_en, chapter.label_en, chapter.blurb_en) if lang == "en"
+                                else (card.title, chapter.label, chapter.blurb))
+        body.append(f'<h3><a href="{_escape(path)}">{_escape(title)} · {_escape(heading)}</a></h3>'
+                    f'<p>{_escape(text)}</p>')
+        if peers and all(peer.kind in types for peer in peers):
+            label = "In this section" if lang == "en" else "同节阅读"
+            links = "".join(
+                f'<a href="{_escape(_entry_path("eldenring", peer.entity_id, lang))}">'
+                f'{types[peer.kind]} · {_escape(peer.name)}</a>' for peer in peers
+            )
+            body.append(f'<div class="nav"><strong>{label}</strong>{links}</div>')
+    return _chapter_card("topic_reading", "Related topics" if lang == "en" else "专题阅读", "".join(body))
+
+
 _CHAPTER_LABELS = {
     "weapon": ("武器数值", "Weapon stats"), "armor": ("防具数值", "Armor stats"),
     "equipment": ("装备数值", "Equipment stats"), "spell": ("法术数值", "Spell stats"),
-    "mechanic": ("机制", "Mechanics"), "starting_class": ("职业导引", "Starting class"),
+    "mechanic": ("机制", "Mechanics"), "starting_class": ("职业与开局装备", "Starting class"),
     "skill": ("关联战技", "Skills"), "acquisition": ("获取", "Acquisition"),
     "relationship_summary": ("关联词条", "Related entries"), "overview": ("说明", "Description"),
     "dataset_diff": ("原版对照", "Comparison"), "guide_links": ("指南关联", "Guide links"),
     "evidence": ("来源", "Sources"),
+    "catalog_navigation": ("按特征查找", "Browse by attribute"), "topic_reading": ("专题阅读", "Related topics"),
 }
 
 
-def _chapter_links(kinds: list[str], path: str, *, is_en: bool) -> str:
+def _chapter_label(kind: str, *, guide: bool, is_en: bool) -> str:
+    if guide and kind == "catalog_navigation":
+        return "Browse by type" if is_en else "按类型浏览"
+    if guide and kind == "overview":
+        return "Gameplay notes" if is_en else "玩法说明"
+    return _CHAPTER_LABELS[kind][is_en]
+
+
+def _chapter_links(kinds: list[str], path: str, *, is_en: bool, guide: bool = False) -> str:
     if len(kinds) < 2:
         return ""
     links = "".join(
-        f'<a href="{_escape(path)}#{section_id(kind)}">{_CHAPTER_LABELS[kind][is_en]}</a>'
+        f'<a href="{_escape(path)}#{section_id(kind)}">{_chapter_label(kind, guide=guide, is_en=is_en)}</a>'
         for kind in kinds
     )
     label = "Entry sections" if is_en else "词条章节"
     return f'<nav class="nav chapters" aria-label="{label}">{links}</nav>'
+
+
+_CHAPTER_OPEN_STYLE = (
+    "<style>.chapter-open{float:inline-end;display:inline-flex;align-items:center;min-height:44px;"
+    "margin:-6px 0 0 12px;font-size:.88rem;text-decoration:underline;text-underline-offset:.22em}"
+    ".chapter-open:focus-visible{outline:2px solid var(--accent);outline-offset:2px}"
+    ".chapter-open+h2{scroll-margin-top:12px;overflow-wrap:anywhere}</style>"
+)
+
+
+_EN_SENTENCE_END = re.compile(r"""(?:[!?]|(?<!\b(?:St|Mt))\.)["'’”)\]]*(?=\s)""")
+
+
+def _entry_meta_description(prefix: str, summary: str, *, is_en: bool) -> str:
+    limit = 220
+    text = prefix + summary
+    if not is_en or len(text) <= limit:
+        return text[:limit]
+
+    # Skip the title and look one character past the limit to distinguish e.g. a decimal point.
+    endings = _EN_SENTENCE_END.finditer(text, len(prefix), limit + 1)
+    end = max((match.end() for match in endings), default=0)
+    if end >= limit // 2:
+        return text[:end]
+
+    spaces = re.finditer(r"\s+", text[:limit])
+    end = max((match.start() for match in spaces), default=limit - 1)
+    return text[:end].rstrip(" ,;:·–—.!?…") + "…"
 
 
 def _render_entry_html(
@@ -774,6 +1094,7 @@ def _render_entry_html(
     base_url: str,
     lang: str = "zh",
     catalogs: tuple[PublicCatalog, ...] = (),
+    app: FastAPI | None = None,
 ) -> str:
     edition = _current_publication(catalogs, dataset_id)
     version = catalog_version(edition, lang)
@@ -786,6 +1107,8 @@ def _render_entry_html(
     primary_name = name_en if (is_en and name_en) else name_zh
     secondary_name = "" if (is_en and name_en) else (name_en if (not is_en and name_en and name_en != name_zh) else "")
     entity_type = entry.get("entity_type")
+    if entity_type == "weapon" and entry.get("detail_kind") == "ammo":
+        entity_type = "ammo"
     type_label = _type_label(entity_type, lang)
     ds_label = edition.label(lang)
     is_dlc = entry.get("is_dlc")
@@ -793,51 +1116,87 @@ def _render_entry_html(
     zh_url = f"{base_url}{_entry_path(dataset_id, entity_id, 'zh')}"
     en_url = f"{base_url}{_entry_path(dataset_id, entity_id, 'en')}"
     canonical_url = en_url if is_en else zh_url
+    app_url = _spa_entry_url(dataset_id, entity_id, lang)
     title_name = f"{primary_name} ({secondary_name})" if secondary_name else primary_name
     title = f"{title_name} - {ds_label} {type_label} | {site_name}"
 
     guide = edition.is_guide
     editions = {item.dataset_id: item for item in catalogs}
-    editions.setdefault(dataset_id, edition)
-
-    def target_visible(dataset: str, target: str) -> bool:
-        return dataset in editions and editions[dataset].can_link(target)
-
+    target_visible = entry_target_visibility(editions, dataset_id, entity_id, edition.can_link)
     reading = compose_entry(
         detail_dict, dataset_id=dataset_id, lang=lang, guide=guide,
         target_visible=target_visible,
     )
     raw_desc = reading.description
+    can_open = bool(entity_id and edition.can_link(entity_id))
+    # Guide citations in the interactive reader belong to its primary overview.
+    has_guide_overview = bool(guide and raw_desc and not is_en)
+    guide_parts = None
+    guide_links = ""
+    display_desc = raw_desc
+    navigation = None
+    passages: tuple[TopicPassage, ...] = ()
+    if guide and raw_desc and can_open:
+        other = compose_entry(
+            detail_dict, dataset_id=dataset_id, lang="zh" if is_en else "en", guide=True,
+            target_visible=target_visible,
+        )
+        if other.description:
+            has_guide_overview = True
+            zh, en = (other.description, raw_desc) if is_en else (raw_desc, other.description)
+            state = _guide_state(app, dataset_id)
+            visible_links = visible_guide_links(state, detail_dict, edition, zh, en)
+            guide_parts = _guide_layout(
+                state, dataset_id, detail_dict.get("build_id"), entity_id, lang, raw_desc, visible_links,
+            )
+            if guide_parts:
+                display_desc = guide_parts.body
+            if visible_links:
+                guide_links = render_guide_links(
+                    {**detail_dict, "guide_links": visible_links}, dataset_id, lang, display_desc,
+                    target_visible=edition.can_link,
+                )
+    elif (app is not None and not raw_desc and can_open
+          and (not dataset_id.endswith("-guide") or guide and entry.get("subcategory") == "mod_guide")):
+        other = compose_entry(
+            detail_dict, dataset_id=dataset_id, lang="zh" if is_en else "en", guide=guide,
+            target_visible=target_visible,
+        )
+        if not other.description:
+            navigation, passages = entry_reading_links(
+                app, dataset_id, entity_id, detail_dict.get("build_id"), edition=edition, lang=lang,
+            )
     citations = guide_citations(reading.guide_sources)
     diff = reading.data("dataset_diff")
     diff_count = len(diff.get("diff_items", ()))
     mod_diff_status = diff.get("status")
     diff_summary = coverage_text(diff.get("coverage_kind"), is_en=is_en)
     diff_summary_html = f'<p class="coverage">{_escape(diff_summary)}</p>' if diff_summary else ""
-    paired_link_html = ""
-    p_ds = diff.get("paired_dataset_id")
-    p_id = diff.get("paired_entity_id")
-    if p_ds and p_id:
-        if is_en:
-            label = "View Base Game Entry" if p_ds == "eldenring" else f"View {_dataset_label(p_ds, lang)} Version"
-        else:
-            label = "查看游戏原版对应词条" if p_ds == "eldenring" else f"查看{_dataset_label(p_ds, lang)}版本"
-        paired_link_html = (
-            f'<a class="btn btn-secondary" href="{_escape(_entry_path(p_ds, p_id, lang))}">'
+    reference_path = reference_link_html = ""
+    if cited_id := diff.get("paired_entity_id"):
+        reference_path = _entry_path("eldenring", cited_id, lang)
+        label = "View referenced base game entry ↗" if is_en else "查看本篇引用的原版词条 ↗"
+        reference_link_html = (
+            f'<a class="btn btn-secondary" href="{_escape(reference_path)}">'
             f"{_escape(label)}</a>"
         )
-    flat_desc = reading.summary
+    flat_desc = " ".join(display_desc.split()) if guide_parts else reading.summary
+    if passages:
+        card, chapter, _ = passages[0]
+        flat_desc = (f"{card.title_en} · {chapter.blurb_en}" if is_en else f"《{card.title}》{chapter.blurb}")
     if is_en:
         if diff_count > 0:
-            meta_desc = f"Elden Ring {ds_label} {type_label}: {title_name}, with {diff_count} changes compared across datasets. {flat_desc}"
+            prefix = f"Elden Ring {ds_label} {type_label}: {title_name}, with {diff_count} changes compared across datasets. "
         else:
-            meta_desc = f"Elden Ring · {ds_label} · {type_label} · {title_name}. {flat_desc}"
+            prefix = f"Elden Ring · {ds_label} · {type_label} · {title_name}. "
     else:
         if diff_count > 0:
-            meta_desc = f"艾尔登法环{ds_label}「{title_name}」（{type_label}），含 {diff_count} 项跨版本差异对照。{flat_desc}"
+            prefix = f"艾尔登法环{ds_label}「{title_name}」（{type_label}），含 {diff_count} 项跨版本差异对照。"
         else:
-            meta_desc = f"艾尔登法环{ds_label}「{title_name}」（{type_label}）。{flat_desc}"
-    meta_desc = f"{version} · {meta_desc}"[:220] if version else meta_desc[:220]
+            prefix = f"艾尔登法环{ds_label}「{title_name}」（{type_label}）。"
+    if version:
+        prefix = f"{version} · {prefix}"
+    meta_desc = _entry_meta_description(prefix, flat_desc, is_en=is_en)
 
     image_obj = detail_dict.get("image")
     og_image: str | None = None
@@ -855,7 +1214,7 @@ def _render_entry_html(
         if is_en
         else str(entry.get("disambiguation_hint") or "").strip()
     )
-    if disambig:
+    if disambig and not (dataset_id in GAME_DATASETS and entity_type == "location"):
         badges.append(f'<span class="badge">{_escape(disambig)}</span>')
     if is_dlc is True:
         badges.append(f'<span class="badge">{"Shadow of the Erdtree DLC" if is_en else "黄金树幽影 DLC"}</span>')
@@ -888,8 +1247,8 @@ def _render_entry_html(
         f'{f"<p class=edition>{_escape(version)}</p>" if version else ""}'
         f"{diff_summary_html}"
         '<div class="actions">'
-        f'<a class="btn" href="{_escape(_spa_entry_url(dataset_id, entity_id, lang))}">{"Open in Interactive App" if is_en else "在交互检索界面中打开"}</a>'
-        f"{paired_link_html}"
+        f'<a class="btn" href="{_escape(app_url)}">{"Open in Interactive App" if is_en else "在交互检索界面中打开"}</a>'
+        f"{reference_link_html}"
         "</div>"
         "</div>"
         f"{hero_img_html}"
@@ -898,7 +1257,32 @@ def _render_entry_html(
 
     section_html_parts: list[str] = []
     chapter_kinds: list[str] = []
-    guide_links = ""
+    chapter_style = ""
+
+    def add_chapter(kind: str, rendered: str, anchor: str | None = None) -> None:
+        nonlocal chapter_style
+        if not rendered:
+            return
+        if anchor and can_open:
+            href = app_url + "?" + urlencode({"anchor": anchor, "readFrom": section_id(kind)})
+            label = _chapter_label(kind, guide=guide, is_en=is_en)
+            title = f"Open in app · {label}" if is_en else f"在交互页打开「{label}」"
+            action = "Open in app" if is_en else "交互页打开"
+            link = f'<a class="chapter-open" href="{_escape(href)}" aria-label="{_escape(title)}">{action}</a>'
+            # Both card renderers own the first h2. Keep its text, ID and citation targets intact.
+            rendered = rendered.replace("<h2", link + "<h2", 1)
+            chapter_style = _CHAPTER_OPEN_STYLE
+        section_html_parts.append(rendered)
+        chapter_kinds.append(kind)
+
+    if passages:
+        # Each passage already opens the precise collection chapter at this entry.
+        add_chapter("topic_reading", _render_topic_passages(passages, entity_id, lang))
+    has_method_tags = False
+    if navigation:
+        catalog_html, has_method_tags = _render_catalog_navigation(navigation, edition, lang)
+        add_chapter("catalog_navigation", catalog_html, section_id("catalog_navigation"))
+    target_titles = chapter_target_titles(app, edition, entity_id, detail_dict.get("build_id"), reading, lang)
     for chapter in reading.chapters:
         kind, data = chapter.kind, chapter.data
         rendered = ""
@@ -906,40 +1290,45 @@ def _render_entry_html(
             heading = "Description" if is_en else "物品说明"
             if guide:
                 heading = "Gameplay notes" if is_en else "玩法说明"
-                guide_links = render_guide_links(
-                    detail_dict, dataset_id, lang, raw_desc, target_visible=edition.can_link,
-                )
             anchor = f' id="{EXCERPT_ID}"' if guide_links else ""
-            body = f'<p{anchor}>{_escape(raw_desc).replace(chr(10), "<br />")}</p>'
+            body = (_structured_guide_text(guide_parts, anchor) if guide_parts
+                    else f'<p{anchor}>{_escape(display_desc).replace(chr(10), "<br />")}</p>')
             rendered = _chapter_card(kind, heading, body)
         elif kind == "dataset_diff":
-            rendered = _render_projected_diff(data, dataset_id, lang)
+            rendered = _render_projected_diff(data, dataset_id, lang, reference_path=reference_path)
         elif kind in ("weapon", "armor", "spell", "equipment"):
             rendered = _render_stats_section(kind, data, lang)
         elif kind == "acquisition":
-            rendered = _render_acquisition_section(data, lang)
+            rendered = _render_acquisition_section(
+                data, lang, has_tags=has_method_tags, dataset_id=dataset_id, target_titles=target_titles,
+            )
         elif kind == "skill":
             rendered = _render_skill_section(data, dataset_id, lang)
         elif kind == "relationship_summary":
-            rendered = _render_relationships_section(data, dataset_id, lang)
+            rendered = _render_relationships_section(data, dataset_id, lang, target_titles=target_titles)
         elif kind == "starting_class":
-            rendered = _render_starting_class_section(data, dataset_id, lang)
+            rendered = _render_starting_class_section(
+                data, dataset_id, lang, visible=edition.entry_visible if can_open else None,
+            )
         elif kind == "mechanic":
             rendered = _render_mechanic_section(data, dataset_id, lang)
-        if rendered:
-            section_html_parts.append(rendered)
-            chapter_kinds.append(kind)
+        target = interactive_chapter_id(chapter, guide=guide, detail_kind=entry.get("detail_kind"))
+        if kind == "overview" and guide:
+            if not has_guide_overview:
+                target = None
+            elif guide_links:
+                target = EXCERPT_ID
+        add_chapter(kind, rendered, target)
     if guide_links:
-        section_html_parts.append(guide_links)
-        chapter_kinds.append("guide_links")
+        add_chapter("guide_links", guide_links, section_id("guide_links"))
     if citations:
         links = []
         for ref in citations:
             link_label = " · ".join(filter(None, (ref["name"], ref.get("version"))))
             links.append(f'<li><a rel="noreferrer" href="{_escape(ref["url"])}">{_escape(link_label)}</a></li>')
-        section_html_parts.append(_chapter_card("evidence", "Sources" if is_en else "资料来源", f'<ul>{"".join(links)}</ul>'))
-        chapter_kinds.append("evidence")
-    directory = _chapter_links(chapter_kinds, _entry_path(dataset_id, entity_id, lang), is_en=is_en)
+        sources = _chapter_card("evidence", "Sources" if is_en else "资料来源", f'<ul>{"".join(links)}</ul>')
+        add_chapter("evidence", sources, section_id("evidence") if has_guide_overview else None)
+    directory = _chapter_links(chapter_kinds, _entry_path(dataset_id, entity_id, lang), is_en=is_en, guide=guide)
 
     json_ld = {
         "@context": "https://schema.org",
@@ -981,7 +1370,7 @@ def _render_entry_html(
         body_html=hero_html + directory + "".join(section_html_parts),
         og_image=og_image,
         json_ld=json_ld,
-        extra_head=GUIDE_LINK_STYLE if guide_links else "",
+        extra_head=chapter_style + (_GUIDE_TEXT_STYLE if guide_parts else "") + (GUIDE_LINK_STYLE if guide_links else ""),
         catalogs=catalogs,
     )
 
@@ -1018,7 +1407,7 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
             offset=offset,
             limit=limit,
         )
-        result = catalog.browse(query_obj)
+        result = browse_titles(catalog, query_obj) if names_only(catalog, dataset_id) else catalog.browse(query_obj)
         rows = result.get("items") or []
         items = [
             row for row in rows if displayable_record(row) and row.get("id")
@@ -1061,9 +1450,8 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
         if page < total_pages:
             extra_head_parts.append(f'<link rel="next" href="{_escape(base_url + _page_href(page + 1))}" />')
 
-        count = f" ({total})" if total is not None else ""
         filter_links = [
-            f'<a class="badge" href="{_escape(_with_lang(raw_catalog_path, active_lang))}">{"All" if is_en else "全部"}{count}</a>',
+            f'<a class="badge" href="{_escape(_with_lang(raw_catalog_path, active_lang))}">{"All" if is_en else "全部"}</a>',
         ]
         filter_types = ("weapon", "armor", "talisman", "sorcery", "incantation", "ash_of_war",
                         "spirit_ash", "boss", "character", "class")
@@ -1098,6 +1486,8 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
                 else str(item.get("disambiguation_hint") or "").strip()
             )
             sub_span = f' <span class="muted">{_escape(secondary)}</span>' if secondary else ""
+            if dataset_id in GAME_DATASETS and item.get("type") == "location":
+                hint_text = ""
             hint_span = f' <span class="muted">· {_escape(hint_text)}</span>' if hint_text else ""
             path = _entry_path(dataset_id, eid, active_lang) if has_detail and edition.can_link(eid) else None
             links.append((primary, path))
@@ -1113,9 +1503,8 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
         if page > 1:
             pager_parts.append(f'<a class="btn btn-secondary" href="{_escape(_page_href(page - 1))}">{"Previous" if is_en else "上一页"}</a>')
         if total is not None:
-            pager_parts.append(
-                f'<span class="muted">{f"Page {page} / {total_pages} ({total} entries)" if is_en else f"第 {page} / {total_pages} 页（共 {total} 条）"}</span>'
-            )
+            progress = f"Page {page} / {total_pages}" if is_en else f"第 {page} / {total_pages} 页"
+            pager_parts.append(f'<span class="muted">{progress}</span>')
         if page < total_pages:
             pager_parts.append(f'<a class="btn btn-secondary" href="{_escape(_page_href(page + 1))}">{"Next" if is_en else "下一页"}</a>')
 
@@ -1135,10 +1524,12 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
         if version:
             intro += " · " + version
         desc = f"{heading} · {intro} · {suffix}"
+        visible_intro = intro if total is None else version
+        intro_html = f'<p class="muted">{_escape(visible_intro)}</p>' if visible_intro else ""
         body = (
             '<section class="card">'
             f"<h1>{_escape(heading)}</h1>"
-            f'<p class="muted">{_escape(intro)}</p>'
+            f"{intro_html}"
             f'<div class="badges">{"".join(filter_links)}</div>'
             "</section>"
             f'<section class="card"><ul class="list">{"".join(rows_html)}</ul>'
@@ -1219,6 +1610,7 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
                 detail_dict["image"] = image.model_dump(mode="json")
         html_doc = _render_entry_html(
             detail_dict=detail_dict,
+            app=request.app,
             catalogs=getattr(request.app.state, "public_catalogs", ()),
             dataset_id=dataset_id,
             base_url=base_url,

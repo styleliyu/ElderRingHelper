@@ -1,4 +1,4 @@
-"""Local-only, read-time repair of same-flag vanilla reward collisions.
+"""Local-only, read-time repair of vanilla acquisition collisions and methods.
 
 The stored er-ap row identifies a product and an approximate area. The P10
 award independently identifies its recipient and slot. Neither names a boss.
@@ -7,14 +7,17 @@ Unmodified rows remain available to offline audits and other datasets.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import dataclass
+import csv
+from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import re
 import sqlite3
 from typing import TYPE_CHECKING, Any
 
+from elden_rag.storage.acquisition_labels import LocationLabels, labels_for_methods
 from elden_rag.storage.map_routes import _geography_sources, _local_record, acquisition_evidence
 from elden_rag.storage.overlay import canonical_json, file_identity, sha256_text
 
@@ -29,6 +32,8 @@ _MAP_LOTS = "65b51392ec892ba10980aa7c78f1d9a28120b89e56973626a093a2405870904b"
 # use, revision and original version. No dump or source path is needed.
 _REGULATION = "def49fe2519e9b1dd7e95ed65b8a8ff5d4ae44182df7e1c2639aeed16b7d4bc5"
 _LOCATION = "3fd38b9e995a9dfe453dfb8717fb2103cf83075f259dd3afec0ca6342b629772"
+_SHOPS = "d237017688b8915a7c6ddd091eda4b0b52b1c68b9953d0b72c2156a05ecd8c17"
+_MERCHANTS = "68ef2cf3fae64de712467affcb7fe72ce8d5ebf3440f58d5957ab5b675174256"
 _REWARD = "77391c7b32ab0b50297759b9517716d11a65d863b0e41e8c47fc96b2d4a806a5"
 _SLOTS = "b41d5d4d9dc8c65b3bca72ed87eb0a4c77d9bdc4cf320f3b6788b17c80ad795d"
 _GEOGRAPHY = "f7949bfa234972c37cc456fc05eb57264aa9c64eb84290d77dcc25ba42d99e93"
@@ -51,6 +56,32 @@ _BINDINGS = frozenset({
     "6f42867944ad02e036e1bdd827139e497e799554525c27cdd8034e59c01d88f1",
 })
 _EMPTY = ("source_entity_id", "requirements", "prerequisites", "earliest_stage", "is_repeatable")
+# Audited against shop_open_ranges and merchant_shops at b8173e6. Each digest
+# covers every acquisition of the affected item plus both records of the
+# same-flag control offer, ordered by acquisition ID, excluding only build_id.
+# The two incantations have independent cathedral offers. The 500-rune kit belongs
+# to a different menu from the 300-rune kit. Keep all bare P10 evidence.
+_SHOP_REVIEWS = (
+    ("er:goods:7001", "7770456", ("900001", "900011", "900021", "900031"), "100901:er:goods:8000",
+     "c9b79debb87764c78d3625a881c99bec4e8cc1fdd9051c385549f3ba1d9d57e3"),
+    ("er:goods:7020", "7770458", ("900003", "900013", "900023", "900033"), "100903:er:goods:920",
+     "b53b7225b19c7dd65ca756c44c669c95085e509047d9769f5b6bc6d806b7deff"),
+    ("er:goods:8500", "7770013", ("101879",), "100501:er:goods:8500",
+     "462a2aa838d6861ebf765125d2a096ec5f4727692dbb3e19ab4e9db0b40a664d"),
+)
+# The six stock flags select complete product histories, including the bare
+# P10 rows and independent offers. A flag alone cannot locate a menu.
+_COMMUNION_FLAGS = ("190000", "190020", "190040", "290500", "290750", "290760")
+_COMMUNION_HISTORY = "8290f6a248507d115881534227a70d382bce95e466e30a3ed82505f68cf09b87"
+_COMMUNION_SITES = {
+    "601016000": ("m60_48_36", "Cathedral of Dragon Communion", "Caelid"),
+    "601006000": ("m60_41_35", "Church of Dragon Communion", "Limgrave"),
+}
+_MENU_TABLES = {
+    "shop_rows.tsv": "307b7703b5e7e372d0335d4a63a1e62480d97b10cdf984d6d63190161a3dc641",
+    "shop_open_ranges.tsv": "64adea5273afe5c1a5dd07cb9028f1b8c6c26a671b888bdb43338884565404d9",
+    "merchant_shops.tsv": "7e1684d42f6355aa10ed662bf20eec80ec65eccb33f1d552d6c8dd37299502c1",
+}
 _Row = dict[str, Any]
 
 
@@ -61,14 +92,49 @@ class AcquisitionRepairs:
     by_id: dict[str, _Row]
     by_entity: dict[str, tuple[_Row, ...]]
     _originals: dict[str, _Row]
+    removed_merchant_regions: frozenset[tuple[str, str]] = frozenset()
+    method_updates: dict[str, _Row] = field(default_factory=dict)
+    merchant_updates: dict[str, _Row] = field(default_factory=dict)
+    menu_sellers: dict[str, tuple[str, str, str]] = field(default_factory=dict)
+    withheld_pickups: dict[str, tuple[str, str]] = field(default_factory=dict)
+    withheld_merchant_places: frozenset[str] = frozenset()
+    location_labels: LocationLabels = field(default_factory=dict)
+    npc_events: dict[str, _Row] = field(default_factory=dict)
+
+    def seller_for_label(self, row: Mapping[str, Any]) -> str | None:
+        """Disambiguate an existing vendor name without adding a location or a price."""
+        slot = row.get("local_param_row_id")
+        offer = self.menu_sellers.get(slot) if isinstance(slot, str) else None
+        if not offer or row.get("acquisition_type") != "merchant":
+            return None
+        member, flag, name = offer
+        if (row.get("entity_id") != member or row.get("source_flag_id") != flag
+                or row.get("acquisition_id") != f"er-ap:{row.get('source_record_id')}:{slot}:{member}"):
+            return None
+        place = row.get("location")
+        if isinstance(place, str) and place.rsplit(" - ", 1)[-1] == "from " + name:
+            return name
+        return None
+
+    def original(self, row: _Row) -> _Row:
+        """Keep the original evidence available for independent checks."""
+        key = row.get("acquisition_id")
+        if self.method_updates.get(key) == row or self.merchant_updates.get(key) == row:
+            return deepcopy(self._originals[key])
+        return row
 
     def project(self, row: _Row) -> _Row:
         """Preserve the columns of both the decoded and narrow retrieval views."""
         key = row.get("acquisition_id")
+        if key in self.withheld_pickups and row.get("acquisition_type") == "pickup":
+            # "unknown" is itself searchable. Withdrawing a claim must not create a new match.
+            return {**row, "acquisition_type": None}
+        if key in self.withheld_merchant_places:
+            return {**row, **{field: None for field in ("region", "region_zh", "location", "location_zh") if field in row}}
         original = self._originals.get(key)
         if not original or not row.get("entity_id") or not row.items() <= original.items():
             return row
-        updated = self.replacements[key]
+        updated = self.method_updates.get(key) or self.merchant_updates.get(key) or self.replacements[key]
         return {field: deepcopy(updated[field]) for field in row}
 
 
@@ -111,6 +177,44 @@ def _digest(ref: object) -> str:
     return sha256_text(canonical_json(ref))
 
 
+# The child pickup cites the disputed AP itself. Its independently anchored
+# chest and the other family's valid parent/child pair must survive.
+_WITHDRAW_PICKUPS = (
+    "er-ap:7900245:1039530050:er:goods:4660",
+    "er-ap:7773538:2049430500:er:goods:2003310",
+    "p10-event:pickup:2049430500:2049430501:1:er:goods:10106",
+)
+_REVIEWED_PICKUPS = (*_WITHDRAW_PICKUPS, "er-ap:7772748:1039530050:er:goods:4660",
+                     "p10-event:pickup:1039530050:1039530051:1:er:goods:4670")
+_PICKUP_ROWS = "571718afaba6a5448c149e04aa1ab7227e80535f9df71513dac2f5b6c469436e"
+_PICKUP_FILTERS = "fe26aee0f4d73856e2174fed7f3fe320766c41d880a4779245d268be173f1d2e"
+
+
+def _withdrawn_pickups(
+    repo: ReadOnlyRepository, other: ReadOnlyRepository, *, filters_only: bool,
+) -> dict[str, tuple[str, str]]:
+    """Both callers have checked _pair. The public path compares only IDs and existing filter values."""
+    columns = ("acquisition_id,entity_id,region,acquisition_type,local_param_row_id,source_flag_id,source_record_id"
+               if filters_only else "*")
+    placeholders = ",".join("?" for _ in _REVIEWED_PICKUPS)
+
+    def read(reader: ReadOnlyRepository) -> list[dict]:
+        rows = reader._ro_conn().execute(f"""
+            SELECT {columns} FROM main.acquisitions WHERE build_id=? AND acquisition_id IN ({placeholders})
+            ORDER BY acquisition_id
+        """, (reader.build_id, *_REVIEWED_PICKUPS))
+        return [{k: row[k] for k in row.keys() if k != "build_id"} for row in rows]
+
+    try:
+        rows = read(repo)
+        if _digest(rows) != (_PICKUP_FILTERS if filters_only else _PICKUP_ROWS) or rows != read(other):
+            return {}
+        return {r["acquisition_id"]: (r["entity_id"], r["region"] or "") for r in rows
+                if r["acquisition_id"] in _WITHDRAW_PICKUPS}
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, sqlite3.Error):
+        return {}
+
+
 def _unavailable_exchanges(repo: ReadOnlyRepository, other: ReadOnlyRepository) -> frozenset[str]:
     # Do not consult excluded_acquisition_ids here. That property would ask
     # the active request for the same plan while it is still being built.
@@ -137,13 +241,52 @@ def _registered(db: sqlite3.Connection, build: str) -> set[str]:
     registered = set()
     for row in db.execute("""
         SELECT source_key,source_id,kind,path,revision,captured_at,game_version,license,usage_restrictions
-        FROM main.sources WHERE build_id=? AND kind='fact' AND dataset IS NULL AND source_key IN (?,?,?,?)
-    """, (build, _REGULATION, _LOCATION, _REWARD, _SLOTS)):
+        FROM main.sources WHERE build_id=? AND kind='fact' AND dataset IS NULL AND source_key IN (?,?,?,?,?,?)
+    """, (build, _REGULATION, _LOCATION, _REWARD, _SLOTS, _SHOPS, _MERCHANTS)):
         ref = dict(row)
         key = ref.pop("source_key")
         if key == _digest(ref) and _local_record(ref):
             registered.add(key)
     return registered
+
+
+def _shop_group(repo: ReadOnlyRepository, member: str, record: str, control: str) -> list[_Row]:
+    rows = []
+    for raw in repo._ro_conn().execute("""
+        SELECT * FROM main.acquisitions WHERE build_id=? AND (entity_id=? OR acquisition_id IN (?,?))
+        ORDER BY acquisition_id
+    """, (repo.build_id, member, f"er-ap:{record}:{control}", f"p10-shop:{control}")):
+        row = repo._decode_row("acquisitions", raw)
+        row.pop("build_id")
+        rows.append(row)
+    return rows
+
+
+def _misplaced_shops(
+    repo: ReadOnlyRepository, other: ReadOnlyRepository, names: dict[str, str],
+) -> tuple[set[str], frozenset[tuple[str, str]]]:
+    hidden: set[str] = set()
+    missing: set[tuple[str, str]] = set()
+    if not all({_REGULATION, _LOCATION, _SHOPS} <= _registered(r._ro_conn(), r.build_id) for r in (repo, other)):
+        return hidden, frozenset()
+    for member, record, slots, control, expected in _SHOP_REVIEWS:
+        if member not in names or control.partition(":")[2] not in names:
+            continue
+        rows = _shop_group(repo, member, record, control)
+        if (_digest(rows) != expected or _digest(_shop_group(other, member, record, control)) != expected
+                or not all(acquisition_evidence(row) for row in rows)):
+            continue
+        rejected = {f"er-ap:{record}:{slot}:{member}" for slot in slots}
+        # All three retain a separate merchant offer. Only remove a region
+        # when the last merchant row supporting that item there disappeared.
+        offers = {r["acquisition_id"]: r["region"] for r in rows
+                  if r["entity_id"] == member and r["acquisition_type"] == "merchant" and r["region"]}
+        retained = {region for key, region in offers.items() if key not in rejected}
+        if not retained or not rejected <= offers.keys():
+            continue
+        hidden.update(rejected)
+        missing.update((member, region) for region in set(offers.values()) - retained)
+    return hidden, frozenset(missing)
 
 
 def _awards(repo: ReadOnlyRepository) -> dict[str, _Row]:
@@ -245,7 +388,111 @@ def _reference(detail: ReadOnlyRepository, region: str, reference: str) -> str |
     return None
 
 
+def merchant_inputs() -> tuple[Path, ...]:
+    from elden_rag.storage.map_grace_snapshot import _DIR, _ROOT
+
+    return tuple(_ROOT / _DIR / name for name in _MENU_TABLES)
+
+
+def _menu_table(path: Path) -> list[dict[str, str]]:
+    from elden_rag.storage.map_points import _file
+
+    raw = _file(path, _MENU_TABLES[path.name]).decode("utf-8")
+    lines = (line for line in raw.splitlines() if line and not line.startswith("#"))
+    return list(csv.DictReader(lines, delimiter="\t", strict=True))
+
+
+def _communion_history(repo: ReadOnlyRepository, members: set[str]) -> list[_Row]:
+    rows = []
+    params = ",".join("?" for _ in members)
+    for raw in repo._ro_conn().execute(f"""
+        SELECT * FROM main.acquisitions WHERE build_id=? AND entity_id IN ({params})
+    """, (repo.build_id, *members)):
+        row = repo._decode_row("acquisitions", raw)
+        row.pop("build_id")
+        rows.append(row)
+    return sorted(rows, key=lambda row: row["acquisition_id"])
+
+
+@dataclass(slots=True)
+class _MenuReview:
+    updates: dict[str, tuple[_Row, _Row]] = field(default_factory=dict)
+    removed: set[tuple[str, str]] = field(default_factory=set)
+    sellers: dict[str, tuple[str, str, str]] = field(default_factory=dict)
+
+
+def _communion_updates(
+    repo: ReadOnlyRepository, other: ReadOnlyRepository, detail: ReadOnlyRepository, names: dict[str, str],
+) -> _MenuReview:
+    required = {_REGULATION, _LOCATION, _SHOPS, _MERCHANTS}
+    if not all(required <= _registered(r._ro_conn(), r.build_id) for r in (repo, other)):
+        return _MenuReview()
+    try:
+        stock, ranges, sellers = map(_menu_table, merchant_inputs())
+    except (OSError, ValueError, RuntimeError, csv.Error):
+        return _MenuReview()
+    slots = {s["row_id"]: s for s in stock if s["stock_flag"] in _COMMUNION_FLAGS}
+    members = {"er:goods:" + s["equip_id"] for s in slots.values() if s["equip_type"] == "3"}
+    rows = _communion_history(repo, members)
+    if (_digest(rows) != _COMMUNION_HISTORY or _digest(_communion_history(other, members)) != _COMMUNION_HISTORY
+            or not all(acquisition_evidence(row) for row in rows)):
+        return _MenuReview()
+    vendors = defaultdict(list)
+    for seller in sellers:
+        vendors[seller["row_id"]].append(seller)
+    # Existing direct offers can share an English name with a differently translated landmark.
+    review = _MenuReview()
+    dragon_talks = {m["talk_ids"] for m in ranges if m["opener"] == "OpenDragonCommunionShop"}
+    for offer in stock:
+        slot = offer["row_id"]
+        if offer["equip_type"] != "3" or len(vendors.get(slot, ())) != 1:
+            continue
+        vendor = vendors[slot][0]
+        if "t" + vendor["talk_id"] not in dragon_talks:
+            continue
+        member = "er:goods:" + offer["equip_id"]
+        menus = [m for m in ranges if int(m["begin"]) <= int(slot) <= int(m["end"])]
+        if (len(menus) == 1 and menus[0]["opener"] == "OpenDragonCommunionShop"
+                and menus[0]["talk_ids"] == "t" + vendor["talk_id"]
+                and names.get(member) == offer["item_name"]
+                and names.get("er:npc:" + vendor["npc_name_id"]) == vendor["merchant_name"]):
+            review.sellers[slot] = (member, offer["stock_flag"], vendor["merchant_name"])
+    both_sites = all(_reference(detail, region, "at " + name) for _, name, region in _COMMUNION_SITES.values())
+    for row in rows:
+        if row["source_flag_id"] not in _COMMUNION_FLAGS:
+            continue
+        slot, member = row["local_param_row_id"], row["entity_id"]
+        offer = slots.get(slot)
+        if (not offer or offer["stock_flag"] != row["source_flag_id"] or offer["equip_type"] != "3"
+                or member != "er:goods:" + offer["equip_id"] or names.get(member) != offer["item_name"]):
+            return _MenuReview()
+        menus = [m for m in ranges if int(m["begin"]) <= int(slot) <= int(m["end"])]
+        original = {**row, "build_id": repo.build_id}
+        if not menus and not vendors[slot] and not offer["region"] and offer["region_source"] == "block_unknown":
+            # The AP hub is a fallback. Keep each menu and its cost identity, without a geographic claim.
+            updated = {**original, "region": None, "location": None}
+        elif len(menus) == len(vendors[slot]) == 1:
+            vendor = vendors[slot][0]
+            site = _COMMUNION_SITES.get(vendor["talk_id"])
+            if not site or slot not in review.sellers or (vendor["map_id"], vendor["merchant_name"]) != site[:2]:
+                return _MenuReview()
+            if not both_sites:
+                continue
+            updated = {
+                **original, "region": site[2], "location": "from " + vendor["merchant_name"],
+                "verification_status": "verified_item_id_with_derived_region",
+            }
+        else:
+            return _MenuReview()
+        review.updates[row["acquisition_id"]] = original, updated
+    review.removed = {(old["entity_id"], old["region"]) for old, _ in review.updates.values()}
+    review.removed.difference_update((r["entity_id"], r["region"]) for r in rows if r["acquisition_id"] not in review.updates)
+    return review
+
+
 def _matches(repo: ReadOnlyRepository, other: ReadOnlyRepository, detail: ReadOnlyRepository) -> AcquisitionRepairs | None:
+    from elden_rag.storage.acquisition_methods import verified_methods
+
     unavailable = _unavailable_exchanges(repo, other)
     peer = _awards(other)
     awards = {}
@@ -298,10 +545,21 @@ def _matches(repo: ReadOnlyRepository, other: ReadOnlyRepository, detail: ReadOn
         }
         replacements[key] = by_id[new_id] = new
         by_entity[member] = (new,)
-    if not replacements:
+    shops, removed_regions = _misplaced_shops(repo, other, names)
+    menu = _communion_updates(repo, other, detail, names)
+    merchants = menu.updates
+    methods, npc_events = verified_methods(repo, other)
+    withdrawn = _withdrawn_pickups(repo, other, filters_only=False)
+    if not replacements and not shops and not methods and not merchants and not withdrawn:
         return None
-    return AcquisitionRepairs(replacements, frozenset(replacements), by_id, by_entity,
-                              {key: awards[key] for key in replacements})
+    originals = {key: awards[key] for key in replacements}
+    originals.update({key: raw for key, (raw, _) in methods.items()})
+    originals.update({key: raw for key, (raw, _) in merchants.items()})
+    return AcquisitionRepairs(replacements, frozenset(replacements).union(shops, withdrawn), by_id, by_entity,
+                              originals, removed_regions | menu.removed, {key: new for key, (_, new) in methods.items()},
+                              {key: new for key, (_, new) in merchants.items()}, menu.sellers,
+                              withheld_pickups=withdrawn, location_labels=labels_for_methods(methods),
+                              npc_events=npc_events)
 
 
 def acquisition_repairs(repo: ReadOnlyRepository, counterpart: ReadOnlyRepository) -> AcquisitionRepairs | None:

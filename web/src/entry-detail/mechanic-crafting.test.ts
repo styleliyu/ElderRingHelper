@@ -45,10 +45,16 @@ function product() {
 afterEach(() => setLocale("zh", false));
 
 describe("local crafting evidence", () => {
-  it("points all four examples at sections rendered by the entry directory", () => {
+  it("points all five examples at sections rendered by the entry directory", () => {
+    const bottle = item(9510, "consumable", "items.unresolved");
+    bottle.entry.description = "制作调香类道具所需的容器";
+    bottle.sections[0]!.data!.description = bottle.entry.description;
+    expect(craftingEvidence(bottle)).toBeUndefined();
+    bottle.sections[0]!.source_refs.push(ref("local_game_zh_text", build));
+    expect(craftingEvidence(bottle)?.note).toBe("调制香药需要空调香瓶，使用香药后可再用。");
     const pages = [
       product().detail, item(8500, "item", "items.tools.crafting"), item(9300, "item", "items.cookbooks"),
-      item(9500, "consumable", "items.tools.pots"),
+      item(9500, "consumable", "items.tools.pots"), bottle,
     ];
     expect(craftingExamples).toEqual(pages.map(page => page.entry.entity_id));
     for (const detail of pages) {

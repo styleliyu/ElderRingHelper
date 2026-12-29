@@ -21,16 +21,14 @@ export function compactSwitcher(groups: GroupElements[], show: (id?: string) => 
   next.id = "multi-next";
   controls.append(previous, select, next);
 
-  function update(selected: string | undefined, total?: number): void {
-    const everything = t("全部资料库", "All datasets");
-    all.text = total === undefined ? everything : `${everything} · ${total}`;
+  function update(selected: string | undefined): void {
     groups.forEach((group, index) => {
       const status = group.tabCount.textContent;
       const label = status ? `${status} · ${group.name}` : group.name;
       if (choices[index]!.text !== label) choices[index]!.text = label;
     });
     select.value = selected ?? "";
-    select.title = select.selectedOptions[0]?.text ?? everything;
+    select.title = select.selectedOptions[0]?.text ?? all.text;
     previous.setAttribute("aria-label", t(`查看上一组，${neighbor(-1).text}`, `Previous group, ${neighbor(-1).text}`));
     next.setAttribute("aria-label", t(`查看下一组，${neighbor(1).text}`, `Next group, ${neighbor(1).text}`));
   }
@@ -110,15 +108,18 @@ export function renderCoverage(
   const known = groups.filter(group => group.total !== undefined);
   const pending = groups.some(group => group.section.dataset.status === "loading");
   const hasHits = known.some(group => group.total);
+  const related = known.filter(group => group.total === 0 && group.body.querySelector(".multi-related"));
+  const focusedRelated = focus && related.includes(focus);
+  const relatedHint = t("只找到可能相关的词条，请核对。", "Only possible matches found. Please check them.");
   const issues = groups.filter(group =>
     ["missing-icons", "skipped", "error", "stale", "unavailable"].includes(group.section.dataset.status ?? ""));
   const expanded = host.querySelector("details")?.open;
   host.replaceChildren();
-  if ((focus?.total === 0 || focusedMissing) && hasHits) {
-    if (!focusedMissing) host.append(node("span", "", t("本库没有匹配项。", "No matches here.")));
+  if ((focus?.total === 0 || focusedMissing) && (hasHits || (!pending && related.length && !focusedRelated))) {
+    if (!focusedMissing) host.append(node("span", "", focusedRelated ? relatedHint : t("本库没有匹配项。", "No matches here.")));
     host.append(button("button button--quiet", t("查看全部资料库", "View all datasets"), () => show()));
   } else if (!focusedMissing && !pending && known.length && !hasHits) {
-    host.append(node("span", "", t("已查资料库中没有匹配项。", "No matches in the datasets searched.")),
+    host.append(node("span", "", related.length ? relatedHint : t("已查资料库中没有匹配项。", "No matches in the datasets searched.")),
       button("button button--quiet", t("清除筛选", "Clear filters"), clear));
   }
   if (!issues.length) return;

@@ -197,18 +197,28 @@ def _guide_source(directory: Path, name: str, version: str, cards: dict[str, Mod
                 captured_at=manifest.captured_at.isoformat(), manifest_sha256=guide.digest)
 
 
+def verified_guide_cards(
+    selection: Selection, detail: DetailReadOnlyRepository, images: EntryImageStore | None, articles: dict,
+) -> tuple[dict[str, ModItem], dict]:
+    """Verify the same card, image and source bindings for inventory and reading audits."""
+    owner = selection.publication.identity
+    if not selection.items_sha:
+        raise ValueError("missing_guide_digest")
+    cards = read_mod_items(
+        atlas.regular(selection.root.parent / "mod-items.json"), digest=selection.items_sha, dataset=selection.name,
+        edition=owner.release, rag_build=selection.rag, detail_build=selection.detail,
+        article_ids=articles, images=images,
+    )
+    if cards.keys() != articles.keys():
+        raise ValueError("incomplete_cards")
+    check_mod_sources(cards, owner, detail)
+    return cards, _guide_source(selection.root.parent, owner.dataset, owner.release, cards)
+
+
 def _cards(selection: Selection, detail: DetailReadOnlyRepository, images: EntryImageStore | None,
            routes: Routes) -> dict:
     owner = selection.publication.identity
-    cards = read_mod_items(
-        selection.root.parent / "mod-items.json", digest=selection.items_sha, dataset=selection.name,
-        edition=owner.release, rag_build=selection.rag, detail_build=selection.detail,
-        article_ids=routes.articles, images=images,
-    )
-    if cards.keys() != routes.articles.keys():
-        raise ValueError("incomplete_cards")
-    check_mod_sources(cards, owner, detail)
-    declaration = _guide_source(selection.root.parent, owner.dataset, owner.release, cards)
+    cards, declaration = verified_guide_cards(selection, detail, images, routes.articles)
     sources = {}
     for eid, card in cards.items():
         refs = [dict(url=s.url, revision=s.revision) for s in card.sources]

@@ -34,10 +34,11 @@ def _editorial_order() -> tuple[Collection, ...]:
     try:
         from elden_rag.application.topic_legendaries import LEGENDARIES
         from elden_rag.application.topic_motifs import MOTIFS
+        from elden_rag.application.topic_playstyles import PLAYSTYLES
     except ImportError as exc:
         raise RuntimeError("collection source unavailable") from exc
 
-    return (*LEGENDARIES, *MOTIFS)
+    return (*LEGENDARIES, *MOTIFS, *PLAYSTYLES)
 
 
 def _labels(*values: str) -> bool:
@@ -65,24 +66,41 @@ def _valid(card: Collection, catalog: CatalogService) -> bool:
     return not card.target or card.target == len(seen)
 
 
-def read_collections(catalog: CatalogService) -> tuple[Collection, ...]:
+def _mentions(card: Collection, article: str) -> bool:
+    return (type(card) is Collection and type(card.slug) is str and type(card.chapters) is tuple
+            and any(type(part) is Chapter and type(part.entries) is tuple and article in part.entries
+                    for part in card.chapters))
+
+
+def has_collection_candidate(article: str) -> bool:
+    """Skip the database identity checks for articles absent from the editorial lists."""
+    return any(_mentions(card, article) for card in _editorial_order())
+
+
+def read_collections(catalog: CatalogService, *, article: str | None = None) -> tuple[Collection, ...]:
     manifest = catalog.repository.manifest
     if (getattr(catalog, "_closed", False)
             or not all(_local_record(record) for record in (manifest, manifest["options"], manifest["rag_baseline"]))):
         raise ValueError("inactive topic catalogue")
-    # A withdrawal must take effect on the next read, even for an already mounted build.
+    authored = _editorial_order()
+    # A slug belongs to the first valid card, even if only a later duplicate mentions this article.
+    slugs = None if article is None else {card.slug for card in authored if _mentions(card, article)}
     cards: dict[str, Collection] = {}
-    for card in _editorial_order():
+    for card in authored:
+        if slugs is not None and (
+            type(card) is not Collection or type(card.slug) is not str or card.slug not in slugs
+        ):
+            continue
         if _valid(card, catalog):
             cards.setdefault(card.slug, card)
-    return tuple(cards.values())
+    return tuple(card for card in cards.values() if article is None or _mentions(card, article))
 
 
 def read_listed_collections(
-    catalog: CatalogService, listed: Callable[[str, dict[str, Any]], bool],
+    catalog: CatalogService, listed: Callable[[str, dict[str, Any]], bool], *, article: str | None = None,
 ) -> tuple[Collection, ...]:
     """Check article identities in one batch. A missing chapter member hides the entire list."""
-    cards = read_collections(catalog)
+    cards = read_collections(catalog, article=article)
     ids = dict.fromkeys(eid for card in cards for chapter in card.chapters for eid in chapter.entries)
     if not ids:
         return ()
@@ -96,22 +114,42 @@ def read_listed_collections(
     ))
 
 
+def has_item_routes(card: Collection) -> bool:
+    from .topic_motifs import MOTIFS
+    from .topic_playstyles import PLAYSTYLES
+
+    return card.target > 0 or card in PLAYSTYLES or card in MOTIFS
+
+
 def _visible_records(
-    detail: EntryDetail, eid: str, build: str, evidence: dict[str, str],
+    detail: EntryDetail, eid: str, build: str, evidence: dict[str, str], *,
+    editorial: bool, members: tuple[str, ...], withheld: set[str],
 ) -> tuple[CollectionRecord, ...]:
     if (detail.build_id != build or detail.profile != Profile.LOCAL_FULL.value or detail.status != "found"
             or detail.entry.entity_id != eid or detail.entry.availability != "available"
             or len(detail.sections) != 1 or detail.sections[0].kind != "acquisition"):
         raise ValueError("unbound collection item")
     section = detail.sections[0]
-    if section.availability == "no_data" and section.data is None:
+    if section.data is None and (section.availability == "no_data"
+                                 or editorial and section.availability == "not_applicable"):
         return ()
-    if section.availability != "available" or not section.data or not section.data.records:
+    partial = editorial and section.availability == "partial"
+    if (section.availability != "available" and not partial) or not section.data or not section.data.records:
         raise ValueError("unavailable acquisition section")
     records = []
     for row in section.data.records:
         key = row.acquisition_id
-        if (not key or not re.fullmatch(ACQUISITION_PATTERN, key) or not key.endswith(":" + eid)
+        if partial and not key and row.acquisition_type == "unknown":
+            continue
+        if key in withheld:
+            continue
+        # The article can also show other forms. Keep direct links bound to the listed form.
+        if editorial and key and any(other != eid and key.endswith(":" + other) for other in members):
+            continue
+        recipe = editorial and row.acquisition_type == "crafting" and re.fullmatch(
+            r"p10-crafting:er:recipe:[0-9]+", key or ""
+        )
+        if (not key or not re.fullmatch(ACQUISITION_PATTERN, key) or not (recipe or key.endswith(":" + eid))
                 or not _labels(key, row.acquisition_type) or not re.fullmatch(r"[a-z_]+", row.acquisition_type)
                 or evidence.pop(key, None) != row.acquisition_type
                 or any(name is not None and not _labels(name) for name in (row.region, row.region_zh))):
@@ -126,19 +164,38 @@ def read_collection_items(
     catalog: CatalogService, card: Collection, lookup: DetailLookup,
 ) -> tuple[CollectionItem, ...]:
     """Use the exact acquisition section for display. Raw rows only attest ownership and permission."""
+    editorial = not card.target and has_item_routes(card)
     repo = catalog.repository
     ids = tuple(eid for chapter in card.chapters for eid in chapter.entries)
     evidence = repo.acquisitions_for_entities(ids)
     items = []
     for eid in ids:
         methods: dict[str, str] = {}
+        withheld: set[str] = set()
         for row in evidence[eid]:
             key = row["acquisition_id"]
-            if (row["build_id"] != repo.build_id or row["entity_id"] != eid or not acquisition_evidence(row)
-                    or key in methods or key in getattr(repo, "excluded_acquisition_ids", ())):
+            if (row["build_id"] != repo.build_id or row["entity_id"] != eid or key in methods or key in withheld
+                    or key in getattr(repo, "excluded_acquisition_ids", ())):
                 raise ValueError("unbound collection evidence")
+            if editorial and row["acquisition_type"] == "unknown" and key.startswith("p10-local-replacement:"):
+                withheld.add(key)
+                continue
+            if not acquisition_evidence(row):
+                # A guide or an editorial note can inform the detail page without attesting a route.
+                if editorial and (
+                    row["acquisition_type"] == "quest_reward"
+                    and key.startswith(("er:quest-acquisition:", "p10-placement:unknown:"))
+                    or any(isinstance(ref, dict) and ref.get("source_id") == f"acquisition_review:{eid}"
+                           for ref in (row.get("source_refs") or ()))
+                ):
+                    withheld.add(key)
+                    continue
+                raise ValueError("unapproved collection evidence")
             methods[key] = row["acquisition_type"]
         detail = lookup(EntryDetailRequest(entity_id=eid, include=("acquisition",)))
-        records = _visible_records(detail, eid, repo.build_id, methods)
+        records = _visible_records(
+            detail, eid, repo.build_id, methods, editorial=editorial,
+            members=catalog.member_ids[eid], withheld=withheld,
+        )
         items.append(CollectionItem(entity_id=eid, records=records))
     return tuple(items)

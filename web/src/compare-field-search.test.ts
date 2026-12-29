@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DetailStat, EntryDetailResponse, ModItemFact } from "./api/types";
 import type { CompareSlot } from "./compare-state";
 import { renderComparisonData, type ComparisonFilterState } from "./compare-table";
@@ -74,7 +74,12 @@ it("keeps the field query usable when upgrade levels no longer allow a differenc
   render(0);
   find("防御强度");
   expect(visible()).toEqual(["Guard Boost"]);
+  const outside = document.createElement("button");
+  document.body.append(outside);
+  outside.focus();
   render(1);
+  expect(document.activeElement).toBe(outside);
+  outside.remove();
   expect(host.querySelector(".comparison-filter, .comparison-baseline")).toBeNull();
   expect(toggle().getAttribute("aria-expanded")).toBe("true");
   expect(input().value).toBe("防御强度");
@@ -104,8 +109,11 @@ it("keeps a long guide collapsed until requested, with both original labels and 
   expect(panel.hidden).toBe(true);
   expect(toggle().getAttribute("aria-controls")).toBe(panel.id);
   const initial = visible();
+  input().scrollIntoView = vi.fn();
+  toggle().scrollIntoView = vi.fn();
   toggle().click();
   expect(document.activeElement).toBe(input());
+  expect(input().scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: "nearest", behavior: "instant" });
   for (const text of ["reward", "Merchant ROUTE", "获取方式", "How to obtain"]) {
     find(text);
     expect(visible()).toEqual(["How to obtain"]);
@@ -121,9 +129,12 @@ it("keeps a long guide collapsed until requested, with both original labels and 
   escape();
   expect(visible()).toEqual(initial);
   expect(document.activeElement).toBe(input());
+  expect(input().scrollIntoView).toHaveBeenCalledOnce();
+  expect(toggle().scrollIntoView).not.toHaveBeenCalled();
   escape();
   expect(panel.hidden).toBe(true);
   expect(document.activeElement).toBe(toggle());
+  expect(toggle().scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: "nearest", behavior: "instant" });
   toggle().click();
   find("Merchant");
   toggle().click();

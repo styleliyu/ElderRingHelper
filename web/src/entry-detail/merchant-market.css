@@ -54,7 +54,6 @@
 .market-controls select { padding-right: 1.6rem; }
 .market-amount { display: flex; align-items: center; gap: .4rem; font-size: .87rem; }
 .market-amount .market-quantity { width: 4.45rem; text-align: center; }
-.market-found { text-align: end; color: var(--color-muted); font-size: .85rem; }
 .market-results { margin-top: .85rem; }
 .market-total {
   display: flex;
@@ -82,6 +81,42 @@
 .market-price, .market-take { text-align: end; }
 .market-take { font-size: .89rem; }
 .market-price { font-size: .92rem; }
+.market-other { grid-column: 1 / -1; min-width: 0; }
+.market-other summary, .market-pick, .market-back {
+  width: fit-content;
+  max-width: 100%;
+  min-height: 2.35rem;
+  padding: .45rem 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-accent-strong);
+  cursor: pointer;
+  font: 550 .89rem/1.5 var(--font-body);
+  text-align: start;
+  text-underline-offset: .2em;
+  scroll-margin-block: 4.5rem 1rem;
+}
+.market-other summary:hover, .market-pick:hover, .market-back:hover { text-decoration: underline; }
+.market-other :focus-visible, .market-back:focus-visible {
+  outline: 2px solid var(--color-accent-strong);
+  outline-offset: 2px;
+}
+.market-shelf {
+  margin: 0;
+  padding: .15rem .7rem;
+  list-style: none;
+  border-inline-start: 2px solid var(--color-line-strong);
+  background: var(--color-canvas);
+}
+.market-shelf li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  align-items: baseline;
+  gap: 0 .65rem;
+  padding-block: .12rem;
+}
+.market-shelf li + li { border-top: 1px solid var(--color-line); }
+.market-tiers { display: grid; gap: .22rem; text-align: end; color: var(--color-muted); font-size: .85rem; }
 @media (max-width: 32rem) {
   .market-lot { grid-template-columns: minmax(0, 1fr); gap: .18rem; }
   .market-price, .market-take { text-align: start; }
@@ -90,4 +125,7 @@
   .market-controls select { grid-column: 1 / -1; }
   .market-amount { grid-column: 1 / -1; }
   .market-total { flex-direction: column; }
+  .market-shelf li { grid-template-columns: minmax(0, 1fr); padding-bottom: .45rem; }
+  .market-tiers { text-align: start; }
+  .market-pick { padding-bottom: .15rem; }
 }

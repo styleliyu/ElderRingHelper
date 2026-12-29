@@ -287,6 +287,11 @@ def _resolve_region_from_geo_and_id(
             if prefix6 in _MAP_PREFIX_REGIONS:
                 return _MAP_PREFIX_REGIONS[prefix6]
 
+    # Elder's Hovel has a map marker, but WorldMapPointParam 68494200 and
+    # the 681 prefix disagree on its region. Only stronger evidence can assign it.
+    if entity_id == "er:place:6815901":
+        return None, None
+
     # Priority 3b: verified entity_id region prefix
     if num:
         if len(num) == 8 and num[:6] in _MP_ZONE_PREFIX_REGIONS:

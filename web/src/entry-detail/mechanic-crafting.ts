@@ -1,9 +1,10 @@
 import type { DetailSection, EntryDetailResponse } from "../api/types";
 import { t } from "../i18n";
 import { hasDetailContent, hasItemDescription } from "./registry";
+import { confirmsDescription } from "./mechanic-load";
 
 export const craftingExamples: readonly string[] = [
-  "er:goods:300", "er:goods:8500", "er:goods:9300", "er:goods:9500",
+  "er:goods:300", "er:goods:8500", "er:goods:9300", "er:goods:9500", "er:goods:9510",
 ];
 
 const recipeVersion = "1.17.1";
@@ -72,6 +73,9 @@ export function craftingEvidence(detail: EntryDetailResponse): { anchor: string;
   }
   if (kind === "consumable" && subcategory === "items.tools.pots" && containers.has(id)) {
     return { anchor, note: t("这是制作用的壶。制作前请确认有同类空壶。", "This is a crafting container. Check for an empty pot of this type.") };
+  }
+  if (kind === "consumable" && id === "er:goods:9510" && confirmsDescription(detail, "制作调香类道具所需的容器")) {
+    return { anchor, note: t("调制香药需要空调香瓶，使用香药后可再用。", "A Perfume Bottle can be reused after its contents are consumed.") };
   }
   if ((kind === "material" || kind === "consumable") && ingredients.has(subcategory)) {
     return { anchor, note: t("这是制作材料。不同配方需要的用量可能不同。", "This is a crafting ingredient. The quantity needed varies by recipe.") };

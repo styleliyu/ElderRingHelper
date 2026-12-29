@@ -3,16 +3,20 @@ from __future__ import annotations
 
 import re
 
+_FAMILIES = {
+    "Goods": "goods", "Weapon": "weapon", "Protector": "protector", "Accessory": "accessory",
+    "Gem": "gem", "Arts": "skill", "Npc": "npc", "Place": "place",
+}
+_TABLE = re.compile(
+    "(" + "|".join(_FAMILIES) + r")(?:Name|Caption|Info2?|Effect|Dialog)(?:_dlc0[12])?(?:\.fmg)?"
+)
+
 
 def native_text_prefix(table: str) -> str | None:
-    prefixes = set()
-    for part in table.split('+'):
-        matched = None
-        for family, prefix in {'Goods': 'goods', 'Weapon': 'weapon', 'Protector': 'protector',
-                               'Accessory': 'accessory', 'Gem': 'gem', 'Arts': 'skill', 'Npc': 'npc', 'Place': 'place'}.items():
-            if re.fullmatch(family + r'(?:Name|Caption|Info2?|Effect|Dialog)(?:_dlc0[12])?', part.removesuffix('.fmg')):
-                matched = prefix
-        if matched is None:
+    family = None
+    for part in table.split("+"):
+        match = _TABLE.fullmatch(part)
+        if not match or (family and family != match[1]):
             return None
-        prefixes.add(matched)
-    return next(iter(prefixes)) if len(prefixes) == 1 else None
+        family = match[1]
+    return _FAMILIES[family] if family else None

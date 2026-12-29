@@ -16,7 +16,7 @@ from elden_rag.application.catalog import CatalogService
 from elden_rag.application.entry_chapters import displayable_record
 from elden_rag.domain.entry_images import EntryImage
 
-from .public_read import public_read, show_media
+from .public_read import GAME_DATASETS, names_only, public_read, show_media
 from .seo_urls import listed_article
 
 _MOUNT_LOCK = Lock()
@@ -59,11 +59,13 @@ class _Entry:
 
 
 class _Index:
-    def __init__(self, app: FastAPI, catalog: CatalogService) -> None:
+    def __init__(
+        self, catalog: CatalogService, anchors: Mapping[str, tuple[tuple[str, str], ...]] | None = None,
+    ) -> None:
         self.catalog = catalog
+        self.anchors = anchors
         entries = []
         postings = defaultdict(list)
-        anchors = _loaded_names(app)
         # Use the canonical browse rows, including the primary display type of folded identities.
         for index, row in enumerate(catalog._sorted_rows):
             eid = row["id"]
@@ -81,11 +83,13 @@ class _Index:
         self.entries = tuple(entries)
         self.postings = {char: tuple(terms) for char, terms in postings.items()}
 
-    def matches(self, query: str, limit: int) -> list[tuple[int, _Entry]]:
+    def matches(self, query: str, limit: int, *, public_places: bool = False) -> list[tuple[int, _Entry]]:
         # The rarest input character narrows even a middle-of-name match.
         terms = min((self.postings.get(char, ()) for char in query), key=len)
         best: dict[int, tuple[int, bool, int, int, int]] = {}
         for value, alias, index in terms:
+            if public_places and alias and self.entries[index].type == "location":
+                continue
             position = value.find(query)
             if position < 0:
                 continue
@@ -103,21 +107,28 @@ class _CatalogCache:
     def __init__(self) -> None:
         self.lock = Lock()
         self.index: _Index | None = None
+        self.titles: _Index | None = None
 
-    def get(self, app: FastAPI, catalog: CatalogService) -> _Index:
+    def get(self, app: FastAPI, catalog: CatalogService, *, titles_only: bool) -> _Index:
         with self.lock:
-            if self.index is None or self.index.catalog is not catalog:
-                self.index = _Index(app, catalog)
+            if titles_only:
+                if self.titles is None or self.titles.catalog is not catalog:
+                    self.titles = _Index(catalog)
+                return self.titles
+            # A title lookup can precede lazy retrieval, or outlive a mounted reader.
+            anchors = _loaded_names(app) or None
+            if self.index is None or self.index.catalog is not catalog or self.index.anchors is not anchors:
+                self.index = _Index(catalog, anchors)
             return self.index
 
 
-def _index(app: FastAPI, catalog: CatalogService) -> _Index:
+def _index(app: FastAPI, catalog: CatalogService, *, titles_only: bool = False) -> _Index:
     # Mounted children can also be called directly. Both routes share one cache.
     with _MOUNT_LOCK:
         cache = getattr(app.state, "entry_suggestions", None)
         if cache is None:
             app.state.entry_suggestions = cache = _CatalogCache()
-    return cache.get(app, catalog)
+    return cache.get(app, catalog, titles_only=titles_only)
 
 
 def _item(app: FastAPI, catalog: CatalogService, entry: _Entry, *, public: bool) -> dict[str, Any]:
@@ -125,11 +136,14 @@ def _item(app: FastAPI, catalog: CatalogService, entry: _Entry, *, public: bool)
         "dataset": app.state.dataset_id, "id": entry.id, "name": entry.name,
         "name_en": entry.name_en, "type": entry.type,
     }
-    hints = getattr(catalog, "article_disambiguation", {}).get(entry.id, {})
-    if hints.get("zh"):
-        item["hint"] = hints["zh"]
-    if hints.get("en"):
-        item["hint_en"] = hints["en"]
+    if public and names_only(catalog, app.state.dataset_id):
+        return item
+    if not (public and entry.type == "location" and app.state.dataset_id in GAME_DATASETS):
+        hints = getattr(catalog, "article_disambiguation", {}).get(entry.id, {})
+        if hints.get("zh"):
+            item["hint"] = hints["zh"]
+        if hints.get("en"):
+            item["hint_en"] = hints["en"]
     images = getattr(app.state, "entry_images", None) if show_media(app.state.dataset_id, public=public) else None
     if images is not None:
         try:
@@ -171,7 +185,10 @@ def install_entry_suggestions(app: FastAPI) -> None:
                 unavailable.append(dataset)
                 continue
             try:
-                matches = _index(target, catalog).matches(query, body.limit)
+                titles_only = public and names_only(catalog, dataset)
+                matches = _index(target, catalog, titles_only=titles_only).matches(
+                    query, body.limit, public_places=public and dataset in GAME_DATASETS,
+                )
             except _DATA_ERRORS:
                 unavailable.append(dataset)
                 continue

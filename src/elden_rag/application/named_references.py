@@ -53,10 +53,10 @@ def _mention(row: MapRoute) -> tuple[str, str] | None:
             or not row.acquisition_id or not row.region or not row.location):
         return None
     if (row.acquisition_id.startswith("er-ap:") and row.region_status == "derived"
-            and row.method in ("pickup", "boss_reward", "enemy_drop")):
+            and row.method in ("pickup", "boss_reward", "enemy_drop", "chest", "quest_reward")):
         if match := _PREPOSITION.fullmatch(row.location):
             return "en", match[1]
-        if row.method == "pickup":
+        if row.method in ("pickup", "chest", "quest_reward"):
             return "en", row.location.removeprefix("treasure · ")
     if (row.method in ("boss_reward", "chest") and row.acquisition_id.startswith(f"p10-event:{row.method}:")
             and row.region_status == "unconfirmed" and row.member_id == row.entity_id):
@@ -73,6 +73,13 @@ def _attested(
             or raw.get("acquisition_type") != row.method or raw.get("region") != row.region
             or raw.get("source_entity_id") or row.acquisition_id in repo.excluded_acquisition_ids):
         return False
+    plan = active_repairs(repo)
+    if row.acquisition_id.startswith("er-ap:") and (
+        row.method in ("chest", "quest_reward") or (plan and row.acquisition_id in plan.method_updates)
+    ):
+        if not plan or plan.method_updates.get(row.acquisition_id) != raw:
+            return False
+        raw = plan.original(raw)
     sources = raw["source_refs"]
     keys = {_digest(source) for source in sources}
     lot, origin = raw.get("local_param_row_id"), raw.get("source_record_id")
@@ -85,7 +92,6 @@ def _attested(
                 or row.acquisition_id != f"er-ap:{origin}:{lot}:{row.member_id}"):
             return False
         # Corrected rows retain only the reviewed reference, never the old product header.
-        plan = active_repairs(repo)
         if plan and row.acquisition_id in plan.by_id:
             return raw == plan.by_id[row.acquisition_id] and raw.get("location") == row.location
         products = {row.name_en}

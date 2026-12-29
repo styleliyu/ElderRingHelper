@@ -1,15 +1,13 @@
 import { ApiClientError, type ApiClient } from "../api/client";
+import { button as makeButton, element } from "../dom";
 import { t } from "../i18n";
 
 export function mountRandomEntry(
   host: HTMLElement, api: ApiClient, excludeId: string | undefined,
   navigate: (id: string) => void,
 ): () => void {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "button button--secondary";
-  button.textContent = t("随机词条", "Random Entry");
-  const status = document.createElement("span");
+  const button = makeButton(t("随机词条", "Random Entry"), undefined, "button button--secondary");
+  const status = element("span");
   status.setAttribute("role", "status");
   const controller = new AbortController();
   let pending = false;

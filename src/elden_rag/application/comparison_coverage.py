@@ -50,7 +50,7 @@ def _field(item: object) -> str:
 
 
 def _parameter(field: str) -> bool:
-    if field in ("refId", "compatible_ashes"):
+    if field in ("refId", "compatible_ashes", "guardBaseRepel"):
         return True
     return field.partition("#")[0].partition(".")[0] in _PARAMETER_TABLES
 

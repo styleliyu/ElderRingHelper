@@ -208,7 +208,8 @@ export class DatasetQueries {
       if (previous && (data.build_id !== previous.data.build_id || data.next_cursor === cursor)) {
         throw new PageUnavailable();
       }
-      const facets = data.facet_scope === "strong_matches" && data.facets ? data.facets : previous?.facets;
+      const facets = data.facet_scope === "unavailable" ? {}
+        : data.facet_scope === "strong_matches" && data.facets ? data.facets : previous?.facets;
       previous = { kind: "search", data, facets };
       if (refresh && current === first) this.cache.clearSequence(key);
       this.cache.set(key + current, previous);

@@ -1,16 +1,33 @@
-import type { DetailStat, EntryDetailResponse, WeaponDetailData } from "../api/types";
+import type { DetailStat, EntryDetailResponse, SkillData, WeaponDetailData } from "../api/types";
+import type { ApiClient } from "../api/client";
+import { button } from "../dom";
 import { displayEntryNames, isEn, t } from "../i18n";
 import { entryHash } from "../router";
 import { element } from "./matrix-table";
-import { configLabel, currentConfig, type Config } from "./mechanic-configuration";
+import { configLabel, currentConfig, ruleQuery, sharedEquipmentContext, type Config } from "./mechanic-configuration";
+import { castingAttributes, castingEstimate, castingPanel, type CastingConditions } from "./workshop-casting";
+import { matrixFields } from "../api/weapon-matrix";
+import { floorDisplayedStat } from "../stat-display";
+import { workshopCatalyst } from "./workshop-catalyst";
 import { sameEdition, type MechanicOptions } from "./mechanic-connections";
-import { hasItemDescription } from "./registry";
+import { hasItemDescription, renderMechanicBody } from "./registry";
+import type { PanelHistory } from "../entry-reading";
+import { enchantmentGroup, enchantmentCount } from "../api/enchantment-medium";
+import { coatingPicker, projectCoating, spellCost, type EffectLink as Reference } from "./weapon-coating";
 import { weaponAction } from "./weapon-effects-actions";
 import { weaponMotion } from "./weapon-effects-motions";
+import { compatibleSkills } from "./skill-targets";
+import { workshopPicker } from "./workshop-picker";
+import { mountVanillaPlanner } from "./vanilla-planner";
+import { attackAttributes, attackEstimate, strengthLimit, type AttackScaling } from "./workshop-attack";
+import { estimateStatus, type StatusScaling } from "./workshop-status";
+import type { InvestmentSource } from "./workshop-investment";
+import type { WorkshopSelection } from "./workshop-affinities";
+import type { PlayerStats } from "../player-stats";
+import { planQuery, requestedPlan, type WorkshopPlan } from "./workshop-plans";
 import "./weapon-effects.css";
 
 const combat = "er:mechanic:vanilla-two-hand-and-combat";
-const goods = ["er:goods:1400", "er:goods:4460", "er:goods:6960"];
 const scope: Record<string, [string, string]> = {
   "er:accessory:8110": ["强化投掷武器的攻击。", "Boosts attacks made by throwing the weapon."],
   "er:accessory:2200": ["强化防御反击。", "Boosts guard counters."],
@@ -20,13 +37,7 @@ const scope: Record<string, [string, string]> = {
   "er:accessory:8040": ["强化双手共持时的武器攻击。", "Boosts weapon attacks while two-handing."],
 };
 
-interface Reference {
-  id: string;
-  name: string;
-  name_en: string | null;
-}
-
-interface Conditions {
+interface Conditions extends CastingConditions {
   member_id: string;
   source_revision: string;
   can_enchant: boolean;
@@ -36,10 +47,23 @@ interface Conditions {
   incantation: boolean;
   same_motion: boolean;
   skill_id: string | null;
+  ashes?: { id: string; skill_id: string }[] | null;
   links: Reference[];
+  attack_scaling?: AttackScaling | null;
+  two_hand_eligible?: boolean;
+  status_scaling?: StatusScaling | null;
 }
 
-type Options = MechanicOptions & { matrixAvailable?: Promise<boolean> };
+type Options = MechanicOptions & {
+  matrixAvailable?: Promise<boolean>;
+  views?: PanelHistory;
+  onPlan?: (plan?: WorkshopPlan) => void;
+  preview?: (stats: DetailStat[]) => void;
+  gains?: (values?: PlayerStats, nextIncrease?: PlayerStats, investment?: InvestmentSource, casting?: number) => void;
+  affinities?: (state?: WorkshopSelection) => void;
+  bossLinks?: (state?: Pick<WorkshopSelection, "config" | "stat" | "revision">, plan?: WorkshopPlan) => void;
+  requirements?: (participating?: (keyof PlayerStats)[], spell?: PlayerStats, grip?: boolean, limit?: number) => void;
+};
 
 function selected(detail: EntryDetailResponse, owner: EntryDetailResponse) {
   const id = owner.entry.entity_id;
@@ -54,9 +78,9 @@ function selected(detail: EntryDetailResponse, owner: EntryDetailResponse) {
   const stat = data.stats[0];
   const config = currentConfig(id, stat);
   const ctx = section.context;
-  if (config && stat?.projection_version === "p10-equipment-v1" && ctx?.context === "shared"
+  if (config && stat?.projection_version === "p10-equipment-v1" && ctx && sharedEquipmentContext(ctx.context, data.available_contexts)
     && ctx.game_version === stat.game_version && ctx.affinity === config.affinity && ctx.upgrade_level === config.level) {
-    return { config, stat };
+    return { config, stat, section };
   }
 }
 
@@ -72,7 +96,7 @@ function conditions(raw: unknown, build: string, config: Config, stat: DetailSta
     || ![row.can_enchant, row.paired, row.two_hand, row.sorcery, row.incantation, row.same_motion]
       .every(value => typeof value === "boolean")
     || (row.skill_id !== null && (typeof row.skill_id !== "string" || !/^er:skill:\d{1,10}$/.test(row.skill_id)))
-    || !Array.isArray(row.links) || row.links.length > 5) return;
+    || !Array.isArray(row.links) || row.links.length > enchantmentCount + 2) return;
   const seen = new Set<string>();
   let accessory = false;
   for (const ref of row.links) {
@@ -80,7 +104,7 @@ function conditions(raw: unknown, build: string, config: Config, stat: DetailSta
       || typeof ref.name !== "string" || !ref.name.trim() || (ref.name_en !== null && typeof ref.name_en !== "string")) return;
     if (ref.id === combat) {
       if (!row.two_hand) return;
-    } else if (goods.includes(ref.id)) {
+    } else if (enchantmentGroup(ref.id)) {
       if (!row.can_enchant) return;
     } else {
       if (accessory || !row.same_motion || !Object.hasOwn(scope, ref.id)
@@ -90,6 +114,64 @@ function conditions(raw: unknown, build: string, config: Config, stat: DetailSta
     seen.add(ref.id);
   }
   return row;
+}
+
+export { selected as selectedWeapon, conditions as weaponConditions };
+
+export function supportsTwoHanded(row: Conditions): boolean {
+  return row.two_hand_eligible === true && row.two_hand && !row.paired
+    && !row.sorcery && !row.incantation && row.links.some(link => link.id === combat);
+}
+
+interface ConditionsResult {
+  row?: Conditions;
+  failed?: boolean;
+}
+
+async function readConditions(api: ApiClient, build: string, config: Config, stat: DetailStat,
+  signal: AbortSignal): Promise<ConditionsResult> {
+  if (signal.aborted || api.datasetId !== "eldenring" || !api.weaponEffects) return {};
+  try {
+    const raw = await api.weaponEffects(config.id, config.affinity, config.level, signal);
+    if (!signal.aborted && api.datasetId === "eldenring") return { row: conditions(raw, build, config, stat) };
+    return {};
+  } catch {
+    return { failed: true };
+  }
+}
+
+export async function readWorkshopConditions(api: ApiClient, detail: EntryDetailResponse, signal: AbortSignal) {
+  const selection = selected(detail, detail);
+  if (!selection || ("dataset_id" in detail && detail.dataset_id !== "eldenring")) return;
+  const { config, stat } = selection;
+  const { row } = await readConditions(api, detail.build_id, config, stat, signal);
+  if (row) return { stat, row };
+}
+
+export async function readWorkshopScaling(api: ApiClient, detail: EntryDetailResponse, signal: AbortSignal) {
+  const result = await readWorkshopConditions(api, detail, signal);
+  if (result?.row.attack_scaling) return { ...result, scaling: result.row.attack_scaling };
+}
+
+export function ashChoices(detail: EntryDetailResponse, row: Conditions) {
+  const { ashes, skill_id } = row;
+  if (!skill_id || detail.profile !== "local-full" || !Array.isArray(ashes) || ashes.length > 116
+    || !ashes.every(ash => ash && typeof ash.id === "string" && /^er:gem:[1-9]\d{0,9}$/.test(ash.id)
+      && typeof ash.skill_id === "string" && /^er:skill:[1-9]\d{0,9}$/.test(ash.skill_id))) return;
+  const ids = ashes.map(ash => ash.skill_id);
+  if (new Set(ids).size !== ids.length || new Set(ashes.map(ash => ash.id)).size !== ids.length) return;
+  const skills = compatibleSkills(detail, ids, skill_id);
+  if (!skills) return;
+  const data = detail.sections.find(s => s.kind === "skill")!.data as SkillData;
+  const active = data.active_slot!.active_skill!;
+  if ([active.name_zh, active.name_en].some(name => name != null && typeof name !== "string")) return;
+  const name = displayEntryNames(active.name_zh, active.name_en).primary;
+  const choices = skills.map((skill, index) => {
+    const text = isEn() ? skill.description_en : skill.description;
+    return { id: ashes[index]!.id, skill: skill.entity_id, title: displayEntryNames(skill.name_zh, skill.name_en).primary,
+      note: typeof text === "string" ? text.replace(/^战技[：:].*\n/, "").trim() : "" };
+  });
+  return { name, choices };
 }
 
 function jump(title: string, href: string) {
@@ -122,7 +204,8 @@ function reviewedDescription(detail: EntryDetailResponse) {
     && hasItemDescription(overview, detail.entry, detail.sections);
 }
 
-function addActions(list: HTMLElement, detail: EntryDetailResponse, config: Config, row: Conditions) {
+function addActions(list: HTMLElement, detail: EntryDetailResponse, config: Config, row: Conditions,
+  selectedAsh?: { skill: string; title: string }) {
   const args = new URLSearchParams({ context: "shared", affinity: config.affinity, upgrade: String(config.level) });
   const mentionsGrip = ["er:weapon:7520000", "er:weapon:67520000"].includes(row.member_id);
   const mentionsCasting = row.member_id === "er:weapon:2530000";
@@ -145,90 +228,303 @@ function addActions(list: HTMLElement, detail: EntryDetailResponse, config: Conf
     line(list, t("施法触媒", "Casting"), text);
   }
   const skill = row.skill_id && weaponAction(detail, row.skill_id, row.member_id);
-  if (skill) {
+  if (selectedAsh) {
+    line(list, "试配战技", jump(selectedAsh.title, entryHash(selectedAsh.skill)));
+  } else if (skill) {
     const href = skill.href.startsWith(entryHash(config.id) + "?") ? skill.href + "&" + args : skill.href;
     line(list, t("默认战技", "Default skill"), jump(skill.label, href), " · ", skill.text);
   }
 }
 
-function addEffects(list: HTMLElement, row: Conditions) {
-  const label = t("普通附魔", "Enchantment");
-  if (row.can_enchant) {
-    const body: (string | Node)[] = [element("strong", t("可附魔", "Enchantable")), t("。", ".")];
-    const grease = row.links.find(ref => ref.id === "er:goods:1400");
-    if (grease) body.push(t("涂抹", " Apply "), reference(grease), t("可附加火属性攻击力。", " for fire damage."));
-    const spells = row.links.filter(ref => ref.id === "er:goods:4460" || ref.id === "er:goods:6960");
-    if (spells.length) {
-      body.push(t("右手持武器时，可选择", " For a right-hand weapon, use "));
-      spells.forEach((ref, i) => {
-        if (i) body.push(t("或", " or "));
-        body.push(reference(ref));
-      });
-      body.push(t("，需满足施法条件。", " if you meet the casting requirements."));
-    }
-    line(list, label, ...body);
-  } else {
-    line(list, label, element("strong", t("不可附魔", "Cannot be enchanted")),
-      t("。此限制仅适用于油脂、法术等外加的武器附魔。",
-        ". This limit applies to external coatings and weapon enchantment spells."));
-  }
+function actions(detail: EntryDetailResponse, config: Config, row: Conditions,
+  selectedAsh?: { skill: string; title: string }) {
+  const list = element("dl", undefined, "weapon-actions");
+  addActions(list, detail, config, row, selectedAsh);
   const accessory = row.links.find(ref => Object.hasOwn(scope, ref.id));
   if (accessory) {
     line(list, t("加成条件", "Attack bonus"), reference(accessory), " · ", t(...scope[accessory.id]!),
       t("战技和衍生伤害是否受加成尚未确认。", " Bonuses to skills and secondary hits are unconfirmed."));
   }
-}
-
-function draw(area: HTMLElement, detail: EntryDetailResponse, config: Config, row?: Conditions) {
-  const head = element("div", undefined, "weapon-effects__head");
-  const title = t("动作与效果", "Moves & effects");
-  head.append(element("h3", title), element("span", configLabel(config)));
-  area.setAttribute("aria-label", title + " · " + configLabel(config));
-  area.dataset.enchant = !row ? "unknown" : row.can_enchant ? "allowed" : "blocked";
-  area.replaceChildren(head);
-  if (!row) {
-    area.append(element("p", t("当前配置的动作与附魔条件尚未核实。", "Moves and enchantment conditions are unverified for this configuration.")));
-    return;
-  }
-  const list = element("dl");
-  addActions(list, detail, config, row);
-  addEffects(list, row);
-  const note = element("p", t("原版 1.17.1 · 武器参数", "Base game 1.17.1 · Weapon parameters"));
-  if (config.affinity !== "standard") {
-    note.append(t("。哪些战灰能赋予此质变仍需核对。", ". Whether a given Ash allows this affinity is unverified."));
-  }
   const rule = row.links.find(ref => ref.id === combat);
-  if (rule) note.append(" ", reference(rule));
-  area.append(list, note);
+  if (rule) {
+    const link = reference(rule);
+    link.dataset.gripRule = "";
+    line(list, t("持握", "Grip"), link);
+  }
+  return list;
 }
 
 export function mountWeaponEffects(root: HTMLElement, options: Options) {
-  const { api, detail, signal } = options;
+  const { api, detail, signal, views } = options;
   const host = root.querySelector<HTMLElement>('[data-section-kind="weapon"]');
   const live = () => !signal.aborted && api.datasetId === "eldenring";
-  if (!host || !live() || !api.weaponEffects || !options.matrixAvailable || !selected(detail, detail)) return;
-  const area = element("section", undefined, "weapon-effects");
+  const start = selected(detail, detail);
+  if (!host || !live() || !api.weaponEffects || !options.matrixAvailable || !start) return;
+  const plan = requestedPlan(options.query, detail.build_id, start.config);
+  let ready: Config | undefined;
+  const read = (): WorkshopPlan | undefined => ready && live() ? { ...ready, ash, coating: medium } : undefined;
+  const area = element("div", undefined, "weapon-effects stat-toolbar__field");
   const allowed = Promise.all([options.matrixAvailable, options.linksAvailable])
     .then(([matrix, links]) => matrix && links).catch(() => false);
   let pending: AbortController | undefined;
-  signal.addEventListener("abort", () => { pending?.abort(); area.remove(); }, { once: true });
-
-  const update = async (next: EntryDetailResponse) => {
+  let info: HTMLElement | undefined;
+  let casting: HTMLElement | undefined;
+  const notice = element("div", undefined, "weapon-effects-notice");
+  notice.setAttribute("role", "status");
+  let latest = detail;
+  let latestResult: ConditionsResult | undefined;
+  let resetPreview: (() => void) | undefined;
+  let points: PlayerStats | null = null;
+  let useBothHands = false;
+  const catalysts = new Map<string, { id: string; level: number }>();
+  let refresh: (() => void) | undefined;
+  let medium = views?.read("coating") ?? plan?.coating ?? "";
+  let ash = views?.read("ash") ?? plan?.ash ?? "";
+  const removeItems = (removeAsh: boolean, removeMedium: boolean) => {
+    if (removeAsh) {
+      ash = "";
+      views?.write("ash", "");
+    }
+    if (removeMedium) {
+      medium = "";
+      views?.write("coating", "");
+    }
+  };
+  const clear = () => {
+    ready = undefined;
+    refresh = undefined;
     pending?.abort();
+    if (live()) {
+      resetPreview?.();
+      if (pending) options.onPlan?.();
+    }
+    resetPreview = undefined;
+    options.gains?.();
+    options.affinities?.();
+    options.bossLinks?.();
+    options.requirements?.();
     area.remove();
+    notice.remove();
+    notice.replaceChildren();
+    info?.remove();
+    casting?.remove();
+    casting = undefined;
+    for (const text of host.querySelectorAll(".workshop-ash, .workshop-coating")) text.textContent = "";
+  };
+  signal.addEventListener("abort", clear, { once: true });
+
+  const verify = async (next: EntryDetailResponse, restore?: WorkshopPlan, cached?: ConditionsResult) => {
+    clear();
+    latest = next;
+    latestResult = undefined;
     const selection = selected(next, detail);
     if (!live() || !selection) return;
-    const { config, stat } = selection;
+    const { config, stat, section } = selection;
     const request = pending = new AbortController();
     const active = () => live() && !request.signal.aborted;
+    if (restore && restore.id === config.id && restore.level === config.level && restore.affinity === config.affinity) {
+      ash = restore.ash;
+      medium = restore.coating;
+    }
     if (!await allowed || !active()) return;
-    const raw = await api.weaponEffects(config.id, config.affinity, config.level, request.signal).catch(() => undefined);
+    // Reading history remembers the requested items. Only read() exposes a verified plan.
+    if (ash || views?.read("ash") !== undefined) views?.write("ash", ash);
+    if (medium || views?.read("coating") !== undefined) views?.write("coating", medium);
+    const result = cached ?? await readConditions(api, detail.build_id, config, stat, request.signal);
     if (!active()) return;
-    draw(area, detail, config, conditions(raw, detail.build_id, config, stat));
-    const stats = host.querySelector(":scope > .mechanic-list");
-    if (stats) stats.after(area);
+    latestResult = result;
+    const { row } = result;
+    const participating = attackAttributes(stat, row?.attack_scaling);
+    const eligible = row && supportsTwoHanded(row);
+    if (eligible === false) useBothHands = false;
+    const limit = strengthLimit(stat, row?.attack_scaling, !!eligible);
+    const attributes = [...new Set([...(participating ?? []), ...castingAttributes(stat, row)])];
+    if (row?.status_scaling && !attributes.includes("arcane")) attributes.push("arcane");
+    const workshop = host.querySelector(".weapon-workshop .stat-toolbar");
+    const summary = host.querySelector(".workshop-coating");
+    const stats = () => host.querySelector(":scope > .mechanic-list");
+    area.replaceChildren();
+    area.setAttribute("aria-label", configLabel(config));
+    area.dataset.enchant = !row ? "unknown" : row.can_enchant ? "allowed" : "blocked";
+    if (workshop) workshop.append(area);
+    else if (stats()) stats()!.after(area);
     else host.append(area);
+    const showActions = (choice?: { skill: string; title: string }) => {
+      if (!row) return;
+      info?.remove();
+      info = actions(detail, config, row, choice);
+      if (info.childElementCount) {
+        if (workshop) stats()?.after(info);
+        else area.append(info);
+      }
+    };
+    const available = row && workshop && stat.game_version === "1.17.1" ? ashChoices(detail, row) : undefined;
+    // A checked empty array excludes all ashes. A missing list or omitted medium can mean missing evidence.
+    const removedAsh = !!ash && (typeof ash !== "string" || !/^er:gem:[1-9]\d{0,9}$/.test(ash)
+      || (Array.isArray(row?.ashes) && row.ashes.length === 0)
+      || (!!available && !available.choices.some(choice => choice.id === ash)));
+    const removedMedium = !!medium && (!enchantmentGroup(medium) || row?.can_enchant === false);
+    removeItems(removedAsh, removedMedium);
+    const waitAsh = !!ash && !available;
+    const waitMedium = !!medium && !row?.links.some(link => link.id === medium);
+    const waiting = waitAsh || waitMedium;
+    if (row && workshop && !waiting) ready = config;
+    if (removedAsh || removedMedium || !row || waiting) {
+      if (workshop) workshop.closest(".weapon-workshop")?.after(notice);
+      else area.append(notice);
+      if (removedAsh || removedMedium) {
+        notice.append(element("span", removedAsh && removedMedium
+          ? t("这档不能用所选战灰和附魔，已撤下。", "Removed the incompatible Ash of War and enchantment.")
+          : removedAsh ? t("这档不能用所选战灰，已撤下。", "Removed the incompatible Ash of War.")
+            : t("这档不能用所选附魔，已撤下。", "Removed the incompatible enchantment.")));
+      }
+      if (!row || waiting) {
+        const reason = result.failed ? t("试配条件加载失败。", "Could not load compatibility data.")
+          : t("当前配置资料不足。", "Incomplete data for this configuration.");
+        const held = waitAsh && waitMedium ? t("战灰和附魔", "Ash of War and enchantment")
+          : waitAsh ? t("战灰", "Ash of War") : t("附魔", "Enchantment");
+        notice.append(element("span", reason + (waiting
+          ? t(held + "已保留，待核实后生效。", " " + held + " kept pending verification.") : "")));
+        notice.append(button(t("重试", "Retry"), () => {
+          if (active()) void verify(next);
+        }, "text-link"));
+        if (waiting) notice.append(button(t("撤下待核项", "Clear pending items"), () => {
+          if (!active()) return;
+          removeItems(waitAsh, waitMedium);
+          void verify(next, undefined, result);
+        }, "text-link"));
+      }
+    }
+    if (available?.choices.length) {
+      workshopPicker(area, "ash", t("战灰", "Ash of War"), t("默认 · ", "Default · ") + available.name,
+        available.choices, ash, choice => {
+          if (!active()) return;
+          const next = choice?.id ?? "";
+          if (next !== ash) {
+            if (!waiting) notice.remove();
+            views?.write("ash", next);
+          }
+          ash = next;
+          const title = host.querySelector(".workshop-ash");
+          if (title) title.textContent = choice?.title ?? "";
+          showActions(choice);
+          refresh?.();
+        });
+    } else {
+      showActions();
+    }
+    let coating: Reference | undefined;
+    let catalyst: ReturnType<typeof workshopCatalyst>;
+    let catalystNeeds: PlayerStats | undefined;
+    let painted = false;
+    let sentPlan: WorkshopPlan | undefined;
+    refresh = () => {
+      if (!active()) return;
+      const twoHanded = !!eligible && useBothHands;
+      const estimate = attackEstimate(stat, row?.attack_scaling, points, twoHanded);
+      const uncoated = estimate ? { ...stat, attack_power: estimate.attack } : stat;
+      const overlay = projectCoating(uncoated, coating);
+      const current = overlay?.adjusted ?? uncoated;
+      const status = estimateStatus(stat, row?.status_scaling, points, twoHanded);
+      const spell = spellCost(coating);
+      const needs: PlayerStats | undefined = spell && { ...spell.requirements };
+      if (needs && catalystNeeds && !twoHanded) {
+        for (const key of Object.keys(catalystNeeds) as (keyof PlayerStats)[]) {
+          needs[key] = Math.max(needs[key] ?? 0, catalystNeeds[key] ?? 0);
+        }
+      }
+      options.requirements?.(attributes, needs, eligible, limit);
+      const spellPower = castingEstimate(stat, row, points, twoHanded);
+      if (spellPower) options.gains?.(spellPower.gains, spellPower.increases, undefined, spellPower.value);
+      else options.gains?.(estimate?.nextPoint, estimate?.nextIncrease, estimate && points && row?.attack_scaling
+        ? { stat, scaling: row.attack_scaling, estimate, points, coating, twoHanded } : undefined);
+      const plan = read();
+      const grip = info?.querySelector<HTMLAnchorElement>("[data-grip-rule]");
+      if (grip) grip.href = entryHash(combat) + "?" + ruleQuery(config.id, detail.build_id, config, plan);
+      const nextCasting = castingPanel(stat, row, points, twoHanded, casting);
+      casting?.remove();
+      casting = nextCasting;
+      if (casting) (stats() ?? area).before(casting);
+      catalyst?.update(points, twoHanded, estimate && matrixFields.attack_power.reduce(
+        (sum, key) => sum + floorDisplayedStat(estimate.attack[key]), 0));
+      if (plan && (!sentPlan || plan.ash !== sentPlan.ash || plan.coating !== sentPlan.coating)) {
+        sentPlan = plan;
+        options.onPlan?.(plan);
+      }
+      options.bossLinks?.(row && !waiting ? { config, stat, revision: row.source_revision } : undefined, plan);
+      options.affinities?.(row && !waiting ? {
+        config, stat, revision: row.source_revision, points, coating, twoHanded, displayed: estimate && current.attack_power,
+        ash: ash ? row.ashes?.find(item => item.id === ash) : undefined,
+      } : undefined);
+      if (painted || overlay || estimate || status || twoHanded) {
+        const body = renderMechanicBody({ ...section, data: { ...section.data, stats: [current] } },
+          false, overlay?.field, estimate, { status, twoHanded });
+        stats()?.replaceWith(body);
+        painted = !!(overlay || estimate || status || twoHanded);
+        resetPreview = painted ? () => {
+          if (stats() !== body) return;
+          body.replaceWith(renderMechanicBody(section, false));
+          options.preview?.([stat]);
+        } : undefined;
+      }
+      options.preview?.([current]);
+    };
+    if (waitMedium || !row?.can_enchant || !row.links.some(ref => enchantmentGroup(ref.id))) {
+      area.append(element("span", t("附魔", "Enchantment"), "stat-toolbar__label"),
+        element("span", row && !row.can_enchant ? row.sorcery || row.incantation
+          ? "无法为这件触媒附魔" : t("不可附魔", "Cannot be enchanted")
+          : t("尚未核实", "Unverified"), "muted"));
+      refresh();
+      return;
+    }
+    let ingredients: AbortController | undefined;
+    request.signal.addEventListener("abort", () => ingredients?.abort(), { once: true });
+    coatingPicker(area, row.links, medium, item => {
+      if (!active()) return;
+      ingredients?.abort();
+      catalyst?.panel.remove();
+      catalyst = undefined;
+      catalystNeeds = undefined;
+      const previous = medium;
+      medium = item?.id ?? "";
+      if (medium !== previous) {
+        if (!waiting) notice.remove();
+        views?.write("coating", medium);
+      }
+      if (summary) summary.textContent = item ? displayEntryNames(item.name, item.name_en).primary : "";
+      coating = item;
+      if (item && spellCost(item) && item.spell_bonus && ready) {
+        ingredients = new AbortController();
+        catalyst = workshopCatalyst(api, next, stat, item, ingredients.signal, needs => {
+          if (!active() || coating !== item) return;
+          catalystNeeds = needs;
+          refresh?.();
+        }, catalysts);
+        if (catalyst) area.append(catalyst.panel);
+      }
+      refresh?.();
+      const group = item && enchantmentGroup(item.id);
+      if (item && (group === "grease" || group === "drawstring")) {
+        ingredients = new AbortController();
+        void mountVanillaPlanner(area, api, item.id, detail.build_id, ingredients.signal, "grease").catch(() => undefined);
+      }
+    });
+  };
+  const update = (next: EntryDetailResponse, restore?: WorkshopPlan) => verify(next, restore);
+  const suspend = () => {
+    clear();
+    const pause = pending = new AbortController();
+    return () => {
+      if (!pause.signal.aborted && live()) void verify(latest, undefined, latestResult);
+    };
   };
   void update(detail);
-  return { update };
+  return { update, read, suspend, setPlayer(values: PlayerStats | null, twoHanded = false) {
+    points = values;
+    useBothHands = twoHanded;
+    refresh?.();
+  }, share() {
+    const selection = read();
+    if (selection && (selection.ash || selection.coating)) return planQuery(selection, detail.build_id);
+  } };
 }

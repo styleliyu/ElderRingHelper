@@ -1,11 +1,77 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiClient } from "./api/client";
+import type { DatasetChoice } from "./api/types";
 import { createApp } from "./app";
+import { changeSearchScope } from "./atlas-navigation";
+import { guideQuery } from "./datasets";
+import { CATALOG_FILTER_KEYS, parseSearchState, toSearchRequest } from "./search/state";
 import { datasetDisplayLabel, setLocale } from "./i18n";
 import { fixtureDiagnostics, fixtureEntryDetail, fixtureHealth } from "./api/fixtures";
 import { SavedLibrary } from "./saved";
 
 const response = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+
+describe("name-only catalog routes", () => {
+  const book: DatasetChoice = {
+    id: "erte-guide", label: "ERTE", available: true, scope: "excerpt",
+    capabilities: { catalog: true, catalog_names_only: true },
+    catalog_summary: { total: 2, illustrated: 0, category_counts: { all: 2, weapons: 2 }, type_counts: { weapon: 2 },
+      numeric_fields: {}, mod_diff_applicable: false, facets: { types: [{ value: "weapon", count: 2 }] }, category_labels: {} },
+  };
+
+  it("keeps a valid page and switches to a restricted guide without carrying over non-type filters", () => {
+    for (const link of ["", "q=star&all=1&cursor=next", "category=arts&sort=name_desc&offset=30",
+      "q=star&mode=name&type=weapon&sort=name_en_asc&offset=30"]) {
+      const clean = new URLSearchParams(link);
+      expect(guideQuery(clean, book)).toBe(clean);
+    }
+    const query = new URLSearchParams("q=star&mode=visual&type=weapon&types=shield&category=weapons&scope=dlc&context=pve"
+      + "&theme=fire&subtype=axe&relation=shop&region=north&location=here&acquisition_type=shop&illustrated=1"
+      + "&stat_field=weight&stat_min=2&stat_max=10&effect_match=all&mod_diff=added&auto=0&ignore=power&cursor=old&offset=60");
+    for (const field of CATALOG_FILTER_KEYS) query.append(field, "old");
+    query.append("numeric", JSON.stringify({ field: "weight", operator: "lt", value: 3 }));
+    const original = query.toString();
+    const stale = { ...book, mod_collection: { items: 2, illustrated: 2, with_stats: 2, with_facts: 2 },
+      capabilities: { ...book.capabilities, visual_search: true } };
+    const { hash, defaultDiff } = changeSearchScope(query, [book.id], stale, false);
+    expect(defaultDiff).toBe(false);
+    expect(hash).toBe("#/search?q=star&type=weapon&types=shield&category=weapons");
+    expect(query.toString()).toBe(original);
+    const state = parseSearchState(new URLSearchParams(hash.split("?")[1]));
+    expect(toSearchRequest(state)).toEqual({
+      query: "star", limit: 80, retain_results: true, entity_types: ["shield", "weapon"],
+      content_scope: "all", stat_context: "any", require_all_terms: false, filters: {}, cursor: null,
+    });
+    expect(guideQuery(query, { ...stale, capabilities: { visual_search: true, catalog_names_only: false } })
+      .has("numeric")).toBe(true);
+  });
+
+  it("sends only name and type constraints when opening a filtered shared catalog URL", async () => {
+    history.replaceState(null, "", `/ui/?dataset=${book.id}#/search?q=Star&mode=name&category=weapons&type=weapon`
+      + "&guide_roles=craftable&effects=fire&illustrated=1&relation=shop&sort=name_en_desc&offset=30");
+    const api = new ApiClient({ mode: "fixture" });
+    vi.spyOn(api, "datasets").mockResolvedValue({ default: "eldenring", datasets: [book] });
+    const catalog = vi.spyOn(api, "catalog").mockResolvedValue({ ...book.catalog_summary, offset: 0, limit: 30, total: 1,
+      items: [{ id: "er:weapon:erte-guide-1", name: "星", name_en: "Star", type: "weapon", dlc: null }] });
+    const search = vi.spyOn(api, "search");
+    const root = document.createElement("div");
+    document.body.append(root);
+    const dispose = createApp(root, { api });
+    try {
+      await vi.waitFor(() => expect(root.querySelector(".catalog-results li")).toBeTruthy());
+      expect(catalog.mock.calls.map(([body]) => body)).toEqual([
+        { query: "Star", name_only: true, types: ["weapon"], scope: "all", offset: 0, limit: 30, sort: "name_en_desc" },
+      ]);
+      expect(search).not.toHaveBeenCalled();
+      expect(location.hash).toBe("#/search?q=Star&mode=name&type=weapon&category=weapons&sort=name_en_desc");
+      expect(root.querySelector(".atlas-heading__note")?.textContent).toContain("中英文名称");
+      const form = root.querySelector<HTMLFormElement>(".search-form")!;
+      expect(form.querySelector<HTMLInputElement>("[name=entity_type][value=weapon]")?.checked).toBe(true);
+      expect(form.querySelector(".illustrated-filter, .numeric-filters, .catalog-facets")).toBeNull();
+      expect(form.querySelector<HTMLInputElement>("[name=query]")?.placeholder).not.toContain("别名");
+    } finally { dispose(); root.remove(); history.replaceState(null, "", "/ui/#/search"); }
+  });
+});
 
 describe("dataset boundaries", () => {
   it("keeps the fresh shell cache after late failures during an A-B-A switch", async () => {

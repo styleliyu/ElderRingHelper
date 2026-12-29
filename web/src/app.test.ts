@@ -1,10 +1,237 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { ApiClient } from "./api/client";
+import { fixtureEntryDetail } from "./api/fixtures";
 import { createApp } from "./app";
+import * as entries from "./entry-detail/page";
 import type { AnsweringSettingsResponse } from "./api/types";
 
 describe("application shell", () => {
+  it.each(["click", "pointercancel", "blur", "dispose"])("keeps late navigation links still until %s", async end => {
+    history.replaceState(null, "", "/ui/?dataset=eldenring#/search");
+    const api = new ApiClient({ mode: "fixture" });
+    const report = await api.diagnostics();
+    const info = vi.spyOn(api, "diagnostics").mockResolvedValue({
+      ...report, answering: { ...report.answering, ui_enabled: true },
+    });
+    const registry = vi.spyOn(api, "datasets").mockResolvedValue({ default: "eldenring", datasets: [
+      { id: "eldenring", label: "原版", available: true, capabilities: { map_routes: true } },
+    ] });
+    const root = document.createElement("div");
+    document.body.append(root);
+    const dispose = vi.fn(createApp(root, { api }));
+    const saved = root.querySelector<HTMLAnchorElement>('.site-nav a[href="#/saved"]')!;
+    const pointer = (type: string) => saved.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, isPrimary: true, pointerType: "touch", pointerId: 3,
+    }));
+    const links = () => [...root.querySelectorAll<HTMLAnchorElement>(".site-nav a")].map(a => a.hash);
+    const initial = links();
+    try {
+      pointer("pointerdown");
+      await vi.dynamicImportSettled();
+      expect(registry).toHaveBeenCalledOnce();
+      expect(info).toHaveBeenCalled();
+      expect(links()).toEqual(initial);
+      if (end === "dispose") {
+        dispose();
+        pointer("pointercancel");
+        expect(root.querySelector(".nav-places")).toBeNull();
+        return;
+      }
+      if (end === "click") {
+        pointer("pointerup");
+        expect(links()).toEqual(initial);
+        saved.click();
+        await vi.waitFor(() => expect(location.hash).toBe("#/saved"));
+      } else if (end === "pointercancel") pointer(end);
+      else window.dispatchEvent(new Event(end));
+      await vi.waitFor(() => expect(links()).toEqual(["#/search", "#/map", "#/saved", "#/integrations", "#/compare"]));
+    } finally {
+      if (!dispose.mock.calls.length) dispose();
+      root.remove();
+      history.replaceState(null, "", "/ui/#/search");
+    }
+  });
+
+  it("only reuses the last comparison for an address without explicit slots", async () => {
+    const item = encodeURIComponent("er:weapon:dark-moon-greatsword");
+    const url = "/ui/?dataset=eldenring#/compare";
+    history.replaceState(null, "", url + "?l=" + item + "&r=" + item + "&r_upgrade=5");
+    const api = new ApiClient({ mode: "fixture" });
+    const get = vi.spyOn(api, "entryDetail");
+    const root = document.createElement("div");
+    document.body.append(root);
+    const dispose = createApp(root, { api });
+    const open = async (query: string, count: number) => {
+      history.pushState(null, "", url + query);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      await vi.dynamicImportSettled();
+      await vi.waitFor(() => {
+        expect(root.querySelectorAll("[data-compare-side]")).toHaveLength(2);
+        expect(root.querySelectorAll("a.compare-slot-card__title")).toHaveLength(count);
+      });
+    };
+    try {
+      await vi.dynamicImportSettled();
+      await vi.waitFor(() => expect(root.querySelectorAll("a.compare-slot-card__title")).toHaveLength(2));
+      await open("", 2);
+      get.mockClear();
+      await open("?r_ds=bad%2Fsource&r=" + item, 0);
+      expect(get).not.toHaveBeenCalled();
+    } finally { dispose(); root.remove(); history.replaceState(null, "", "/ui/#/search"); }
+  });
+
+  it("translates a settled comparison in place and reloads on a new visit", async () => {
+    const id = "er:weapon:dark-moon-greatsword";
+    const url = "/ui/?dataset=eldenring#/compare?l=" + encodeURIComponent(id) + "&r=" + encodeURIComponent(id) + "&r_upgrade=5";
+    history.replaceState(null, "", url);
+    const api = new ApiClient({ mode: "fixture" });
+    const get = vi.spyOn(api, "entryDetail");
+    const root = document.createElement("div");
+    document.body.append(root);
+    const dispose = createApp(root, { api });
+    const ready = async () => {
+      await vi.dynamicImportSettled();
+      await vi.waitFor(() => expect(root.querySelectorAll("a.compare-slot-card__title")).toHaveLength(2));
+    };
+    const changeLanguage = () => root.querySelector<HTMLButtonElement>(".lang-toggle")!.click();
+    try {
+      await ready();
+      expect(get).toHaveBeenCalledTimes(2);
+      const link = root.querySelector<HTMLAnchorElement>('[data-compare-side="right"] a.compare-slot-card__title')!;
+      link.addEventListener("click", event => event.preventDefault(), { once: true });
+      link.click();
+      const view = history.state.compareView;
+      expect(view.side).toBe(1);
+      history.replaceState({ ...history.state, compareView: { ...view, raw: true, independent: true } }, "");
+      vi.stubGlobal("scrollY", 925);
+      try {
+        changeLanguage();
+        expect(root.querySelector<HTMLElement>(".app-shell")!.style.minHeight).toBe(925 + innerHeight + "px");
+      } finally { vi.unstubAllGlobals(); }
+      await ready();
+      await vi.waitFor(() => expect(root.querySelector<HTMLElement>(".app-shell")!.style.minHeight).toBe(""));
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(history.state.compareView).toMatchObject({ pair: view.pair, raw: true, independent: true });
+      expect(history.state.compareView.side).toBeUndefined();
+      expect(document.activeElement?.classList.contains("compare-slot-card__title")).toBe(false);
+      changeLanguage();
+      await ready();
+      expect(get).toHaveBeenCalledTimes(2);
+      history.pushState(null, "", "/ui/#/saved");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      await vi.dynamicImportSettled();
+      history.pushState(null, "", url);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      await ready();
+      expect(get).toHaveBeenCalledTimes(4);
+    } finally { dispose(); root.remove(); history.replaceState(null, "", "/ui/#/search"); }
+  });
+
+  it("keeps the right slot and fills the left vacancy without swapping the comparison", async () => {
+    const left = "er:weapon:9000000", right = "er:weapon:9060000";
+    history.replaceState(null, "", "/ui/?dataset=eldenring#/compare?r_ds=eldenring&r=" + encodeURIComponent(right) + "&r_upgrade=10");
+    const api = new ApiClient({ mode: "fixture" });
+    const detail = (id: string) => {
+      const data = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword"));
+      data.entry.entity_id = id;
+      return data;
+    };
+    vi.spyOn(api, "entryDetail").mockResolvedValueOnce(detail(right)).mockResolvedValueOnce(detail(left));
+    const root = document.createElement("div");
+    document.body.append(root);
+    const dispose = createApp(root, { api });
+    const check = (both = false) => {
+      for (const nav of [".site-nav", ".auxiliary-tools"]) {
+        const link = root.querySelector<HTMLAnchorElement>(nav + ' a[href^="#/compare"]')!;
+        const query = new URLSearchParams(link.hash.split("?")[1]);
+        expect(query.get("r")).toBe(right);
+        expect(query.get("r_upgrade")).toBe("10");
+        expect(query.get("l")).toBe(both ? left : null);
+        if (nav === ".site-nav") expect(link.textContent).toContain(both ? "2/2" : "1/2");
+      }
+    };
+    try {
+      await vi.dynamicImportSettled();
+      await vi.waitFor(() => expect(root.querySelector('[data-compare-side="right"] a.compare-slot-card__title')).not.toBeNull());
+      check();
+      history.pushState(null, "", "#/entry/" + encodeURIComponent(left));
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      await vi.dynamicImportSettled();
+      await vi.waitFor(() => expect(root.querySelector(".entry-heading .compare-toggle")).not.toBeNull());
+      check();
+      const pick = root.querySelector<HTMLButtonElement>(".entry-heading .compare-toggle")!;
+      pick.click();
+      check(true);
+      pick.click();
+      check();
+    } finally { dispose(); root.remove(); history.replaceState(null, "", "/ui/#/search"); }
+  });
+
+  it("keeps the selected shield's confirmed affinity, upgrade and context in both comparison links", async () => {
+    const mount = vi.spyOn(entries, "mountEntryDetailPage");
+    const id = "er:weapon:30030000";
+    history.replaceState(null, "", `/ui/?dataset=eldenring#/entry/${encodeURIComponent(id)}?context=shared&upgrade=25&affinity=heavy`);
+    const api = new ApiClient({ mode: "fixture" });
+    const shield = (affinity: string, upgrade: number) => {
+      const detail = fixtureEntryDetail("er:weapon:dark-moon-greatsword");
+      detail.entry = { ...detail.entry, entity_id: id, entity_type: "shield", detail_kind: "shield", name_zh: "半坏木盾" };
+      detail.sections = [{
+        kind: "weapon", availability: "available", source_refs: [], context: {},
+        data: {
+          available_affinities: ["standard", "heavy"], available_upgrade_levels: [0, 25],
+          stats: [{ affinity, upgrade_level: upgrade, context: "shared", guard_boost: 40 }],
+        },
+      }];
+      return detail;
+    };
+    vi.spyOn(api, "entryDetail")
+      .mockResolvedValueOnce(shield("heavy", 25))
+      .mockResolvedValueOnce(shield("standard", 25))
+      .mockResolvedValueOnce(shield("standard", 0));
+    const root = document.createElement("div"); document.body.append(root);
+    const dispose = createApp(root, { api });
+    const links = (affinity: string, upgrade: number) => {
+      for (const nav of [".site-nav", ".auxiliary-tools"]) {
+        const link = root.querySelector<HTMLAnchorElement>(`${nav} a[href^="#/compare"]`)!;
+        expect(Object.fromEntries(new URLSearchParams(link.hash.split("?")[1]))).toEqual({
+          l_ds: "eldenring", l: id, l_affinity: affinity, l_upgrade: String(upgrade), l_context: "shared",
+        });
+      }
+    };
+    try {
+      await vi.dynamicImportSettled();
+      await vi.waitFor(() => expect(root.querySelector(".entry-heading .compare-toggle")).not.toBeNull());
+      root.querySelector<HTMLButtonElement>(".entry-heading .compare-toggle")!.click();
+      links("heavy", 25);
+      const workshop = root.querySelector<HTMLDetailsElement>("#section-weapon > details.weapon-workshop")!;
+      if (!workshop.open) workshop.querySelector<HTMLElement>(":scope > summary")!.click();
+      const affinity = () => root.querySelector<HTMLInputElement>(".weapon-affinity-selector input[type=radio]:checked")?.value;
+      expect(affinity()).toBe("heavy");
+      workshop.querySelector<HTMLInputElement>('.weapon-affinity-selector label input[type=radio][value="standard"]')!.click();
+      await vi.waitFor(() => links("standard", 25));
+      expect(affinity()).toBe("standard");
+      const upgrade = workshop.querySelector<HTMLInputElement>(".weapon-upgrade-selector input")!;
+      expect(upgrade.value).toBe("25");
+      upgrade.focus();
+      upgrade.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+      links("standard", 25);
+      await vi.waitFor(() => links("standard", 0));
+      window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+      await vi.dynamicImportSettled();
+      expect(root.querySelector(".weapon-upgrade-selector input")).toBe(upgrade);
+      expect(api.entryDetail).toHaveBeenCalledTimes(3);
+      expect(mount).toHaveBeenCalledTimes(1);
+      root.querySelector<HTMLButtonElement>(".lang-toggle")!.click();
+      await vi.dynamicImportSettled();
+      expect(affinity()).toBe("standard");
+      expect(root.querySelector<HTMLInputElement>(".weapon-upgrade-selector input")?.value).toBe("0");
+      expect(api.entryDetail).toHaveBeenCalledTimes(3);
+      root.querySelector<HTMLButtonElement>(".lang-toggle")!.click();
+      await vi.dynamicImportSettled();
+    } finally { dispose(); root.remove(); history.replaceState(null, "", "/ui/#/search"); }
+  });
+
   it("recovers the same search page and settings after visiting an invalid dataset URL", async () => {
     history.replaceState(null, "", "/ui/#/search?q=blade");
     const root = document.createElement("div"); document.body.append(root);
@@ -103,16 +330,25 @@ describe("application shell", () => {
     window.history.replaceState(null, "", "#/search?view=catalog");
     const root = document.createElement("div");document.body.append(root);
     const api = new ApiClient({ mode: "fixture" });
-    const base = { offset: 0, limit: 30, items: [], facets: { types: [{ value: "weapon", count: 406 }] } };
-    api.catalog = vi.fn().mockResolvedValueOnce({ ...base, total: 4553 }).mockResolvedValue({ ...base, total: 406 });
+    const base = { offset: 0, limit: 30, facets: { types: [{ value: "weapon", count: 406 }] } };
+    const weapon = { id: "er:weapon:1", name: "测试武器", type: "weapon", dlc: 0 };
+    const spell = { id: "er:spell:2", name: "测试魔法", type: "spell", dlc: 0 };
+    api.catalog = vi.fn().mockResolvedValueOnce({ ...base, total: 4553, items: [spell, weapon] })
+      .mockResolvedValue({ ...base, total: 406, items: [weapon] });
     const dispose = createApp(root, { api });
-    await vi.waitFor(() => expect(root.querySelector(".search-results h2")?.textContent).toBe("共 4553 个词条"));
+    const catalog = () => root.querySelector(".search-results")!;
+    await vi.waitFor(() => expect(catalog().textContent).toContain(spell.name));
+    expect(catalog().querySelector("h2")?.textContent).toBe("词条");
+    expect(catalog().querySelector(".catalog-page-status")?.textContent).toBe("第 1 页，共 152 页");
     expect(root.querySelector(".explorer-controls")).toBeNull();
     expect(root.querySelectorAll("form")).toHaveLength(1);
     const input = root.querySelector<HTMLInputElement>('[name=category][value=weapons]')!;
     input.click();
     root.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
-    await vi.waitFor(() => expect(root.querySelector(".search-results h2")?.textContent).toBe("共 406 个词条"));
+    await vi.waitFor(() => expect(catalog().querySelector(".catalog-page-status")?.textContent).toBe("第 1 页，共 14 页"));
+    expect(catalog().textContent).toContain(weapon.name);
+    expect(catalog().textContent).not.toContain(spell.name);
+    expect(catalog().querySelector("h2")?.textContent).toBe("词条");
     expect(window.location.hash).toContain("type=weapon");
     dispose();
   });
@@ -234,13 +470,46 @@ describe("application shell", () => {
     dispose();
   });
 
-  it("renders an explicit unknown-route state", () => {
-    window.location.hash = "#/not-a-page";
+  it.each([
+    ["production", false, "live", 0],
+    ["production", false, "fixture", 4],
+    ["development", true, "live", 4],
+    ["test", false, "live", 4],
+  ] as const)("keeps search available and scopes state examples to %s / DEV=%s / API=%s", (mode, dev, apiMode, count) => {
+    vi.stubEnv("MODE", mode);
+    vi.stubEnv("DEV", dev);
+    vi.stubEnv("VITE_API_MODE", apiMode);
+    history.replaceState(null, "", "/ui/#/search?view=search&fixture=states");
+    const root = document.createElement("div");
+    document.body.append(root);
+    let dispose: (() => void) | undefined;
+    try {
+      dispose = createApp(root, { api: new ApiClient({ mode: "fixture" }) });
+      expect(root.querySelector('form[role="search"]')).not.toBeNull();
+      expect(root.querySelectorAll(".state-grid [data-state]")).toHaveLength(count);
+    } finally {
+      dispose?.();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    ["zh", "未知路由", "链接可能已过期，或页面尚未发布。", "返回检索"],
+    ["en", "Unknown Route", "This link may be outdated or unavailable.", "Back to Search"],
+  ])("renders an explicit unknown-route state in %s", (locale, title, message, label) => {
+    history.replaceState(null, "", `/ui/?lang=${locale}#/not-a-page`);
     const root = document.createElement("div");
     document.body.append(root);
     const dispose = createApp(root, { api: new ApiClient({ mode: "fixture" }) });
-    expect(root.querySelector("[data-state=error]")?.textContent).toContain("未知路由");
-    dispose();
+    try {
+      const panel = root.querySelector("[data-state=error]");
+      expect(panel?.querySelector("h2")?.textContent).toBe(title);
+      expect(panel?.querySelector("p")?.textContent).toBe(message);
+      expect(panel?.querySelector('a[href="#/search"]')?.textContent).toBe(label);
+    } finally {
+      dispose();
+      history.replaceState(null, "", "/ui/#/search");
+    }
   });
 
   it("mounts the typed entry page without presenting the entity id as content", async () => {
@@ -367,6 +636,7 @@ describe("application shell", () => {
   it("switches to English UI via header toggle and displays English entry names first", async () => {
     window.history.replaceState(null, "", "#/entry/er%3Aweapon%3Adark-moon-greatsword");
     const api = new ApiClient({ mode: "fixture" });
+    const read = vi.spyOn(api, "entryDetail");
     const root = document.createElement("div");
     document.body.append(root);
     const dispose = createApp(root, { api });
@@ -383,6 +653,8 @@ describe("application shell", () => {
     // Reset back to Chinese so later tests start cleanly.
     root.querySelector<HTMLButtonElement>(".lang-toggle")!.click();
     expect(document.documentElement.lang).toBe("zh-CN");
+    await vi.waitFor(() => expect(root.querySelector(".entry-heading h1")?.textContent).toBe("暗月大剑"));
+    expect(read).toHaveBeenCalledOnce();
     dispose();
     window.history.replaceState(null, "", "#/search");
   });

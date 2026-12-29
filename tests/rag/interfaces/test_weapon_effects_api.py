@@ -8,7 +8,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
+from elden_rag.application import weapon_effects
 from elden_rag.application.catalog import CatalogService
+from elden_rag.application.weapon_coatings import Coating
 from elden_rag.application.weapon_effects import _COMBAT, _GAME_BUILD, _SOURCES, _TUTORIAL
 from elden_rag.config import Profile
 from elden_rag.interfaces.weapon_effects import install_weapon_effects
@@ -20,6 +22,8 @@ from elden_rag.storage.weapon_effects import WeaponEffectPoint, WeaponEffectRead
 SWORD = "er:weapon:3000000"
 AXE = "er:weapon:14500000"
 SKILL = "er:skill:106"
+ASH, OTHER_ASH = "er:gem:10000", "er:gem:10100"
+ART, ART_MEMBER = "er:skill:100", "er:skill:101"
 GREASE = "er:goods:1400"
 MAGIC = "er:goods:4460"
 LIGHTNING = "er:goods:6960"
@@ -29,13 +33,26 @@ KINDS = {
     SWORD: "weapon", AXE: "weapon", SKILL: "skill", GREASE: "consumable", MAGIC: "sorcery",
     LIGHTNING: "incantation", GRIP: "talisman", THROW: "talisman", _COMBAT: "mechanic",
 }
+GREASES = tuple(f"er:goods:{number}" for number in (
+    1400, 1410, 1420, 1430, 1440, 1450, 1460, 1470, 1480, 1490,
+    1500, 1510, 1520, 1530, 1540, 1550, 1560, 1590,
+    2001400, 2001410, 2001420, 2001430, 2001450, 2001480, 2001600,
+    2001500, 2001510, 2001520, 2001530, 2001550,
+))
+SORCERIES = ("er:goods:4460", "er:goods:4490", "er:goods:4660")
+INCANTATIONS = tuple(f"er:goods:{number}" for number in (6250, 6320, 6770, 6960, 6970, 7230))
+EXCLUDED = {
+    "er:goods:1690": "consumable", "er:goods:4470": "sorcery", "er:goods:6740": "incantation",
+    "er:goods:2007010": "incantation", "er:goods:1570": "consumable", "er:goods:2001540": "consumable",
+    "er:weapon:50110000": "ammo", "er:weapon:30030000": "shield",
+}
 
 
-def _entity(key):
+def _entity(key, kind=None):
     _, family, number = key.split(":")
-    table = {"weapon": "Weapon", "skill": "SwordArts", "goods": "Goods", "accessory": "Accessory"}[family]
+    table = {"weapon": "Weapon", "skill": "SwordArts", "goods": "Goods", "accessory": "Accessory", "gem": "Gem"}[family]
     return {
-        "entity_id": key, "entity_type": KINDS[key], "game_id": f"{table}:{number}", "build_id": "detail",
+        "entity_id": key, "entity_type": kind or KINDS[key], "game_id": f"{table}:{number}", "build_id": "detail",
         "verification_status": "verified_by_game_id", "description": "synthetic description",
         "source_refs": [
             {"kind": "fact", "source_id": source, "revision": revision, "game_version": _GAME_BUILD,
@@ -67,6 +84,9 @@ def mounted(monkeypatch, tmp_path):
     state.reads = []
     state.rows = {key: _entity(key) for key in KINDS if key != _COMBAT}
     state.bindings = (SkillBinding(SWORD, SkillOwnerHit("default", SKILL), True),)
+    state.ashes = None
+    state.candidates = ()
+    state.ash_reads = []
     state.point = WeaponEffectPoint(SWORD, "3000000", "sha256:" + "1" * 64, True, False, True,
                                     False, False, 106, True, same_motion=True)
 
@@ -83,7 +103,11 @@ def mounted(monkeypatch, tmp_path):
                            rag_baseline={"build_id": "rag", "database_sha256": "a" * 64})
     detail.enrichments_for_entity = lambda key: (state.mechanic,) if key == _COMBAT else ()
     detail.get_entities_many = lambda keys: {key: state.rows[key] for key in keys if key in state.rows}
-    detail.skill_bindings = lambda ids, **kwargs: state.bindings
+    def bindings(ids, *, incoming, compatible):
+        assert ids == {state.point.member_id} and not incoming
+        return state.candidates if compatible else state.bindings
+
+    detail.skill_bindings = bindings
     state.detail_projection_service = service(detail)
     state.search_service = service(repo("rag", "a"))
     catalog = state.catalog_service = object.__new__(CatalogService)
@@ -102,6 +126,13 @@ def mounted(monkeypatch, tmp_path):
         return state.point
 
     monkeypatch.setattr(WeaponEffectReader, "read", read)
+
+    def compatible_ashes(self, repository, point):
+        assert repository is detail
+        state.ash_reads.append(point)
+        return state.ashes
+
+    monkeypatch.setattr(WeaponEffectReader, "compatible_ashes", compatible_ashes)
     state.reverse_reads = []
     state.enchantments = (
         replace(state.point, member_id=AXE, parameter_id="14500000", right_hand=False),
@@ -134,6 +165,290 @@ def _links(conditions):
     return [link["id"] for link in conditions["links"]]
 
 
+def _add_article(state, key, kind):
+    catalog = state.catalog_service
+    state.rows[key] = _entity(key, "weapon" if kind == "ammo" else kind)
+    catalog._canonical_by_member[key] = key
+    catalog._all_entity_ids.add(key)
+    catalog.article_names[key] = "同名"
+    catalog.article_types[key] = [kind]
+    catalog.member_ids[key] = (key,)
+
+
+@pytest.fixture
+def media(mounted):
+    fetch, state = mounted
+    for key, kind in {
+        **dict.fromkeys(GREASES, "consumable"), **dict.fromkeys(SORCERIES, "sorcery"),
+        **dict.fromkeys(INCANTATIONS, "incantation"), **EXCLUDED,
+    }.items():
+        _add_article(state, key, kind)
+    return fetch, state
+
+
+@pytest.fixture
+def with_ashes(mounted):
+    fetch, state = mounted
+    _add_article(state, ASH, "ash_of_war")
+    _add_article(state, OTHER_ASH, "ash_of_war")
+    _add_article(state, ART, "skill")
+    state.rows[ART_MEMBER] = _entity(ART_MEMBER, "skill")
+    state.catalog_service._canonical_by_member[ART_MEMBER] = ART
+    state.catalog_service.member_ids[ART] = (ART, ART_MEMBER)
+    state.ashes = ((ASH, ART), (OTHER_ASH, ART_MEMBER))
+    state.candidates = tuple(SkillBinding(SWORD, SkillOwnerHit("compatible", skill, ash), True)
+                             for ash, skill in state.ashes)
+    return fetch, state
+
+
+def test_ashes_preserve_selected_affinity_and_exact_bound_skill_members(with_ashes):
+    fetch, state = with_ashes
+    repo = state.detail_projection_service.repository
+    batches = []
+    get = repo.get_entities_many
+
+    def read(keys):
+        batches.append(tuple(keys))
+        return get(batches[-1])
+
+    repo.get_entities_many = read
+    row = fetch().json()["conditions"]
+    assert row["ashes"] == [{"id": ASH, "skill_id": ART}, {"id": OTHER_ASH, "skill_id": ART_MEMBER}]
+    assert len(batches) <= 2 and any({ASH, OTHER_ASH, ART, ART_MEMBER} <= set(keys) for keys in batches)
+    standard = state.point
+    state.ashes = ((OTHER_ASH, ART_MEMBER),)
+    state.point = replace(standard, affinity="fire", parameter_id="3000400", enhance=False)
+    row = fetch(query="affinity=fire&upgrade_level=25").json()["conditions"]
+    assert row["ashes"] == [{"id": OTHER_ASH, "skill_id": ART_MEMBER}]
+    assert row["skill_id"] == SKILL and not row["can_enchant"]
+    assert state.ash_reads == [standard, state.point]
+
+
+def test_only_a_confirmed_empty_ash_selection_returns_an_empty_list(with_ashes):
+    fetch, state = with_ashes
+    state.ashes = ()
+    assert fetch().json()["conditions"]["ashes"] == []
+    state.ashes = None
+    assert fetch().json()["conditions"]["ashes"] is None
+
+
+def _assert_ashes_unavailable(fetch):
+    row = fetch().json()["conditions"]
+    assert row["ashes"] is None
+    assert row["skill_id"] == SKILL and row["can_enchant"]
+    assert _links(row) == [GREASE, MAGIC, LIGHTNING, GRIP, _COMBAT]
+    assert row["links"][0]["coating"]["field"] == "fire"
+
+
+@pytest.mark.parametrize("problem", [
+    "wrong_affinity", "locked", "inferred", "missing_weapon_source", "merged_weapon", "unlisted_default",
+])
+def test_ash_reads_require_the_verified_weapon_coordinate_and_replaceable_slot(with_ashes, problem):
+    fetch, state = with_ashes
+    catalog = state.catalog_service
+    if problem == "wrong_affinity":
+        state.point = replace(state.point, affinity="heavy", parameter_id="3000100")
+    elif problem == "locked":
+        state.bindings = (replace(state.bindings[0], replaceable=False),)
+    elif problem == "inferred":
+        state.bindings = (replace(state.bindings[0], replacement_basis="infusion_enabled"),)
+    elif problem == "missing_weapon_source":
+        state.rows[SWORD]["source_refs"] = []
+    elif problem == "merged_weapon":
+        catalog._canonical_by_member[AXE] = SWORD
+        catalog.member_ids[SWORD] = (SWORD, AXE)
+    else:
+        catalog.member_ids[SKILL] = ()
+    row = fetch().json()["conditions"]
+    assert row["ashes"] is None and not state.ash_reads
+    assert row["can_enchant"] and GREASE in _links(row)
+
+
+@pytest.mark.parametrize("problem", [
+    "missing_ash", "wrong_ash_id", "hidden_ash", "merged_ash", "wrong_type", "hidden_skill",
+    "stale_member", "duplicate_member", "wrong_skill_id", "withdrawn", "different_build", "wrong_revision",
+])
+def test_one_unverified_ash_or_skill_invalidates_just_the_candidate_list(with_ashes, problem):
+    fetch, state = with_ashes
+    catalog = state.catalog_service
+    if problem == "missing_ash":
+        del state.rows[OTHER_ASH]
+    elif problem == "wrong_ash_id":
+        state.rows[OTHER_ASH]["game_id"] = "Gem:10000"
+    elif problem == "hidden_ash":
+        catalog._all_entity_ids.remove(OTHER_ASH)
+    elif problem == "merged_ash":
+        catalog.member_ids[OTHER_ASH] = (OTHER_ASH, ASH)
+    elif problem == "wrong_type":
+        catalog.article_types[OTHER_ASH] = ["skill"]
+    elif problem == "hidden_skill":
+        catalog._all_entity_ids.remove(ART)
+    elif problem == "stale_member":
+        catalog.member_ids[ART] = (ART,)
+    elif problem == "duplicate_member":
+        catalog.member_ids[ART] = (ART, ART, ART_MEMBER)
+    elif problem == "wrong_skill_id":
+        state.rows[ART_MEMBER]["game_id"] = "SwordArts:100"
+    elif problem == "withdrawn":
+        state.rows[ART_MEMBER]["withdrawn"] = True
+    elif problem == "different_build":
+        state.rows[OTHER_ASH]["build_id"] = "other"
+    else:
+        state.rows[OTHER_ASH]["source_refs"][2]["revision"] = "other"
+    _assert_ashes_unavailable(fetch)
+
+
+@pytest.mark.parametrize("problem", [
+    "binding_missing", "other_owner", "canonical_instead_of_member", "conflicting_binding", "not_replaceable",
+    "default_instead_of_candidate", "inferred", "repeated_ash", "malformed", "active_skill", "wrong_family",
+])
+def test_ash_pairs_need_unique_exact_compatible_bindings(with_ashes, problem):
+    fetch, state = with_ashes
+    first, second = state.candidates
+    if problem == "binding_missing":
+        state.candidates = (first,)
+    elif problem == "other_owner":
+        state.candidates = (first, replace(second, weapon_id=AXE))
+    elif problem == "canonical_instead_of_member":
+        state.candidates = (first, replace(second, hit=replace(second.hit, skill_id=ART)))
+    elif problem == "conflicting_binding":
+        state.candidates += (replace(second, hit=replace(second.hit, skill_id=ART)),)
+    elif problem == "not_replaceable":
+        state.candidates = (first, replace(second, replaceable=False))
+    elif problem == "default_instead_of_candidate":
+        state.candidates = (first, replace(second, hit=replace(second.hit, mode="default")))
+    elif problem == "inferred":
+        state.candidates = (first, replace(second, replacement_basis="infusion_enabled"))
+    elif problem == "repeated_ash":
+        state.ashes += ((OTHER_ASH, ART_MEMBER),)
+    elif problem == "malformed":
+        state.ashes += ((None,),)
+    elif problem == "active_skill":
+        state.ashes = ((ASH, ART), (OTHER_ASH, SKILL))
+        state.candidates = (first, replace(second, hit=replace(second.hit, skill_id=SKILL)))
+    else:
+        state.ashes += ((GREASE, ART),)
+    _assert_ashes_unavailable(fetch)
+
+
+@pytest.mark.parametrize("failure", ["reader", "batch"])
+def test_ash_lookup_errors_do_not_break_the_weapon_panel(with_ashes, monkeypatch, failure):
+    fetch, state = with_ashes
+    repo = state.detail_projection_service.repository
+    get = repo.get_entities_many
+
+    def unavailable(*args):
+        raise OSError("unavailable")
+
+    def read(keys):
+        if ASH in keys:
+            raise ValueError("unreadable candidate")
+        return get(keys)
+
+    if failure == "reader":
+        monkeypatch.setattr(WeaponEffectReader, "compatible_ashes", unavailable)
+    else:
+        repo.get_entities_many = read
+    _assert_ashes_unavailable(fetch)
+
+
+def test_all_registered_media_share_the_forward_and_reverse_hand_check(media):
+    fetch, state = media
+    spells = SORCERIES + INCANTATIONS
+    assert set(weapon_effects._ENCHANTMENTS) == set(GREASES + spells)
+    assert _links(fetch().json()["conditions"]) == [*GREASES, *spells, GRIP, _COMBAT]
+    state.point = state.enchantments[0]
+    assert _links(fetch(AXE).json()["conditions"]) == [*GREASES, THROW, _COMBAT]
+    state.point = replace(state.point, enhance=False)
+    assert _links(fetch(AXE).json()["conditions"]) == [THROW, _COMBAT]
+    for key in GREASES + spells:
+        result = state.reverse(key).json()
+        assert result["entity_id"] == key and result["availability"] == "available"
+        assert result["hand"] == ("unspecified" if key in GREASES else "right")
+        assert {item["entity_id"]: item["affinities"] for item in result["items"]} == {
+            SWORD: ["standard", "heavy"], **({AXE: ["standard"]} if key in GREASES else {}),
+        }
+
+
+def test_unregistered_goods_shields_and_ammo_never_open_weapon_parameters(media):
+    fetch, state = media
+    for key in EXCLUDED:
+        assert state.reverse(key).json()["availability"] == "not_applicable"
+        assert fetch(key).json()["availability"] == "not_applicable"
+    assert not state.reads and not state.reverse_reads
+    assert not set(EXCLUDED).intersection(_links(fetch().json()["conditions"]))
+    assert state.reverse().json()["availability"] == "available"
+    assert state.reverse_reads == [(SWORD, AXE)]
+
+
+def test_missing_ambiguous_or_unverified_media_only_hide_their_own_links(media):
+    fetch, state = media
+    missing, ambiguous, wrong, blank = "er:goods:1590", "er:goods:2001550", "er:goods:6970", "er:goods:4490"
+    del state.rows[missing]
+    state.catalog_service.member_ids[ambiguous] = (ambiguous, "er:goods:2001540")
+    state.rows[wrong]["source_refs"][2]["withdrawn"] = True
+    state.catalog_service.article_names[blank] = "  "
+    rejected = (missing, ambiguous, wrong, blank)
+    row = fetch().json()["conditions"]
+    assert row["can_enchant"] and row["skill_id"] == SKILL
+    assert _links(row) == [key for key in (*GREASES, *SORCERIES, *INCANTATIONS, GRIP, _COMBAT)
+                           if key not in rejected]
+    for key in rejected:
+        assert state.reverse(key).json()["availability"] == "no_data"
+    assert not state.reverse_reads
+    assert state.reverse("er:goods:2001600").json()["total"] == 2
+
+
+def test_coating_contract_keeps_fixed_bonuses_separate_from_effects(media):
+    fetch, state = media
+    links = fetch().json()["conditions"]["links"]
+    assert all(set(link) == {"id", "name", "name_en", "coating"} for link in links)
+    coatings = {link["id"]: link["coating"] for link in links}
+    assert all(set(coatings[key]) == {"field", "amount", "seconds", "effect"}
+               for key in GREASES + SORCERIES + INCANTATIONS)
+    assert coatings[GREASE] == {"field": "fire", "amount": 85, "seconds": 60, "effect": None}
+    assert coatings["er:goods:2001500"] == {"field": "fire", "amount": 135, "seconds": 25, "effect": None}
+    dragon = coatings["er:goods:1480"]
+    assert dragon["field"] is dragon["amount"] is None and dragon["seconds"] == 60 and dragon["effect"]
+    festive = coatings["er:goods:2001600"]
+    assert (festive["field"], festive["amount"], festive["seconds"]) == ("holy", 100, 60)
+    assert festive["effect"] and coatings[GRIP] is coatings[_COMBAT] is None
+    for key in SORCERIES + INCANTATIONS:
+        spell = coatings[key]
+        assert spell["field"] is spell["amount"] is None and spell["seconds"] > 0 and spell["effect"]
+    assert "coating" not in state.reverse("er:goods:2001600").text
+
+
+def test_only_matching_local_sources_can_supply_coatings_and_missing_values_keep_links(mounted, monkeypatch):
+    fetch, state = mounted
+    calls = []
+
+    def lookup(key):
+        calls.append(key)
+        return Coating(seconds=12) if key == MAGIC else None
+
+    def invalidate_regulation(key):
+        regulation, = (ref for ref in state.rows[key]["source_refs"] if ref["source_id"] == "local_regulation")
+        regulation["revision"] = "sha256:" + "0" * 64
+
+    monkeypatch.setattr(weapon_effects, "coating_for", lookup)
+    invalidate_regulation(LIGHTNING)
+    row = fetch().json()["conditions"]
+    assert _links(row) == [GREASE, MAGIC, GRIP, _COMBAT]
+    assert row["links"][1]["coating"] == {"field": None, "amount": None, "seconds": 12, "effect": None}
+    assert all(link["coating"] is None for link in row["links"] if link["id"] != MAGIC)
+    assert state.reverse(LIGHTNING).json()["availability"] == "no_data"
+    assert state.reverse(MAGIC).json()["availability"] == "available"
+
+    invalidate_regulation(SWORD)
+    row = fetch().json()["conditions"]
+    assert _links(row) == [GREASE, MAGIC, _COMBAT]
+    assert all(link["coating"] is None for link in row["links"])
+    state.point = replace(state.point, revision="other")
+    assert fetch().json()["availability"] == "no_data"
+    assert calls == [GREASE, MAGIC]
+
+
 def test_configured_enchantment_changes_without_losing_a_verified_action(mounted):
     fetch, state = mounted
     response = fetch()
@@ -163,6 +478,7 @@ def test_attack_example_needs_member_motion_and_right_hand_spells_need_right_han
     state.point = replace(state.point, same_motion=False, two_hand=False)
     row = fetch(AXE).json()["conditions"]
     assert not row["same_motion"] and _links(row) == [GREASE]
+    assert row["links"][0]["coating"]["field"] == "fire"
 
 
 @pytest.mark.parametrize("problem", [
@@ -202,8 +518,8 @@ def test_unreadable_or_wrong_source_cannot_become_an_example(mounted, problem):
 
 
 @pytest.mark.parametrize("problem", ["hidden", "ambiguous", "wrong_skill", "ash", "unverified", "other_member"])
-def test_skill_needs_the_exact_visible_default_not_a_candidate(mounted, problem):
-    fetch, state = mounted
+def test_skill_needs_the_exact_visible_default_not_a_candidate(with_ashes, problem):
+    fetch, state = with_ashes
     if problem == "hidden":
         state.catalog_service._all_entity_ids.remove(SKILL)
     elif problem == "ambiguous":
@@ -218,9 +534,12 @@ def test_skill_needs_the_exact_visible_default_not_a_candidate(mounted, problem)
         state.bindings = (SkillBinding(AXE, SkillOwnerHit("default", SKILL), True),)
     row = fetch().json()["conditions"]
     assert row["skill_id"] is None and row["can_enchant"] is True
+    assert row["ashes"] is None and not state.ash_reads
 
 
-@pytest.mark.parametrize("problem", ["proxy", "public", "foreign", "old", "dataset", "catalog", "profile"])
+@pytest.mark.parametrize("problem", [
+    "proxy", "public", "foreign", "old", "dataset", "catalog", "profile", "overlay", "guide", "version",
+])
 def test_unauthorized_reads_never_open_weapon_parameters(mounted, monkeypatch, problem):
     fetch, state = mounted
     headers = {}
@@ -236,11 +555,17 @@ def test_unauthorized_reads_never_open_weapon_parameters(mounted, monkeypatch, p
         state.dataset_id = "convergence"
     elif problem == "catalog":
         state.catalog_service.build_id = "mismatch"
+    elif problem == "overlay":
+        state.detail_projection_service.repository._overlay_mode = True
+    elif problem == "guide":
+        state.detail_projection_service.repository.is_mod_guide = True
+    elif problem == "version":
+        state.detail_projection_service.repository.manifest["options"]["detail_game_version"] = "1.16"
     else:
         state.detail_projection_service.repository.public_only = True
     data = fetch(headers=headers).json()
     assert data["availability"] == "no_data" and data["conditions"] is None
-    assert state.reads == []
+    assert state.reads == state.ash_reads == []
     reverse = state.reverse(headers=headers).json()
     assert reverse["availability"] == "no_data" and reverse["items"] == [] and reverse["total"] == 0
     assert reverse["affinities"] == reverse["weapon_types"] == []

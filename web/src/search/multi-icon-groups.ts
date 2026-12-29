@@ -5,7 +5,7 @@ import { t } from "../i18n";
 import { resolveRoute } from "../router";
 import { toCatalogRequest } from "./catalog";
 import type { ChooseObject } from "./icon-lookup";
-import { noIconQueryMatches } from "./icon-query";
+import { noIconQueryMatches, type CropHit, type CropReview } from "./icon-query";
 import type { MultiIconOptions } from "./multi-icon";
 import { iconMethod, ownedIconPath, ownsEntry, type DisplayedIcon, type IconMethod } from "./multi-icon-source";
 import { DatasetQueries } from "./multi-query";
@@ -105,9 +105,10 @@ function renderCards(body: HTMLElement, data: VisualResponse, options: MultiIcon
 
 export function createIconGroup(
   options: MultiIconOptions, choice: DatasetChoice, changed: () => void, source?: DisplayedIcon,
-  choose?: ChooseObject,
+  choose?: ChooseObject, review?: CropReview,
 ) {
   const id = choice.id;
+  const dataset = options.api.datasetId;
   const method = iconMethod(choice, source);
   const mode = source && method ? {
     reference: t("找相似外观", "Similar icons"),
@@ -166,13 +167,19 @@ export function createIconGroup(
 
   check.onchange = () => {
     enabled = check.checked;
-    if (!enabled) clear();
+    if (!enabled) { clear(); review?.clear(id); }
     changed();
   };
 
-  async function search(readPixels: () => string, query: string): Promise<void> {
+  async function search(readPixels: () => string, query: string, refining = false, cached?: CropHit): Promise<void> {
     if (!check.checked || !target.request || !method) return;
+    if (refining && !query && !original) {
+      clear();
+      section.dataset.status = "waiting";
+      return;
+    }
     clear(false);
+    if (cached) original = cached.original;
     section.hidden = false;
     section.dataset.status = "pending";
     section.setAttribute("aria-busy", "true");
@@ -180,21 +187,27 @@ export function createIconGroup(
     const active = controller = new AbortController();
     const current = () => !active.signal.aborted && section.isConnected;
     try {
-      if (source && !source.current()) throw new Error();
+      if (options.api.datasetId !== dataset || (source && !source.current())) throw new Error();
       const client = options.api.forDataset(id);
-      if (client.datasetId !== id) throw new Error();
-      if (method !== iconMethod(choice, source)) throw new Error();
-      const input = method === "reference" && source ? { reference: source.reference }
-        : method === "entity" && source ? { entity_id: source.id }
-        : { rgb: readPixels() };
-      const data = !query && original ? original
-        : await client.iconSearch<VisualResponse>({ ...target.request, ...input, query }, active.signal);
+      if (client.datasetId !== id || method !== iconMethod(choice, source)) {
+        review?.clear(id);
+        throw new Error();
+      }
+      let data = cached?.data ?? (!query ? original : undefined);
+      if (!data) {
+        const input = method === "reference" && source ? { reference: source.reference }
+          : method === "entity" && source ? { entity_id: source.id }
+          : { rgb: readPixels() };
+        data = await client.iconSearch<VisualResponse>({ ...target.request, ...input, query }, active.signal);
+      }
       if (!current()) return;
-      if (client.datasetId !== id || !validCards(data, id, source) || (source && !source.current())) throw new Error();
+      if (options.api.datasetId !== dataset || client.datasetId !== id
+        || !validCards(data, id, source) || (source && !source.current())) throw new Error();
       const matches = source?.owner === id ? withoutSource(data, source.id) : data;
       const n = renderCards(body, matches, options, title.id, query, choose);
       if (!query) original = data;
       else if (original?.build_id !== data.build_id) original = undefined;
+      review?.remember(body, data, query, original, name);
       section.dataset.status = "ready";
       status.textContent = t(`${n} 个图标`, n === 1 ? "1 icon" : `${n} icons`);
     } catch (error) {
@@ -227,5 +240,10 @@ export function createIconGroup(
     }
   }
 
-  return { selector, check, section, configure, clear, search, method };
+  function batchTarget() {
+    if (source || !check.checked || check.disabled || !target.request || !enabled || !choice.available
+      || method !== "rgb" || iconMethod(choice) !== "rgb" || options.api.datasetId !== dataset) return;
+    return { id, api: options.api.forDataset(id), request: target.request };
+  }
+  return { selector, check, section, configure, clear, search, batchTarget, method, get enabled() { return enabled; } };
 }

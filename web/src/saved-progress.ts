@@ -1,3 +1,4 @@
+import { element } from "./dom";
 import { t } from "./i18n";
 import type { SavedLibrary } from "./saved";
 import type { SavedRow } from "./saved-row";
@@ -7,17 +8,15 @@ export const NOTE_LIMIT = 240;
 export function attachProgress(record: SavedRow, library: SavedLibrary, refresh: () => void) {
   const { owner, item, row } = record;
   if (item.kind !== "entry") return;
-  const check = document.createElement("label");
-  check.className = "saved-progress";
-  const done = document.createElement("input");
+  const check = element("label", "saved-progress");
+  const done = element("input");
   done.type = "checkbox";
   done.checked = !!item.completed;
   check.append(done);
-  const notes = document.createElement("details");
-  notes.className = "saved-note";
-  const toggle = document.createElement("summary");
+  const notes = element("details", "saved-note");
+  const toggle = element("summary");
   notes.append(toggle);
-  const warning = document.createElement("small");
+  const warning = element("small");
   warning.className = "saved-progress-warning";
   warning.setAttribute("role", "status");
   row.prepend(check);
@@ -52,7 +51,7 @@ export function attachProgress(record: SavedRow, library: SavedLibrary, refresh:
       refresh();
       return;
     }
-    const input = document.createElement("textarea");
+    const input = element("textarea");
     input.maxLength = NOTE_LIMIT;
     input.rows = 2;
     input.autocomplete = "off";
@@ -60,7 +59,7 @@ export function attachProgress(record: SavedRow, library: SavedLibrary, refresh:
     input.placeholder = t("记下位置、路线或下一步", "Location, route or next step");
     input.setAttribute("aria-label", t(`${record.label}的本地笔记`, `Local note for ${record.label}`));
     input.value = item.note ?? "";
-    const hint = document.createElement("small");
+    const hint = element("small");
     const count = () => {
       hint.textContent = t("自动保存在本机", "Autosaved locally") + ` · ${input.value.length}/${NOTE_LIMIT}`;
     };

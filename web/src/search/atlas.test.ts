@@ -104,21 +104,42 @@ describe("catalog sort and layout", () => {
 });
 
 describe("catalog data and keyboard interaction", () => {
-  it("keeps the illustrated filter across search, catalog, saved links and reset", () => {
+  it.each(["zh", "en"] as const)("keeps the illustrated filter across search, catalog, saved links and reset (%s)", lang => {
+    setLocale(lang, false);
     const state = parseSearchState(new URLSearchParams("illustrated=1&category=weapons"));
     const form = createSearchForm(state);
     form.dispatchEvent(new CustomEvent("facetdata", { detail: { ...catalog, illustrated: 17 } }));
     const art = form.querySelector<HTMLInputElement>("[name=illustrated]")!;
     expect(art.checked).toBe(true);
-    expect(art.closest("label")?.textContent).toContain("17");
+    const label = art.closest("label")!;
+    expect(label.hidden).toBe(false);
+    expect(label.textContent).toBe(lang === "zh" ? "仅带图标" : "With icons only");
+    expect(label.querySelector("small")).toBeNull();
     expect(toCatalogRequest(stateFromForm(form))).toMatchObject({ illustrated: true });
     expect(toSearchRequest({ ...state, query: "moon" }).catalog_filters).toMatchObject({ illustrated: true });
     expect(searchHash(stateFromForm(form))).toContain("illustrated=1");
     form.dispatchEvent(new Event("clearfilters"));
     expect(art.checked).toBe(false);
     expect(searchHash(stateFromForm(form))).not.toContain("illustrated");
+    expect(label.hidden).toBe(false);
     form.dispatchEvent(new CustomEvent("facetdata", { detail: { ...catalog, illustrated: 0 } }));
-    expect(art.closest("label")?.hidden).toBe(true);
+    expect(label.hidden).toBe(true);
+  });
+
+  it("keeps a linked icon filter removable across partial metadata, then restores it when available", () => {
+    const form = createSearchForm(parseSearchState(new URLSearchParams("illustrated=1")));
+    document.body.append(form);
+    cleanups.push(() => form.remove());
+    const label = form.querySelector<HTMLElement>(".illustrated-filter")!;
+    form.dispatchEvent(new CustomEvent("facetmeta", { detail: { ...catalog, illustrated: 0 } }));
+    form.dispatchEvent(new CustomEvent("facetdata", { detail: catalog }));
+    expect(label.hidden).toBe(false);
+    form.querySelector<HTMLButtonElement>(".selected-filters button")!.click();
+    expect(stateFromForm(form).catalogFilters?.illustrated).toBeUndefined();
+    expect(label.hidden).toBe(true);
+    form.dispatchEvent(new CustomEvent("facetmeta", { detail: { ...catalog, illustrated: 9 } }));
+    expect(label.hidden).toBe(false);
+    expect(label.textContent).toBe("仅带图标");
   });
 
   it("hides unsupported categories, narrows combined labels, and keeps guide acquisition filters", async () => {
@@ -157,6 +178,28 @@ describe("catalog data and keyboard interaction", () => {
     });
     expect(form.querySelector<HTMLSelectElement>("[name=mod_diff]")!.disabled).toBe(false);
     expect(sessionStorage.length).toBe(0);
+  });
+
+  it.each([false, true])("keeps controls for identical initial counts and refreshes changed counts (%s)", async changed => {
+    let finish!: (value: CatalogResponse) => void;
+    const pending = new Promise<CatalogResponse>(resolve => { finish = resolve; });
+    const { root } = mount("", {
+      api: { catalog: vi.fn().mockReturnValue(pending), search: vi.fn() },
+      catalogSummary: { ...catalog, mod_diff_applicable: false },
+    });
+    const choice = () => root.querySelector<HTMLInputElement>("[name=acquisition_types]")!;
+    await vi.waitFor(() => expect(choice()).toBeTruthy());
+    const original = choice();
+    original.closest("details")!.open = true;
+    original.focus();
+    const data = structuredClone(catalog);
+    data.mod_diff_applicable = true;
+    if (changed) data.facets.acquisition_types![0]!.count = 3;
+    finish(data);
+    await vi.waitFor(() => expect(root.querySelector(".catalog-results .result-link")).not.toBeNull());
+    if (!changed) expect(choice()).toBe(original);
+    expect(choice().closest("label")?.textContent).toContain(changed ? "(3)" : "(7)");
+    expect(document.activeElement).toBe(choice());
   });
 
   it("preserves dynamic keyword facets when delayed catalog metadata arrives and skips the extra catalog call", async () => {

@@ -1,29 +1,9 @@
+import { matrixFields } from "../api/weapon-matrix";
 import type { EnemyStat } from "../api/types";
-import { ENEMY_PHASE_LABELS_EN, isEn, t } from "../i18n";
+import { t } from "../i18n";
 import type { EnemyColumn, EnemyComparison } from "./enemy-compare";
-
-const DAMAGE = ["physical", "strike", "slash", "pierce", "magic", "fire", "lightning", "holy"];
-const STATUS = ["bleed", "frost", "poison", "scarlet_rot", "sleep", "madness", "death_blight"];
-
-const ENEMY_PHASES: Record<string, [string, string?]> = {
-  boss_phase_1: ["第一阶段"], boss_phase_2: ["第二阶段"], beast_clergyman: ["野兽祭司"],
-  black_blade: ["黑剑玛利喀斯"], blade_of_miquella: ["第一阶段 · 米凯拉的锋刃"], goddess_of_rot: ["第二阶段 · 腐败女神"],
-  first_elden_lord_phase_1: ["第一阶段 · 葛孚雷"], hoarah_loux: ["第二阶段 · 荷莱·露"],
-  first_elden_lord_phase_2: ["黄金幻影 · 葛孚雷"],
-  god_devouring_serpent: ["噬神大蛇", "God-Devouring Serpent"],
-  lord_of_blasphemy: ["亵渎君王拉卡德", "Rykard, Lord of Blasphemy"],
-  starscourge: ["碎星拉塔恩", "Starscourge Radahn"],
-  promised_consort: ["约定之王拉塔恩", "Promised Consort Radahn"],
-  consort_of_miquella: ["米凯拉的王拉塔恩", "Radahn, Consort of Miquella"],
-  lord_of_blood: ["鲜血君王蒙格", "Mohg, Lord of Blood"], the_omen: ["恶兆之子蒙格", "Mohg, the Omen"],
-  impaler: ["穿刺者梅瑟莫", "Messmer the Impaler"], base_serpent: ["恶之蛇梅瑟莫", "Base Serpent Messmer"],
-};
-
-export function enemyPhase(stat: EnemyStat): string | undefined {
-  if (!stat.phase || !Object.hasOwn(ENEMY_PHASES, stat.phase)) return;
-  const names = ENEMY_PHASES[stat.phase]!;
-  return isEn() ? names[1] ?? ENEMY_PHASE_LABELS_EN[stat.phase] : names[0];
-}
+import { ENEMY_PHASES } from "./enemy-phase";
+import { DAMAGE_TYPES, mechanicLabel } from "./entry-summary";
 
 interface Measure {
   key: string;
@@ -31,6 +11,7 @@ interface Measure {
   shown: string;
   value: number | null;
   unit: "hp" | "points" | "percent";
+  excluded?: boolean;
 }
 
 interface Group {
@@ -81,48 +62,67 @@ function signed(value: number): string {
   return (value > 0 ? "+" : "") + value;
 }
 
+export function enemyThreshold(stat: EnemyStat, key: string, immunityEvidence: boolean) {
+  const item = stat.resistances[key];
+  if (item?.state === "known" && item.threshold != null && Number.isFinite(item.threshold) && item.threshold >= 0) {
+    return item.threshold;
+  }
+  if (item?.state === "immune" && item.threshold === null) {
+    return immunityEvidence && !stat.limitations.includes("immunity_unverified") ? "immune" : "unverified";
+  }
+  return null;
+}
+
+export function enemyStatusDisabled(stat: EnemyStat, key: string) {
+  return !!stat.encounter && Array.isArray(stat.disabled_statuses) && stat.disabled_statuses.includes(key);
+}
+
 // Single-record and pinned views must give the same meaning to missing values,
 // numeric thresholds and separately verified immunity.
 export function enemyValues(
-  stat: EnemyStat, column: EnemyColumn, immunityEvidence: boolean, label: (key: string) => string | undefined,
+  stat: EnemyStat, column: EnemyColumn, evidence: { immunity: boolean },
 ): EnemyRecord {
   const missing = t("暂无数据", "N/A");
   const points = t(" 点", " pts");
   const base: Group = {
-    title: t("基础数值", "Base Stats"),
+    title: t("数值", "Base Stats"),
     rows: [
-      { key: "hp", label: t("基础血量", "Base HP"), unit: "hp", value: stat.hp,
+      { key: "hp", label: t("血量", "Base HP"), unit: "hp", value: stat.hp,
         shown: stat.hp == null ? missing : stat.hp + " HP" },
-      { key: "stance", label: t("基础架势", "Base Stance"), unit: "points", value: stat.stance,
+      { key: "stance", label: t("韧性", "Base Stance"), unit: "points", value: stat.stance,
         shown: stat.stance == null ? missing : stat.stance + points },
     ],
     notes: [],
   };
   const damage: Group = {
     title: t("伤害减免", "Damage Negation"),
-    rows: DAMAGE.map(key => {
+    rows: DAMAGE_TYPES.map(key => {
       const n = stat.damage_negation[key];
       const value = n != null && Number.isFinite(n) ? n : null;
-      return { key, label: label(key)!, unit: "percent", value, shown: value == null ? missing : signed(value) + "%" };
+      return { key, label: mechanicLabel(key)!, unit: "percent", value, shown: value == null ? missing : signed(value) + "%" };
     }),
     notes: [t("正值减少所受伤害，负值增加所受伤害。",
       "Positive values reduce incoming damage. Negative values increase it.")],
   };
   const resistance: Group = {
-    title: t("基础异常抗性阈值", "Base Status Thresholds"),
-    rows: STATUS.map(key => {
-      const item = stat.resistances[key];
-      const value = item?.state === "known" && item.threshold != null
-        && Number.isFinite(item.threshold) && item.threshold >= 0 ? item.threshold : null;
-      let shown = value == null ? missing : value + points;
-      if (item?.state === "immune" && item.threshold === null) {
-        shown = immunityEvidence && !stat.limitations.includes("immunity_unverified")
-          ? t("免疫", "Immune") : t("免疫待核实", "Immunity unverified");
+    title: t("异常抗性阈值", "Base Status Thresholds"),
+    rows: matrixFields.status_buildup.map(key => {
+      const threshold = enemyThreshold(stat, key, evidence.immunity);
+      const value = typeof threshold === "number" ? threshold : null;
+      if (enemyStatusDisabled(stat, key) && threshold !== "immune") {
+        return { key, label: mechanicLabel(key)!, unit: "points" as const, value: null, excluded: true,
+          shown: value == null ? "停用" : value + " · 停用" };
       }
-      return { key, label: label(key)!, unit: "points", value, shown };
+      const shown = threshold === "immune" ? t("免疫", "Immune")
+        : threshold === "unverified" ? t("免疫待核实", "Immunity unverified")
+        : value == null ? missing : value + points;
+      return { key, label: mechanicLabel(key)!, unit: "points", value, shown, excluded: threshold === "immune" };
     }),
     notes: [],
   };
+  if (resistance.rows.some(row => enemyStatusDisabled(stat, row.key))) {
+    resistance.notes.push("标有「停用」的异常受敌人自带效果限制，数字仍是原始阈值。");
+  }
   if (resistance.rows.some(row => row.value === 999)) resistance.notes.push(t(
     "数值 999 保留为阈值。免疫状态需要单独依据。", "999 is a threshold. Immunity requires separate evidence.",
   ));
@@ -132,6 +132,15 @@ export function enemyValues(
   return { stat, column, base, damage, resistance };
 }
 
+export function lowestMeasures(stat: EnemyStat, group: Group) {
+  if (!stat.encounter || stat.limitations.includes("equipped_defences_unverified")
+    || group.rows.some(row => row.value == null && !row.excluded)) return [];
+  const values = group.rows.flatMap(row => row.value == null ? [] : [row.value]);
+  if (new Set(values).size < 2) return [];
+  const min = Math.min(...values);
+  return group.rows.filter(row => row.value === min && !(row.unit === "points" && min >= 999));
+}
+
 function comparisonLimits(a: EnemyStat, b: EnemyStat): string[] {
   const left = a.encounter;
   const right = b.encounter;
@@ -139,7 +148,7 @@ function comparisonLimits(a: EnemyStat, b: EnemyStat): string[] {
   // The checked member, base record and a single linked instance are required
   // together. An identical phase caption, area or parameter value proves none of them.
   if (left?.basis === "phase_record" && right?.basis === "phase_record") {
-    reasons.push(t("已核对各阶段的基础参数，转阶段时的修正尚未核实。",
+    reasons.push(t("已核对各阶段参数，转阶段时的修正尚未核实。",
       "The phase records confirm base stats. Transition modifiers are unverified."));
   } else if (!left || !right || left.game_version !== right.game_version || left.member_id !== right.member_id
     || left.member_type !== right.member_type || left.is_dlc == null || left.is_dlc !== right.is_dlc
@@ -196,7 +205,7 @@ export function compareEnemyValues(base: EnemyRecord, active: EnemyRecord): Enem
   if (shared) {
     const side = base.stat.hp_shared && active.stat.hp_shared ? t("两边", "Both columns show ")
       : base.stat.hp_shared ? t("基准列", "The baseline shows ") : t("当前列", "The current column shows ");
-    groups[0]!.notes.push(side + t("显示的是共用血量基础值，不代表进入该阶段时的剩余血量。",
+    groups[0]!.notes.push(side + t("显示共用血量，转阶段时的剩余血量未知。",
       "base HP for a shared health bar. Remaining HP at the transition is unknown."));
   }
   if (!reasons.length) groups[0]!.notes.push(t(

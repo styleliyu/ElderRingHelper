@@ -1,0 +1,19 @@
+.multi-relation {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .1rem .6rem;
+  width: fit-content;
+  max-width: 100%;
+  padding-block: .35rem;
+  font: 500 .85rem/1.5 var(--font-body);
+  color: var(--color-muted);
+  overflow-wrap: anywhere;
+}
+.multi-relation strong {
+  color: var(--color-accent-strong);
+  white-space: nowrap;
+}
+.multi-relation:is(:hover, :focus-visible) { color: var(--color-accent-strong); }

@@ -6,14 +6,16 @@ import hashlib
 import json
 import unicodedata
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
 from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate, matches_selection
 from elden_rag.domain.weapon_scaling import requires_source_rows
+from elden_rag.storage.armor_slots import SLOTS, reviewed_slot_changes
 from elden_rag.storage.equipment_filtering import DISPLAY_LIMIT, display_configuration
 from elden_rag.storage.equipment_sources import read_configuration_sources
-from elden_rag.storage.guide_links import GuideLink, GuideLinkIndex, guide_dataset_id
+from elden_rag.storage.guide_links import GuideArticle, GuideLink, GuideLinkIndex, guide_articles, guide_dataset_id
 from elden_rag.storage.repository import ReadOnlyRepository, RepositoryVersionError
 from elden_rag.storage.scaling_bundle import open_scaling_bundle
 from elden_rag.storage.scaling_index import ScalingIndex
@@ -100,6 +102,28 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
     @property
     def database_schema_version(self) -> int:
         return 2
+
+    def iter_guide_source_notices(self) -> Iterator[dict[str, Any]]:
+        """Read only the source family and usage notices for this mounted guide."""
+        if self.public_only or not self.is_mod_guide or not self.guide_dataset_id or self._closed:
+            return
+        for row in self._connection.execute(
+            "SELECT source_id, license, usage_restrictions FROM main.sources WHERE build_id=? AND dataset=?",
+            (self.build_id, self.guide_dataset_id),
+        ):
+            yield dict(row)
+
+    def guide_articles(self, entity_ids: Iterable[str]) -> dict[str, GuideArticle]:
+        """Read only the requested guide endpoints, using the detail reader's language proof."""
+        if self.public_only or not self.is_mod_guide or not self.guide_dataset_id or self._closed:
+            return {}
+        release = self.manifest.get("options", {}).get("detail_game_version")
+        if not isinstance(release, str) or not release.strip():
+            return {}
+        articles = {}
+        for batch in self._batches(self._normalise_id_batch(entity_ids)):
+            articles.update(guide_articles(self._connection, self.build_id, self.guide_dataset_id, release, batch))
+        return articles
 
     def guide_links(self, entity_id: str | None = None) -> tuple[GuideLink, ...]:
         """Return reviewed text links only from this repository's guide build."""
@@ -381,11 +405,17 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
     def iter_catalog_armor_slots(self):
         if self.public_only:
             return
+        changes = reviewed_slot_changes(self)
         for row in self._connection.execute(
             "SELECT entity_id,CASE WHEN json_type(base_json,'$.slots')='object' "
             "THEN json_extract(base_json,'$.slots') END FROM detail_records "
             "WHERE build_id=? AND detail_kind='armor'", (self.build_id,),
         ):
+            if row[0] in changes:
+                slot = changes[row[0]]
+                if slot is not None:
+                    yield {'entity_id': row[0], 'slots': {part: part == slot for part in SLOTS}}
+                continue
             yield {'entity_id': row[0], 'slots': json.loads(row[1] or '{}')}
 
     _armor_slot_ids: dict[str, frozenset[str]] | None = None
@@ -594,6 +624,24 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
             configs.append(display_configuration(row[1], values, hits))
         return {eid: tuple(rows) for eid, rows in matches.items()}, equipment_ids
 
+    def shared_weapon_types(self, members: Sequence[str], game_version: str) -> dict[str, int]:
+        if self.public_only or self._overlay_mode or not members:
+            return {}
+        rows = self._ro_conn().execute(
+            """
+            SELECT entity_id, json_extract(base_json, '$.categories.weapon_type')
+            FROM detail_records
+            WHERE build_id=? AND game_version=? AND visibility='local_only'
+              AND detail_kind='weapon' AND context='shared'
+              AND affinity IS NULL AND upgrade_level IS NULL
+              AND entity_id IN (SELECT value FROM json_each(?))
+            GROUP BY entity_id
+            HAVING count(*)=1 AND json_type(base_json, '$.categories.weapon_type')='integer'
+            """,
+            (self.build_id, game_version, json.dumps(members)),
+        )
+        return {member: kind for member, kind in rows if type(kind) is int and kind > 0}
+
     def eligible_weapon_types(self, weapon_types: Sequence[int]) -> frozenset[str]:
         if self.public_only or not weapon_types:
             return frozenset()
@@ -782,6 +830,7 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         scope: str = "all",
         limit: int = 200,
         require_all_terms: bool = False,
+        public_only: bool = False,
     ) -> tuple[dict[str, Any], ...]:
         """Return bounded, release-filtered rows from the controlled projection."""
 
@@ -817,7 +866,7 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         if scope != "all":
             clauses.append("scope = ?")
             parameters.append("dlc" if scope == "dlc" else "base_game")
-        if self.public_only:
+        if self.public_only or public_only:
             clauses.append("visibility = 'public_only'")
         parameters.append(limit)
         rows = self._connection.execute(
@@ -1225,6 +1274,18 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
 
     recipe_links_for_output = recipe_edges_for_output
     recipe_links_for_ingredient = recipe_edges_for_ingredient
+
+    @cached_property
+    def crafting_members(self) -> frozenset[str] | None:
+        """All recipe endpoints of this immutable build, or unknown when access is limited."""
+        if self.public_only or not all(self._table_exists(t) for t in ("recipes", "recipe_ingredients")):
+            return None
+        rows = self._connection.execute(
+            "SELECT output_entity_id FROM recipes WHERE build_id = ? "
+            "UNION ALL SELECT source_entity_id FROM recipe_ingredients WHERE build_id = ?",
+            (self.build_id, self.build_id),
+        )
+        return frozenset(row[0] for row in rows)
 
     def crafting_links_for_entity(
         self,

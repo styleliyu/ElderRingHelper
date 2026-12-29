@@ -5,23 +5,13 @@ import type {
   DiagnosticsResponse,
 } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
+import { button as makeButton, element, textLink } from "../dom";
 import { t } from "../i18n";
 
 export interface SettingsPageOptions {
   api: ApiClient;
   onChange?: (state: AnsweringSettingsResponse) => void;
   onReturnToChat?: () => void;
-}
-
-function element<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className?: string,
-  text?: string,
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
 }
 
 function field(labelText: string, control: HTMLElement, hint?: string): HTMLLabelElement {
@@ -97,12 +87,9 @@ function renderSettings(
   const actions = element("div", "settings-actions");
   const save = element("button", "button button--primary", t("保存并启用", "Save & Enable"));
   save.type = "submit";
-  const clear = element("button", "button button--quiet", t("清除本次网页配置", "Clear Session Key"));
-  clear.type = "button";
-  const test = element("button", "button button--secondary", t("测试连接", "Test Connection"));
-  test.type = "button";
-  const chat = element("a", "button button--secondary", t("返回问答", "Back to Q&A"));
-  chat.href = "#/integrations";
+  const clear = makeButton(t("清除本次网页配置", "Clear Session Key"));
+  const test = makeButton(t("测试连接", "Test Connection"), undefined, "button button--secondary");
+  const chat = textLink("#/integrations", t("返回问答", "Back to Q&A"), "button button--secondary");
   if (onReturnToChat) chat.addEventListener("click", (event) => {
     event.preventDefault();
     onReturnToChat();

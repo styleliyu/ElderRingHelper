@@ -98,7 +98,8 @@ it("keeps other sheets, floors, layers, builds and unreviewed names out of the D
     row(12, 500, 500, { ...space, map_id: "other" })], { selectedMarkerId: "m-2" });
   expect(picks()).toHaveLength(1);
   expect(host.innerHTML).not.toMatch(/物品 [2468]|物品 1[02]|宝箱|防具|DLC|review-|display-/);
-  expect(first(".spatial-summary").textContent).toBe("1 个地点 · 1 件物品");
+  expect(pins()).toHaveLength(1);
+  expect(host.querySelector(".spatial-summary")).toBeNull();
   expect(pins()[0]!.getAttribute("aria-pressed")).toBe("false");
 });
 
@@ -116,7 +117,8 @@ it("lists every approved item at the same position, focuses the selected row and
   mount([row(1), row(2), row(3, 950, 950)]);
   expect(pins()).toHaveLength(2);
   expect(picks()).toHaveLength(3);
-  expect(first(".spatial-site small").textContent).toBe("地点 1 · 2 件物品");
+  expect(first(".spatial-site small").textContent).toBe("地点 1");
+  expect(first(".spatial-site").querySelectorAll(".spatial-read")).toHaveLength(2);
   const second = picks()[1]!;
   second.focus();
   second.click();
@@ -217,7 +219,8 @@ it("bounds list rendering for a crowded chest and preserves focus across pages a
   mount(Array.from({ length: 2000 }, (_, i) => row(i + 1)));
   expect(pins()).toHaveLength(1);
   expect(picks()).toHaveLength(8);
-  expect(first(".spatial-summary").textContent).toBe("1 个地点 · 2000 件物品");
+  expect(first(".spatial-pages span").textContent).toBe("1 / 250");
+  expect(host.textContent).not.toContain("2000 件物品");
   const next = all(".spatial-pages button")[1]!;
   next.focus();
   next.click();
@@ -240,7 +243,8 @@ it("serves localized names via text nodes and disconnects the observer and callb
   const item = row(1);
   item.route.name_en = "<img src=private>";
   mount([item]);
-  expect(host.textContent).toContain("1 site · 1 item");
+  expect(host.textContent).not.toMatch(/1 site|1 item/);
+  expect(first(".spatial-panel").getAttribute("aria-label")).toBe("Items at these sites");
   expect(host.textContent).toContain("<img src=private>");
   expect(host.querySelector("img")).toBeNull();
   const read = first(".spatial-read");

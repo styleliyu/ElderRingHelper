@@ -36,9 +36,9 @@ function mount(query: string, api: SearchApi = resolvedApi(), guideDataset?: str
   return { container, navigate, copyText, dispose };
 }
 
-describe("verified weapon scaling", () => {
-  afterEach(() => setLocale("zh", false));
+afterEach(() => setLocale("zh", false));
 
+describe("verified weapon scaling", () => {
   it.each(["zh", "en"] as const)("shows the grade, level and requirements separately in %s", async locale => {
     setLocale(locale, false);
     const response = fixtureSearchResponse({ query: "moon" });
@@ -150,8 +150,6 @@ describe("verified weapon scaling", () => {
 });
 
 describe("search question feedback", () => {
-  afterEach(() => setLocale("zh", false));
-
   it("shows the applicable binding on each result in a mixed skill search", async () => {
     const result = fixtureSearchResponse({ query: "moon" });
     const first = result.groups[0]?.results[0];
@@ -181,7 +179,7 @@ describe("search question feedback", () => {
       + "&ignore=condition%3A1&ignore=group%3Aor_first&cursor=old", apiFrom(search));
     await tick();
     const note = view.container.querySelector<HTMLElement>(".question-notice")!;
-    expect(note.textContent).toContain("已按名称查找「银钟」、「晨星」的详情和获取方式。");
+    expect(note.textContent).toContain("已按名称查找「银钟」、「晨星」。本页结果暂无可直达的获取记录。");
     expect(note.querySelector("button")?.textContent).toBe("按原句搜索");
     note.querySelector("button")!.click();
     await tick();
@@ -354,8 +352,217 @@ describe("search question feedback", () => {
   });
 });
 
+describe("returning to same-name places", () => {
+  const api = apiFrom(async body => {
+    const response = fixtureSearchResponse(body);
+    const places = (body.cursor ? ["640006", "6410600", "6110600"] : ["611006", "640006"]).map(id => ({
+      ...response.groups[0]!.results[0]!, entity_type: "location", entity_id: "er:place:" + id, group_id: id,
+      display_name: "隐居商人的破屋", name_en: "Isolated Merchant's Shack", hit_channels: ["exact"],
+      disambiguation_hint_en: id.startsWith("64") ? "Greyoll's Dragonbarrow" : "Weeping Peninsula",
+    }));
+    return { ...response, status: "no_results", total: 0, groups: [], group_totals: {}, ordered_result_ids: [],
+      query_conditions: { notices: ["同名地点"], notices_en: ["Same-name places"] },
+      weak_total: 4, weak_results: places, next_cursor: body.cursor ? null : "more" };
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each(["keyboard", "pointer", "wheel", "keydown", "focus"])("focuses the first new article only on keyboard continuation (%s)", async via => {
+    const view = mount("q=shack", api);
+    try {
+      await tick();
+      const button = view.container.querySelector<HTMLButtonElement>(".pagination button")!;
+      const input = view.container.querySelector<HTMLInputElement>("input[name=query]")!;
+      button.focus();
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: via === "pointer" ? 1 : 0 }));
+      if (via === "wheel" || via === "keydown") window.dispatchEvent(new Event(via));
+      if (via === "focus") input.focus();
+      await tick();
+      const links = view.container.querySelectorAll(".weak-results .result-link");
+      expect(links).toHaveLength(4);
+      expect(links[2]?.id).toBe("search-result-er:place:6410600");
+      expect(document.activeElement).toBe(via === "keyboard" ? links[2] : via === "focus" ? input : document.body);
+    } finally { view.dispose(); }
+  });
+
+  it.each(["below", "visible", "above", "interrupted"])("keeps the translated title and region in view (%s)", async position => {
+    setLocale("en", false);
+    const root = document.createElement("main");
+    const header = document.createElement("header");
+    header.className = "site-header";
+    document.body.append(header, root);
+    const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    const adjust = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function(this: Element) {
+      if (this === header) return new DOMRect(0, 0, 320, 64);
+      if (this.matches(".catalog-result-text")) return new DOMRect(0, 0, 142, innerHeight + 120);
+      const top = position === "above" ? 34 : position === "visible" ? 165 : innerHeight - 105;
+      if (this.matches(".result-link")) return new DOMRect(0, top, 142, 60);
+      if (this.matches(".catalog-result-hint")) return new DOMRect(0, top + 65, 142, 90);
+      return new DOMRect();
+    });
+    const focus = "search-result-er:place:640006";
+    const dispose = mountSearchPage(root, {
+      api, query: new URLSearchParams("q=shack"), currentUrl: () => "", navigate: vi.fn(),
+      readPosition: () => ({ hash: "#/search?q=shack", focus, scrollY: 179 }),
+    });
+    try {
+      if (position === "interrupted") window.dispatchEvent(new Event("touchstart"));
+      await tick();
+      if (position === "interrupted") {
+        expect(scroll).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(document.body);
+      } else {
+        expect(scroll).toHaveBeenCalledWith({ top: 179, behavior: "instant" });
+        expect(document.activeElement?.id).toBe(focus);
+        expect(document.activeElement?.closest("li")?.textContent).toContain("Greyoll's Dragonbarrow");
+      }
+      if (position === "above" || position === "below") {
+        expect(adjust).toHaveBeenCalledExactlyOnceWith({ top: position === "above" ? -30 : 50, behavior: "instant" });
+      } else expect(adjust).not.toHaveBeenCalled();
+    } finally { dispose(); }
+  });
+});
+
+describe("catalog navigation while results are pending", () => {
+  async function pendingCatalog() {
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const catalog = vi.fn(async ({ offset, types }: { offset: number; types: string[] }) => {
+      if (offset || types.length) await pending;
+      const type = types[0] ?? "weapon";
+      return {
+        total: 90, offset, limit: 30, facets: {},
+        items: [{ id: `er:${type}:${offset + 1}`, name: "词条", type, dlc: 0 }],
+      };
+    });
+    const api = { catalog, ...apiFrom(async request => { await pending; return fixtureSearchResponse(request); }) };
+    const view = mount("", api);
+    await tick();
+    const results = view.container.querySelector<HTMLElement>(".search-results")!;
+    results.scrollIntoView = vi.fn();
+    const input = view.container.querySelector<HTMLInputElement>("[name=query]")!;
+    const armor = view.container.querySelector<HTMLInputElement>("[name=category][value=armor]")!;
+    const next = results.querySelectorAll<HTMLButtonElement>(".catalog-pagination button")[1]!;
+    return { ...view, catalog, results, input, armor, next, finish };
+  }
+
+  it.each(["category", "query", "page"])("rejects stale pager clicks and jumps after a new %s", async via => {
+    const { results, next, armor, input, navigate, catalog, finish, dispose } = await pendingCatalog();
+    try {
+      const old = results.querySelector(".result-link")!;
+      const jump = results.querySelector<HTMLInputElement>(".catalog-page-jump input")!;
+      if (via === "category") armor.click();
+      else if (via === "query") {
+        input.value = "moon";
+        input.form!.requestSubmit();
+      } else next.click();
+      expect(results.getAttribute("aria-busy")).toBe("true");
+      next.click();
+      jump.value = "3";
+      jump.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      expect(navigate).toHaveBeenCalledTimes(1);
+      expect(catalog).toHaveBeenCalledTimes(via === "query" ? 1 : 2);
+      expect(old.closest("[inert]")).not.toBeNull();
+      expect(jump.closest("[inert]")).not.toBeNull();
+      expect(armor.closest("[inert]")).toBeNull();
+      finish();
+      await tick();
+      expect(results.querySelector("[inert]")).toBeNull();
+      expect(results.querySelector(".result-link")).not.toBe(old);
+      if (via === "category") expect(results.querySelector(".result-link")?.id).toContain("armor:1");
+      if (via === "page") expect(results.querySelector(".result-link")?.id).toContain("weapon:31");
+      if (via === "query") expect(navigate).toHaveBeenCalledWith("#/search?q=moon");
+      next.click();
+      expect(navigate).toHaveBeenCalledTimes(1);
+    } finally { dispose(); }
+  });
+
+  it.each(["none", "focus", "input", "pointerdown", "touchstart", "wheel", "keydown", "scroll"])(
+    "only positions a new page if the user has not moved on (%s)", async via => {
+      const { results, next, input, finish, dispose } = await pendingCatalog();
+      try {
+        next.focus();
+        next.click();
+        if (via === "focus") input.focus();
+        else if (via === "input") {
+          input.value = "Moon";
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        } else if (via !== "none") window.dispatchEvent(new Event(via));
+        finish();
+        await tick();
+        expect(results.querySelector(".result-link")?.id).toContain("weapon:31");
+        expect(results.scrollIntoView).toHaveBeenCalledTimes(via === "none" ? 1 : 0);
+        expect(document.activeElement).toBe(via === "none" ? results.querySelector("h2") : via === "focus" ? input : document.body);
+        if (via === "input") expect(input.value).toBe("Moon");
+      } finally { dispose(); }
+    },
+  );
+
+  it.each(["deep", "visible", "wheel", "scroll", "indirect", "drawer"])(
+    "only reveals an offscreen catalog on direct sidebar category changes (%s)", async via => {
+      const { results, armor, container, finish, dispose } = await pendingCatalog();
+      try {
+        vi.spyOn(results, "getBoundingClientRect").mockReturnValue(new DOMRect(0, via === "visible" ? 150 : -220, 900, 900));
+        if (via === "drawer") container.querySelector<HTMLButtonElement>(".filter-orb")!.click();
+        if (via === "indirect") container.querySelector<HTMLInputElement>("[name=category]:checked")!.focus();
+        else armor.focus();
+        armor.click();
+        if (via === "wheel" || via === "scroll") window.dispatchEvent(new Event(via));
+        finish();
+        await tick();
+        expect(results.querySelector(".result-link")?.id).toContain("armor:1");
+        expect(results.scrollIntoView).toHaveBeenCalledTimes(via === "deep" ? 1 : 0);
+        if (via !== "indirect") expect(document.activeElement).toBe(armor);
+        if (via === "drawer") {
+          expect(results.inert).toBe(true);
+          container.querySelector<HTMLButtonElement>(".filter-close")!.click();
+          expect(results.inert).toBe(false);
+        }
+      } finally { dispose(); }
+    },
+  );
+
+  it("keeps retry and the new pager usable after a failed page request", async () => {
+    const { results, next, catalog, finish, navigate, dispose } = await pendingCatalog();
+    try {
+      catalog.mockRejectedValueOnce(new Error("offline"));
+      next.click();
+      await tick();
+      const retry = results.querySelector<HTMLButtonElement>(".state-panel button")!;
+      expect(retry.closest("[inert]")).toBeNull();
+      retry.click();
+      finish();
+      await tick();
+      expect(results.querySelector(".result-link")?.id).toContain("weapon:31");
+      results.querySelector<HTMLButtonElement>(".catalog-pagination button")!.click();
+      await tick();
+      expect(navigate).toHaveBeenCalledTimes(2);
+      expect(results.querySelector(".result-link")?.id).toContain("weapon:1");
+    } finally { dispose(); }
+  });
+
+  it("does not turn a touch on retired results into a click on a replacement card", async () => {
+    const { results, next, finish, dispose } = await pendingCatalog();
+    const touch = (target: Element, type: string) => target.dispatchEvent(new Event(type, { bubbles: true, cancelable: true }));
+    try {
+      next.click();
+      // An inert child redirects the touch to the result container, even if replaced before touchend.
+      expect(touch(results, "touchstart")).toBe(true);
+      finish();
+      await tick();
+      expect(touch(results, "touchend")).toBe(false);
+      const link = results.querySelector(".result-link")!;
+      expect(touch(link, "touchstart")).toBe(true);
+      expect(touch(link, "touchend")).toBe(true);
+      expect(touch(results, "touchstart")).toBe(true);
+      expect(touch(results, "touchend")).toBe(true);
+    } finally { dispose(); }
+  });
+});
+
 describe("search page", () => {
-  it("appends standard rows without replacing open configurations and keeps them on cursor expiry", async () => {
+  it.each(["zh", "en"] as const)("appends rows without replacing open configurations or adding totals on cursor expiry (%s)", async lang => {
+    setLocale(lang, false);
     const search = vi.fn(async (body: SearchRequest) => {
       if (body.cursor === "expired") throw new ApiClientError("排序结果已过期", "http", 409, "cursor_mismatch");
       const response = fixtureSearchResponse(body);
@@ -367,6 +574,9 @@ describe("search page", () => {
     });
     const view = mount("q=描述", apiFrom(search));
     await tick();
+    const title = view.container.querySelector(".results-header h2");
+    expect(title?.textContent).toBe(lang === "zh" ? "搜索结果" : "Search Results");
+    expect(view.container.querySelector(".results-header .count-badge")).toBeNull();
     const card = view.container.querySelector<HTMLElement>(".result-groups .catalog-results > li")!;
     card.querySelector<HTMLDetailsElement>("details")!.open = true;
     view.container.querySelector<HTMLButtonElement>(".pagination button")!.click();
@@ -374,10 +584,12 @@ describe("search page", () => {
     expect([...view.container.querySelectorAll<HTMLElement>(".result-groups .catalog-results > li")].map(row => row.dataset.groupId)).toEqual(["identity:first", "identity:second"]);
     expect(view.container.querySelector(".result-groups .catalog-results > li")).toBe(card);
     expect(card.querySelector("details")!.open).toBe(true);
+    expect(view.container.querySelector(".results-header h2")).toBe(title);
+    expect(view.container.querySelector(".results-header .count-badge")).toBeNull();
     view.container.querySelector<HTMLButtonElement>(".pagination button")!.click();
     await tick();
     expect(view.container.querySelectorAll(".result-groups .catalog-results > li")).toHaveLength(2);
-    expect(view.container.textContent).toContain("更多结果暂不可用");
+    expect(view.container.textContent).toContain(lang === "zh" ? "更多结果暂不可用" : "Cannot Load More Results");
     view.container.querySelector<HTMLButtonElement>(".search-append-error button")!.click();
     await tick();
     expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: null }), expect.any(AbortSignal));
@@ -418,11 +630,33 @@ describe("search page", () => {
     await tick();
     expect(view.container.querySelectorAll(".result-groups .result-link")).toHaveLength(1);
     expect(view.container.querySelectorAll(".weak-results .result-link")).toHaveLength(1);
-    view.container.querySelector<HTMLButtonElement>(".pagination button")!.click();
+    const more = view.container.querySelector<HTMLButtonElement>(".pagination button")!;
+    more.focus();
+    more.click();
     await tick();
     const cards = [...view.container.querySelectorAll<HTMLElement>(".result-groups .catalog-results > li")];
     expect(cards.map(card => card.dataset.articleId)).toEqual(["first", "shared", "independent"]);
+    expect(document.activeElement).toBe(cards[2]!.querySelector(".result-link"));
     expect(view.container.querySelector(".weak-results")).toBeNull();
+    view.dispose();
+  });
+
+  it.each(["zh", "en"] as const)("displays unverified place alternatives without a contradictory empty panel in %s", async locale => {
+    setLocale(locale, false);
+    const api = apiFrom(async body => {
+      const response = fixtureSearchResponse(body);
+      const suggestion = { ...response.groups[0]!.results[0]!, entity_type: "location", hit_channels: ["exact"] };
+      return { ...response, status: "no_results", total: 0, groups: [], group_totals: {},
+        query_conditions: { notices: ["未核实地点类型。"], notices_en: ["Unverified place type."] },
+        ordered_result_ids: [], weak_total: 1, weak_results: [suggestion] };
+    });
+    const view = mount("q=Star+Lake+Area", api);
+    await tick();
+    expect(view.container.textContent).toContain(locale === "zh" ? "未核实地点类型。" : "Unverified place type.");
+    expect(view.container.querySelector(".weak-results h2")?.textContent).toBe(locale === "zh" ? "同名地点" : "Places with this name");
+    expect(view.container.querySelector(".result-groups, .state-panel--empty, .results-header .count-badge")).toBeNull();
+    expect(view.container.querySelector(".weak-results .result-link")).not.toBeNull();
+    expect(view.container.querySelector(".search-empty-actions button")).not.toBeNull();
     view.dispose();
   });
 

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from hashlib import sha256
+import json
 import re
-from typing import Any
+from typing import Any, Literal
 
 
 _TECH_TEXT_RE = re.compile(
@@ -55,6 +57,95 @@ _INTERNAL_CONDITION_KEYS = frozenset(
 )
 
 _LOCATION_OPTIONAL_TYPES = frozenset({"crafting", "starting_equipment"})
+
+# The tracker supplied a stage zone, while the same stage's QuestPath instructions
+# lead elsewhere. Keep the quest link and leave its reward region unresolved.
+_QUEST_ZONE_CONFLICTS = {
+    "er:quest-acquisition:boggart.s3.6cb2867ee6e9": ("er:goods:820", "er:npc:133100", "er:quest:boggart:stage:s3"),
+    "er:quest-acquisition:latenna.s4.63979605d223": ("er:goods:10168", "er:npc:122800", "er:quest:latenna:stage:s4"),
+}
+QUEST_REGION_MEMBERS = frozenset(member for member, _, _ in _QUEST_ZONE_CONFLICTS.values())
+_QUEST_PATH = "8d48f8d8c7f7d392ed186848e65ee5e7165ee266"
+_QUEST_ZONE_SOURCES = {
+    ("er_quest_tracker", "a9d8542e5ae1625c29469ffe1bd789bb0209b446"),
+    ("questpath_lang_zh_cn", _QUEST_PATH), ("questpath_lang_en", _QUEST_PATH),
+}
+_QUEST_ITEM_SOURCES = {"local_game_en_text", "local_game_zh_text", "local_regulation", "p9_full_mapping"}
+
+
+def quest_reward_region_conflict(row: Mapping[str, Any]) -> bool:
+    """Match only the two reviewed source rows, never a reduced player projection."""
+    if (row.get("acquisition_type") != "quest_reward" or row.get("verification_status") != "pending_region"
+            or row.get("region") != "湖之利耶尼亚" or row.get("location") or row.get("location_zh")):
+        return False
+    key = row.get("acquisition_id")
+    if not isinstance(key, str) or _QUEST_ZONE_CONFLICTS.get(key) != (
+        row.get("entity_id"), row.get("source_entity_id"), row.get("earliest_stage"),
+    ):
+        return False
+    refs = row.get("source_refs")
+    if not isinstance(refs, (list, tuple)):
+        return False
+    guides = set()
+    for ref in refs:
+        if not isinstance(ref, Mapping) or ref.get("kind") != "fact":
+            return False
+        source, revision = ref.get("source_id"), ref.get("revision")
+        if not isinstance(source, str) or not isinstance(revision, str):
+            return False
+        if source not in _QUEST_ITEM_SOURCES:
+            guides.add((source, revision))
+    return guides == _QUEST_ZONE_SOURCES
+
+
+# These AP references contain a conflicting landmark or only a product header.
+# Pin the complete decoded evidence, including revisions, without copying its text.
+_LANDMARK_BUILDS = ("p1-d2fe4baf7e0b5b1e", "p5-41657e2e69d7897f")
+_LANDMARK_CONFLICTS = {
+    # Academy event 14000731 grants lot 101060. Lot 111000 shares its flag.
+    ("er:goods:8913", "7770574"): "fecf51f41d129d84438e7a2a8171648fde14d2bd271e56561bb94dcd356629a5",
+    ("er:goods:10168", "7770602"): "6f62ccef0561725aee9d8df8877840a6f4386f1f5575e0160530c502645bc93c",
+    # Each dungeon has an independent article-level link in both directions.
+    ("er:goods:258000", "7770681"): "6ddda02d0871151c20fd658f1aab899c6dae2245a49396d533466f9c43929288",
+    ("er:goods:234000", "7770682"): "896630965f5229fe1271d185292f35015e1858d5baa9a5dcc425e6c8547455a4",
+    ("er:accessory:5050", "7770684"): "30a55894afb36bd6b4fceb29d77614c2156e8297cb0ecd319857d742cb45d0f7",
+    ("er:goods:202000", "7770685"): "b8661885cab12b9f4ac8857d79f91d14d5f6b05f4674af26122d7e259ec8d6ea",
+    ("er:goods:228000", "7770686"): "ab78378270c76f8154629bbf30e310779a9e7d7854a2b4dfac01c15c174e324a",
+    ("er:goods:2008007", "7773743"): "f5be7921f7433d64fcfb2527c100c9cc4627f9dae21840f3d96766f4cf452094",
+    ("er:goods:2215000", "7773758"): "ee709a0f8456f9d739574edebce350709f16a7fd6fbcfd561bbc9cc9ac8d3c7a",
+    # The ash and the character share an English title. Neither supplies a location.
+    ("er:goods:2219000", "7773755"): "5ca93a09f1ccc0bb3587cd78b15794a4c2955d4821f69d2b6ae6c04056f224f4",
+}
+DISPUTED_PLACE_MEMBERS = QUEST_REGION_MEMBERS | {member for member, _ in _LANDMARK_CONFLICTS}
+_LANDMARK_FIELDS = (
+    "acquisition_id", "entity_id", "region", "location", "acquisition_type", "source_entity_id",
+    "requirements", "prerequisites", "earliest_stage", "is_repeatable", "local_param_row_id",
+    "source_flag_id", "source_record_id", "source_tags", "verification_status", "source_refs",
+)
+
+
+def _landmark_fingerprint(row: Mapping[str, Any]) -> str:
+    fields = {key: row[key] for key in _LANDMARK_FIELDS}
+    fields["source_refs"] = sorted(fields["source_refs"], key=lambda ref: ref["source_id"])
+    encoded = json.dumps(fields, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def disputed_acquisition_field(row: Mapping[str, Any]) -> Literal["region", "location"] | None:
+    """Identify only the disputed part of a complete, versioned acquisition."""
+    if quest_reward_region_conflict(row):
+        return "region"
+    member, record = row.get("entity_id"), row.get("source_record_id")
+    if (not isinstance(member, str) or not isinstance(record, str)
+            or row.get("member_id", member) != member or row.get("build_id") not in _LANDMARK_BUILDS):
+        return None
+    expected = _LANDMARK_CONFLICTS.get((member, record))
+    if expected is None:
+        return None
+    try:
+        return "location" if _landmark_fingerprint(row) == expected else None
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def strip_audit_suffix(text: str) -> str:
@@ -248,6 +339,11 @@ def sanitize_acquisition_fields(row: Mapping[str, Any]) -> dict[str, Any]:
     location = sanitize_public_location(row.get("location"))
     region_zh = sanitize_public_location(row.get("region_zh"))
     location_zh = sanitize_public_location(row.get("location_zh"))
+    disputed = disputed_acquisition_field(row)
+    if disputed == "region":
+        region = region_zh = None
+    elif disputed == "location":
+        location = location_zh = None
 
     requirements = sanitize_condition_value(row.get("requirements"))
     if isinstance(requirements, (list, tuple)) and not requirements:

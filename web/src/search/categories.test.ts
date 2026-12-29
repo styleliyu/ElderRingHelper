@@ -8,6 +8,22 @@ afterEach(() => {
   setLocale("zh", false);
 });
 
+it("lets the initial resize observation measure the rail after metadata arrives", () => {
+  let measure!: () => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { measure = callback; }
+    observe() {}
+  });
+  const { quick, sync } = createCategories("all");
+  document.body.append(quick);
+  const read = vi.fn(() => 320);
+  Object.defineProperty(quick, "clientWidth", { get: read });
+  sync({ all: 6, weapons: 3 });
+  expect(read).not.toHaveBeenCalled();
+  measure();
+  expect(read).toHaveBeenCalled();
+});
+
 function mount(selected = "all", multiple = false) {
   let measure!: () => void;
   const disconnect = vi.fn();
@@ -58,6 +74,23 @@ it.each([false, true])("centers the bookmarked choice on mount and any subsequen
   form.remove();
   resize(0);
   expect(disconnect).toHaveBeenCalledOnce();
+});
+
+it.each(["zh", "en"] as const)("keeps category names free of collection totals in the sidebar and rail (%s)", lang => {
+  setLocale(lang, false);
+  const { field, radio, button, sync } = mount();
+  sync({ all: 411, weapons: 390, arts: 21, armor: 0 }, { weapon: 390, skill: 21 });
+  expect(field.querySelector("legend")?.textContent).toBe(lang === "zh" ? "分类" : "Categories");
+  expect(field.querySelector("small, .category-count")).toBeNull();
+  for (const [id, zh, en] of [["all", "全部", "All"], ["weapons", "武器", "Weapons"], ["arts", "战技", "Skill"]] as const) {
+    const name = lang === "zh" ? zh : en;
+    const label = radio(id).labels?.[0]?.textContent;
+    expect(label).toBe(name);
+    expect(radio(id).getAttribute("aria-label") ?? label).toBe(name);
+    expect(button(id).getAttribute("aria-label") ?? button(id).textContent).toBe(name);
+  }
+  expect(radio("armor").disabled).toBe(true);
+  expect(button("armor").hidden).toBe(true);
 });
 
 it("reveals both ends without changing filters or undoing a swipe on a late count update", () => {

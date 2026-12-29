@@ -4,6 +4,13 @@
 .multi-results .multi-heading h2 { margin: 0; }
 .multi-switcher { display: none; }
 .multi-counts { display: flex; align-items: center; gap: inherit; flex-wrap: wrap; }
+.multi-progress.is-complete:not(:focus-visible) {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
 .multi-heading .catalog-sort:not([hidden]) + .multi-size { margin-left: 0; }
 .multi-heading .multi-size + .catalog-view { margin-left: 0; }
 .multi-progress, .multi-group__info, .multi-group__notice, .multi-summary, .multi-conditions {
@@ -481,5 +488,4 @@
   .multi-search .multi-heading .catalog-view button { min-width: 2rem; }
   .multi-search .multi-heading .catalog-sort { flex: 1 1 5.5rem; }
   .multi-search .multi-heading .multi-progress { font-size: .72rem; }
-  .multi-search .multi-heading .count-badge { padding-inline: .3rem; }
 }

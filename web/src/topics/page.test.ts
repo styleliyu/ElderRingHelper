@@ -1,8 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiClient } from "../api/client";
+import { fixtureEntryDetail } from "../api/fixtures";
+import type { EntrySummaryItem } from "../api/types";
 import type { QuestChoiceStage, QuestChoiceTopic, RemembranceTopic } from "../api/wiki-topics";
+import { createApp } from "../app";
 import { setLocale } from "../i18n";
-import { resolveRoute } from "../router";
+import { entryHash, resolveRoute } from "../router";
 import { mountTopic } from "./page";
 
 const base = { dataset_id: "eldenring", build_id: "v-test", availability: "available" } as const;
@@ -53,6 +56,10 @@ let stop: (() => void) | undefined;
 afterEach(() => {
   stop?.();
   document.body.replaceChildren();
+  localStorage.removeItem("atlas.recent");
+  history.replaceState(null, "", "/ui/#/search");
+  delete document.documentElement.dataset.focusModality;
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   setLocale("zh", false);
 });
@@ -88,16 +95,55 @@ async function ready() {
   await vi.waitFor(() => expect(document.querySelector(".topic-detail")).not.toBeNull());
 }
 
+it.each(["initial", "scroll", "focus"])("opens the keyboard-linked article unless the reader moved (%s)", async action => {
+  const id = "er:weapon:dark-moon-greatsword";
+  const detail = fixtureEntryDetail(id);
+  const api = new ApiClient({ mode: "fixture" });
+  vi.spyOn(api, "datasets").mockResolvedValue({ default: "eldenring", datasets: [
+    { id: "eldenring", label: "原版", available: true, capabilities: { reading_collections: true } },
+  ] });
+  vi.spyOn(api, "wikiCollections").mockResolvedValue({ dataset_id: "eldenring", build_id: detail.build_id, items: [{
+    slug: "stars", title: "群星", title_en: "Stars", lead: "阅读", lead_en: "Read", target: 0,
+    chapters: [{ label: "月", label_en: "Moon", blurb: "起点", blurb_en: "Start", entries: ["first", id] }],
+  }] });
+  vi.spyOn(api, "entrySummaries").mockResolvedValue(new Map<string, EntrySummaryItem>([
+    ["first", { entity_id: "first", entity_type: "weapon", name_zh: "剑" }],
+    [id, detail.entry],
+  ]));
+  vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  history.replaceState(null, "", entryHash(id));
+  stop = createApp(document.body, { api });
+  await vi.dynamicImportSettled();
+  await vi.waitFor(() => expect(document.querySelector(".entry-topic-link")).not.toBeNull());
+  const link = get(".entry-topic-link");
+  link.focus();
+  link.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  link.click();
+  const main = get("#main-content");
+  expect(document.activeElement).toBe(main);
+  if (action === "scroll") vi.stubGlobal("scrollY", 80);
+  if (action === "focus") get(".lang-toggle").focus();
+  await vi.waitFor(() => expect(document.querySelector(".topic-article[aria-current]")).not.toBeNull());
+  const picked = get<HTMLAnchorElement>(".topic-article[aria-current]");
+  expect(picked.hash).toBe(entryHash(id));
+  expect(document.activeElement).toBe(action === "initial" ? picked : action === "scroll" ? main : get(".lang-toggle"));
+});
+
 it("keeps both rewards available but matches type and name on the same reward", async () => {
   const { mount, summaries } = setup();
   mount();
+  expect(get(".topic-title [role=status]").textContent).toContain("正在读取");
   await ready();
+  expect(get(".topic-title").textContent).toBe("追忆兑换表");
+  expect(document.querySelector(".topic-title .topic-note")).toBeNull();
+  expect(get(".topic-position").role).toBe("status");
   expect(summaries).toHaveBeenCalledTimes(1);
   expect(summaries).toHaveBeenCalledWith(expect.arrayContaining(["er:goods:1", "er:weapon:3"]), expect.any(AbortSignal), base.build_id);
   filter(".topic-search", "ＡＸＥ");
   expect(document.querySelectorAll(".topic-row")).toHaveLength(1);
   expect(document.querySelectorAll(".topic-option")).toHaveLength(2);
   expect(get(".topic-option.is-match").textContent).toContain("2,000");
+  expect(get(".topic-option.is-match .topic-costs").textContent).toContain("× 1");
   expect(get<HTMLAnchorElement>(".topic-reward a").hash).toBe("#/entry/er%3Aweapon%3A3");
   filter(".topic-kind", "sorcery");
   expect(get(".topic-detail").textContent).toContain("没有符合条件");
@@ -105,7 +151,8 @@ it("keeps both rewards available but matches type and name on the same reward", 
   get(".topic-filters button").click();
   expect(document.querySelectorAll(".topic-row")).toHaveLength(2);
   filter(".topic-scope", "dlc");
-  expect(get(".topic-caution").textContent).toContain("1 项定制组合");
+  expect(get(".topic-caution").textContent).toContain("定制组合未列入上面的奖励");
+  expect(get(".topic-caution").textContent).not.toMatch(/\d/);
   expect(document.querySelectorAll(".topic-acquisition")).toHaveLength(1);
   expect(document.querySelector(".entry-feedback")).toBeNull();
 });
@@ -135,6 +182,7 @@ it("opens the exact acquisition member, persists its query and restores the same
   mount();
   await ready();
   expect(get(".topic-reward").textContent).toContain("Axe");
+  expect(get(".topic-title").textContent).toBe("Remembrance exchanges");
   expect(document.activeElement).toBe(get(".topic-acquisition"));
   expect(get<HTMLSelectElement>(".topic-kind").value).toBe("weapon");
 });
@@ -152,18 +200,180 @@ it("chooses a deep link on load, moves both ways, and resets invalid lookups", a
   expect(get(".topic-row[aria-current]").textContent).toContain("甲追忆");
 });
 
+it("keeps the desktop row, narrow picker and history in sync as filters change the row index", async () => {
+  const { mount, write } = setup();
+  mount();
+  await ready();
+  expect(write).not.toHaveBeenCalled();
+  get(".topic-row:last-child").click();
+  const verify = (id: string, count: string) => {
+    const [view, hash] = write.mock.calls.at(-1)!;
+    expect(view.selected).toBe(id);
+    expect(new URLSearchParams(hash.split("?")[1]).get("pick")).toBe(id || null);
+    expect(get<HTMLSelectElement>(".topic-picker").value).toBe(id);
+    expect(get(".topic-position").textContent).toBe(count);
+    expect(document.querySelectorAll(".topic-row[aria-current]")).toHaveLength(id ? 1 : 0);
+  };
+  verify("er:goods:2", "2 / 2");
+  filter(".topic-scope", "dlc");
+  verify("er:goods:2", "1 / 1");
+  filter(".topic-scope", "");
+  verify("er:goods:2", "2 / 2");
+  filter(".topic-search", "missing");
+  verify("", "0 / 0");
+  expect(get(".topic-index").hidden).toBe(true);
+  get(".topic-filters button").click();
+  verify("er:goods:1", "1 / 2");
+  expect(document.activeElement).toBe(get(".topic-search"));
+});
+
+it.each([
+  ["zh", exchange, "没有符合条件的记录"],
+  ["en", choices, "No matching records"],
+] as const)("announces an empty filter once without repeating the article on reset (%s)", async (locale, data, message) => {
+  setLocale(locale, false);
+  const { mount, write } = setup(data);
+  mount();
+  await ready();
+  const input = get(".topic-search");
+  input.focus();
+  const statuses = [...document.querySelectorAll(".topic-page [role=status]")];
+  filter(".topic-search", "missing");
+  const heading = get(".topic-detail h2");
+  expect(heading.textContent).toBe(message);
+  const live = statuses.find(el => !el.closest("[hidden]") && el.textContent?.includes(message));
+  expect(live?.contains(heading)).toBe(true);
+  expect(get(".topic-page").textContent!.split(message)).toHaveLength(2);
+  filter(".topic-search", "missing again");
+  expect(get(".topic-detail h2")).toBe(heading);
+  expect(new URLSearchParams(write.mock.lastCall![1].split("?")[1]).get("q")).toBe("missing again");
+  expect(document.activeElement).toBe(input);
+  get(".topic-filters button").click();
+  expect(live?.childNodes).toHaveLength(0);
+  expect(get(".topic-index").hidden).toBe(false);
+  expect(get(".topic-page").textContent).not.toContain(message);
+  expect(document.activeElement).toBe(input);
+});
+
+it.each([false, true])("restores the exact reward preview across languages without overriding a later scroll (%s)", async moved => {
+  vi.stubGlobal("innerWidth", 320);
+  vi.spyOn(history, "pushState").mockImplementation(() => {});
+  const { mount, settings, write } = setup(exchange, "kind=weapon");
+  mount();
+  await ready();
+  filter(".topic-picker", "er:goods:2");
+  get(".topic-list").scrollTop = 82;
+  vi.stubGlobal("scrollY", 420);
+  const reward = '.topic-option [data-preview-id="er:weapon:5"]';
+  get(reward).click();
+  const [view, hash] = write.mock.calls.at(-1)!;
+  expect(view).toMatchObject({ selected: "er:goods:2", offset: 82, y: 420 });
+  stop?.();
+
+  vi.stubGlobal("scrollY", 0);
+  let reveal!: (visible: boolean) => void;
+  settings.feedback = new Promise(resolve => { reveal = resolve; });
+  const titlesAtScroll: string[] = [];
+  vi.stubGlobal("scrollTo", ({ top = 0 }: ScrollToOptions) => {
+    titlesAtScroll.push(get(".topic-title").textContent!);
+    vi.stubGlobal("scrollY", Math.min(top, document.querySelector(".entry-feedback") ? 420 : 329));
+  });
+  settings.query = new URLSearchParams(hash.split("?")[1]);
+  settings.read = () => view;
+  setLocale("en", false);
+  mount();
+  await ready();
+  expect(get<HTMLSelectElement>(".topic-kind").value).toBe("weapon");
+  expect(get(".topic-list").scrollTop).toBe(82);
+  expect(document.activeElement).toBe(get(reward));
+  expect(titlesAtScroll).toEqual(["Remembrance exchanges"]);
+  expect(window.scrollY).toBe(329);
+  if (moved) vi.stubGlobal("scrollY", 120);
+  reveal(true);
+  await Promise.resolve();
+  expect(window.scrollY).toBe(moved ? 120 : 420);
+});
+
 it("links all quest stages to the exact member, keeps shared warnings once, and labels inferences", async () => {
   const { mount } = setup(choices, "kind=failure&q=Actor");
   mount();
   await ready();
+  expect(get(".topic-title").textContent).toBe("人物支线");
+  expect(get(".topic-heading small").textContent).toContain("第 1 步");
   const links = [...document.querySelectorAll<HTMLAnchorElement>(".topic-step-link")];
   expect(links.map(link => link.hash)).toEqual([1, 2, 3].map(n =>
     "#/entry/er%3Anpc%3A2?anchor=quest-stage-er%3Aquest%3Afork%3Astage%3A" + n));
-  expect(document.querySelectorAll(".topic-caution")).toHaveLength(1);
-  expect(get(".is-match").textContent).toContain("审核推断");
-  expect(get(".topic-detail").textContent).toContain("尚未全部通过游戏脚本核实");
+  expect([...document.querySelectorAll(".topic-caution")].map(node => node.textContent)).toEqual(["相同警告"]);
+  expect(get(".is-match .topic-branch-kind").textContent).toBe("可能错过 · 据攻略推测");
+  expect(get(".topic-detail > .topic-note").textContent).toBe("部分选择可能还有其他条件。");
+  expect(get(".topic-detail").textContent).not.toContain("游戏内已确认");
   filter(".topic-kind", "exclusive");
+  expect(get(".is-match .topic-branch-kind").textContent).toBe("互斥选择 · 攻略记载");
   expect(get(".is-match").textContent).toContain("继续");
+});
+
+it("reopens the conditions before restoring a quest branch, without sharing them in the URL", async () => {
+  const group = choices.items[0]!;
+  const data = { ...choices, items: [{ ...group, source: { ...group.source, next_zh: "先取得钥匙", next_en: "Get the key" } }] };
+  const { mount, settings, write } = setup(data, "kind=failure");
+  mount();
+  await ready();
+  get<HTMLDetailsElement>(".topic-setup").open = true;
+  const branch = ".topic-branches .topic-step-link";
+  get(branch).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  const [view, hash] = write.mock.calls.at(-1)!;
+  expect(hash).toBe("#/topic/quest-choices?kind=failure&pick=" + encodeURIComponent(group.source.stage_id));
+  stop?.();
+  settings.read = () => view;
+  settings.query = new URLSearchParams(hash.split("?")[1]);
+  setLocale("en", false);
+  mount();
+  await ready();
+  expect(get<HTMLDetailsElement>(".topic-setup").open).toBe(true);
+  expect(document.activeElement).toBe(get(branch));
+  stop?.();
+  settings.read = () => ({ ...view, build: "old" });
+  mount();
+  await ready();
+  expect(get<HTMLDetailsElement>(".topic-setup").open).toBe(false);
+  expect(document.activeElement).not.toBe(get(branch));
+});
+
+it("keeps the list offset on a toolbar return and respects a new focus while loading", async () => {
+  let save: ((locale?: boolean) => void) | undefined;
+  const { mount, settings, write } = setup(exchange, "kind=weapon", { onPosition: fn => { save = fn; } });
+  const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  mount();
+  await ready();
+  filter(".topic-picker", "er:goods:2");
+  const hash = write.mock.calls.at(-1)![1];
+  history.replaceState({}, "", hash);
+  get(".topic-list").scrollTop = 82;
+  vi.stubGlobal("scrollY", 320);
+  save?.();
+  const [view, savedHash] = write.mock.calls.at(-1)!;
+  expect(savedHash).toBe(hash);
+  expect(view).toMatchObject({ toolbar: "library", selected: "er:goods:2", offset: 82, y: 320 });
+  stop?.();
+  write.mockClear();
+  save?.(true);
+  expect(write).not.toHaveBeenCalled();
+
+  settings.query = new URLSearchParams(hash.split("?")[1]);
+  settings.read = () => view;
+  vi.stubGlobal("scrollY", 0);
+  mount();
+  await ready();
+  expect(get(".topic-list").scrollTop).toBe(82);
+  expect(scroll).toHaveBeenCalledWith({ top: 320, behavior: "instant" });
+  stop?.();
+  scroll.mockClear();
+  mount();
+  const input = document.body.appendChild(document.createElement("input"));
+  input.focus();
+  await ready();
+  expect(document.activeElement).toBe(input);
+  expect(scroll).not.toHaveBeenCalled();
 });
 
 it("binds corrections to the current article with the current build", async () => {
@@ -190,6 +400,7 @@ it.each(["different build", "wrong totals", "wrong topic"] as const)("rejects st
   get(".topic-page button").click();
   await ready();
   expect(read).toHaveBeenCalledTimes(2);
+  expect(document.querySelector(".topic-title [role=status]")).toBeNull();
 });
 
 it("keeps links without optional icons and does not apply a stale focus after a build change", async () => {

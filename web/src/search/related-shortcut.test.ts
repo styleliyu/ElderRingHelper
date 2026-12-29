@@ -60,7 +60,12 @@ it.each([
 it("requires the specific reward and an evidenced stage, with no additional detail request", async () => {
   const { api, page, award, run } = fixture(shard);
   for (const q of [reward, "哪条支线奖励亚历山大的碎片", "Which quest rewards Shard of Alexander?"]) {
-    expect((await run(q))?.href).toBe("#/entry/er%3Aaccessory%3A1231?anchor=section-quest-rewards");
+    const en = q.startsWith("Which");
+    setLocale(en ? "en" : "zh", false);
+    expect(await run(q)).toEqual({
+      href: "#/entry/er%3Aaccessory%3A1231?anchor=section-quest-rewards",
+      label: en ? shard.name_en + " · Quest clues" : shard.name + " · 支线获取线索",
+    });
   }
   expect(api.entryDetail).not.toHaveBeenCalled();
   for (const patch of [{ reward_id: "er:accessory:1250" }, { stage_id: "er:quest:other:stage:s1" }, { evidence_level: "unknown" }]) {

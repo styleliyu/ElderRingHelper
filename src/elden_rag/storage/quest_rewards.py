@@ -1,7 +1,7 @@
 """Read explicit quest awards once per approved immutable vanilla detail repository."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 import json
@@ -11,9 +11,10 @@ from threading import Lock
 from typing import Any
 
 from elden_rag.domain.p0 import (
-    QuestCondition, QuestFieldEvidence, QuestRewardRef, QuestStage, QuestTransition, Questline, SourceRef,
+    QuestFieldEvidence, QuestRewardRef, QuestStage, QuestTransition, Questline, SourceRef,
 )
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
+from elden_rag.storage.quest_reward_routes import RewardRoutes, RouteCheck
 
 _GAME_VERSION = "1.17.1"
 _GAME_BUILD = "exe 2.7.1.0; Steam build 25080141"
@@ -44,6 +45,7 @@ class RewardBinding:
     member_type: str
     review_owner: tuple[str, str] | None
     branches: tuple[QuestTransition, ...]
+    checks: tuple[RouteCheck, ...]
 
 
 def _payload(row: dict[str, Any]) -> dict[str, Any]:
@@ -95,38 +97,26 @@ def _supported(
     return True
 
 
-def _branches(
-    repo: DetailReadOnlyRepository, stage: QuestStage, registered: set[SourceRef],
-) -> tuple[QuestTransition, ...]:
+def _routes(
+    repo: DetailReadOnlyRepository, quest_id: str, stages: dict[str, QuestStage], registered: set[SourceRef],
+) -> RewardRoutes:
     rows = repo._ro_conn().execute("""
-        SELECT t.*,s.conditions_json AS origin_conditions,s.source_refs_json AS origin_refs
-        FROM quest_transitions t
-        JOIN quest_stages s ON s.build_id=t.build_id AND s.quest_id=t.quest_id AND s.stage_id=t.from_stage_id
-        WHERE t.build_id=? AND t.quest_id=? AND t.to_stage_id=? AND t.from_stage_id<>t.to_stage_id
-          AND t.transition_type IN ('exclusive', 'failure', 'optional')
-          AND s.visibility IN ('public_only','local_only') AND t.visibility IN ('public_only','local_only')
-        ORDER BY s.display_order,t.transition_id
-    """, (repo.build_id, stage.quest_id, stage.stage_id))
-    result = []
+        SELECT * FROM quest_transitions WHERE build_id=? AND quest_id=?
+          AND visibility IN ('public_only','local_only') AND transition_type<>'terminal'
+        ORDER BY transition_id
+    """, (repo.build_id, quest_id)).fetchall()
+    counts = Counter(row["transition_id"] for row in rows)
+    edges = []
     for row in rows:
-        try:
-            data = _payload(repo._decode_row("quest_transitions", row))
-            raw_conditions, raw_refs = data.pop("origin_conditions"), data.pop("origin_refs")
-            edge = QuestTransition.model_validate(data)
-            refs = tuple(SourceRef.model_validate(item) for item in json.loads(raw_refs))
-            if not refs or not registered.issuperset((*refs, *edge.source_refs)):
-                continue
-            if edge.condition_ids:
-                conditions = [QuestCondition.model_validate(item) for item in json.loads(raw_conditions)]
-                available = {c.condition_id for c in conditions if _supported(c.field_evidence, refs)}
-                if not set(edge.condition_ids) <= available:
-                    continue
-        except (ValueError, TypeError):
+        if counts[row["transition_id"]] != 1:
             continue
-        if (edge.from_stage_id.startswith(stage.quest_id + ":stage:")
-                and _supported(edge.field_evidence, edge.source_refs)):
-            result.append(edge)
-    return tuple(result)
+        try:
+            edge = QuestTransition.model_validate(_payload(repo._decode_row("quest_transitions", row)))
+        except (KeyError, ValueError, TypeError):
+            continue
+        if registered.issuperset(edge.source_refs) and _supported(edge.field_evidence, edge.source_refs):
+            edges.append(edge)
+    return RewardRoutes(stages, edges)
 
 
 def _acquisitions(
@@ -173,32 +163,38 @@ def _review_owner(reward: QuestRewardRef, stage_id: str) -> str | None:
     return ref.source_id.removeprefix("acquisition_review:")
 
 
-def _stage_bindings(
+@dataclass(frozen=True, slots=True)
+class _StageRecord:
+    stage: QuestStage
+    rewards: tuple[QuestRewardRef, ...]
+    owners: dict[str | None, str | None]
+
+
+def _stage_record(
     repo: DetailReadOnlyRepository, row: sqlite3.Row, registered: set[SourceRef],
-) -> list[RewardBinding]:
+) -> _StageRecord | None:
     payload = _payload(repo._decode_row("quest_stages", row))
     # Reward-level acquisition reviews are bound separately from stage sources.
     raw_rewards = payload.pop("rewards")
     if any(item.get("amount") is not None and type(item["amount"]) is not int for item in raw_rewards
            if isinstance(item, dict)):
-        return []
+        return None
     rewards = tuple(QuestRewardRef.model_validate(item) for item in raw_rewards)
     reviewed = _review_digest(repo) is not None
     owners = {r.entity_id: _review_owner(r, payload["stage_id"]) if reviewed else None for r in rewards}
     stage = QuestStage.model_validate({**payload, "rewards": [r for r in rewards if not owners[r.entity_id]]})
-    raw = repo.questline_by_id(stage.quest_id)
-    if not raw or raw["visibility"] not in {"public_only", "local_only"} or raw["build_id"] != repo.build_id:
-        return []
-    quest = Questline.model_validate(_payload(raw))
-    if not registered.issuperset((*quest.source_refs, *stage.source_refs)):
-        return []
-    if not _supported(quest.field_evidence, quest.source_refs) or not _supported(stage.field_evidence, stage.source_refs):
-        return []
-    if stage.script_verification_status in {"verified", "partial"} and not all(
+    if not registered.issuperset(stage.source_refs) or not all(
         _supported(record.field_evidence, stage.source_refs)
-        for record in (*stage.conditions, *stage.state_changes, *stage.rewards)
+        for record in (stage, *stage.conditions, *stage.state_changes, *stage.rewards)
     ):
-        return []
+        return None
+    return _StageRecord(stage, rewards, owners)
+
+
+def _stage_bindings(
+    repo: DetailReadOnlyRepository, quest: Questline, record: _StageRecord, routes: RewardRoutes,
+) -> list[RewardBinding]:
+    stage, rewards, owners = record.stage, record.rewards, record.owners
     mapped = {r.entity_id: r for r in rewards if r.mapping_status == "mapped" and r.entity_id}
     if not mapped or len(mapped) != sum(r.mapping_status == "mapped" for r in rewards):
         return []
@@ -209,7 +205,8 @@ def _stage_bindings(
         SELECT entity_id,entity_type FROM entities WHERE build_id=? AND entity_id IN (SELECT value FROM json_each(?))
     """, (repo.build_id, json.dumps(sorted(mapped))))}
     anchors = _acquisitions(db, repo.build_id, stage, set(member_types))
-    branches = _branches(repo, stage, registered)
+    branches = routes.branches(stage.stage_id)
+    checks = routes.checks(stage.stage_id)
     result = []
     for member in sorted(member_types):
         reward = mapped[member]
@@ -230,24 +227,51 @@ def _stage_bindings(
         }
         if len(actors) == 1:
             primary = (owner, member_types[owner]) if owner and owner != member else None
-            result.append(RewardBinding(quest, stage, next(iter(actors)), reward, member_types[member], primary, branches))
+            result.append(RewardBinding(
+                quest, stage, next(iter(actors)), reward, member_types[member], primary, branches, checks,
+            ))
     return result
 
 
-def _load(repo: DetailReadOnlyRepository) -> dict[str, list[RewardBinding]]:
-    registered = _registered_sources(repo)
+def _load(
+    repo: DetailReadOnlyRepository, *, registered: set[SourceRef] | None = None,
+) -> dict[str, list[RewardBinding]]:
+    if registered is None:
+        registered = _registered_sources(repo)
     rows = repo._ro_conn().execute("""
         SELECT * FROM quest_stages WHERE build_id=? AND visibility IN ('public_only','local_only')
-          AND rewards_json <> '[]' ORDER BY quest_id,display_order,stage_id
-    """, (repo.build_id,))
-    awards = defaultdict(list)
+          AND quest_id IN (
+            SELECT quest_id FROM quest_stages WHERE build_id=? AND visibility IN ('public_only','local_only')
+              AND rewards_json <> '[]'
+          ) ORDER BY quest_id,display_order,stage_id
+    """, (repo.build_id, repo.build_id)).fetchall()
+    counts = Counter(row["stage_id"] for row in rows)
+    by_quest: dict[str, list[_StageRecord]] = defaultdict(list)
     for row in rows:
+        if counts[row["stage_id"]] != 1:
+            continue
         try:
-            bindings = _stage_bindings(repo, row, registered)
+            if record := _stage_record(repo, row, registered):
+                by_quest[record.stage.quest_id].append(record)
         except (ValueError, TypeError, KeyError):
             continue
-        for binding in bindings:
-            awards[binding.reward.entity_id].append(binding)
+    awards = defaultdict(list)
+    for quest_id, records in by_quest.items():
+        try:
+            raw = repo.questline_by_id(quest_id)
+            if not raw or raw["visibility"] not in {"public_only", "local_only"} or raw["build_id"] != repo.build_id:
+                continue
+            quest = Questline.model_validate(_payload(raw))
+        except (ValueError, TypeError, KeyError):
+            continue
+        if (quest.quest_id != quest_id or not registered.issuperset(quest.source_refs)
+                or not _supported(quest.field_evidence, quest.source_refs)):
+            continue
+        routes = _routes(repo, quest_id, {r.stage.stage_id: r.stage for r in records}, registered)
+        for record in records:
+            if record.rewards:
+                for binding in _stage_bindings(repo, quest, record, routes):
+                    awards[binding.reward.entity_id].append(binding)
     return awards
 
 

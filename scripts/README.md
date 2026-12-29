@@ -4,10 +4,13 @@
 
 | Wiki 复验 | 入口与输入说明 |
 |---|---|
-| 阅读与跨库切换 | `smoke_wiki_browser.py`、`smoke_wiki_switches.py` 和[浏览器验收](../docs/project/wiki/PROGRESS.md#如何复核) |
-| 目录、身份与图鉴 | `audit_wiki_inventory.py`、`audit_wiki_identity.py`、`prepare_wiki_identity_review.py`、`audit_wiki_guide_gaps.py` 和[离线复核](../docs/project/wiki/REVIEW.md) |
+| 阅读与跨库切换 | `smoke_wiki_browser.py`、`smoke_wiki_switches.py`、`smoke_wiki_public_reading.py` 和[浏览器验收](../docs/project/wiki/PROGRESS.md#如何复核) |
+| 目录、身份与图鉴 | `audit_wiki_inventory.py`、`audit_wiki_identity.py`、`prepare_wiki_identity_review.py`、`audit_wiki_guide_gaps.py` 和[本机复核工作台](../docs/project/wiki/REVIEW.md#打开本机复核工作台) `build_wiki_review_desk.py` |
 | 地图与获取 | [本机底图和点位](../docs/project/wiki/POINTS.md)、[拾取复核](../docs/project/wiki/PICKUP-PROJECTION.md)、[商人和首领](../docs/project/wiki/PROVIDERS.md) |
 | 搜索和性能 | `evaluate_wiki_search.py` 和[样本口径](../docs/project/wiki/SEARCH-CHECKS.md)、`benchmark_wiki_reads.py` 和[测量范围](../docs/project/wiki/PERFORMANCE.md) |
+| 支线来源 | `audit_wiki_quest_sources.py` 只读[核对同版来源、双语攻略字段及步骤转移](../docs/project/wiki/SOURCES.md#支线来源离线复核) |
+| 装备与战技 | [`review_entry_links.py`](review_entry_links.py) 按登记版次列出关系和证据。草稿、复核与撤回只写本机意见，不能据此开放公开访问。用法见[版本计划](../docs/project/wiki/DELIVERY.md) |
+| 独立样本 | `check_wiki_search_samples.py` 做[文本问题预检](../docs/project/wiki/SEARCH-SAMPLES.md)，`check_wiki_visual_samples.py` 做[实机截图预检](../docs/project/wiki/VISUAL-SAMPLES.md) |
 
 保留核验记录、素材和输入摘要在本机忽略目录。审查脚本不签发公开许可。
 

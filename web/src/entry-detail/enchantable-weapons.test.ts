@@ -82,7 +82,9 @@ describe("enchantable weapon entries", () => {
     expect(read.mock.calls[0]?.slice(0, 2)).toEqual([grease, build]);
     expect(read.mock.calls[0]?.[2].limit).toBe(3);
     expect(list()).toHaveLength(3);
-    expect(area().textContent).toContain("17 把武器");
+    expect(area().querySelector("h2")?.textContent).toBe("可附魔武器");
+    expect(area().querySelector(".skill-links__head strong")).toBeNull();
+    expect(area().textContent).not.toContain("17 把");
     expect(area().textContent).toContain("1.17.1");
     expect(area().textContent).toContain("未指定用哪只手");
     expect(area().textContent).toContain("附魔效果未经实测");
@@ -102,6 +104,8 @@ describe("enchantable weapon entries", () => {
     expect(area().textContent).toContain("right hand");
     expect(area().textContent).toContain("casting requirements");
     expect(area().textContent).toContain("Test blade 1");
+    expect(area().querySelector(".skill-links__pages button")?.textContent).toBe("See all");
+    expect(area().textContent).not.toMatch(/17 weapons/);
     expect(area().textContent).not.toMatch(/[\u3400-\u9fff]/);
     expect(select(0).getAttribute("aria-label")).toBe("Affinity");
     expect(select(1).getAttribute("aria-label")).toBe("Weapon type");
@@ -111,13 +115,14 @@ describe("enchantable weapon entries", () => {
     const { mount, read } = fixture();
     mount();
     await settle();
-    click("查看全部 17 把");
+    click("查看全部");
     await settle();
     expect(list()).toHaveLength(15);
     click("下一页");
     await settle();
     expect(list()).toHaveLength(2);
     expect(area().textContent).toContain("2 / 2");
+    expect(document.activeElement).toBe(area().querySelector("h2"));
     change(0, "heavy");
     await settle();
     expect(read.mock.calls.at(-1)?.[2]).toEqual({ limit: 15, cursor: undefined, affinity: "heavy", weaponType: undefined });
@@ -144,7 +149,7 @@ describe("enchantable weapon entries", () => {
     await settle();
     change(1, "5");
     await settle();
-    click("查看全部 17 把");
+    click("查看全部");
     await settle();
     click("下一页");
     await settle();

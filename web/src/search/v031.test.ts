@@ -141,11 +141,13 @@ describe("v0.3.1 The Hollow Throne multi-mod filter and detail UI", () => {
     expect(container.querySelector(".detail-tag--dataset")?.textContent).toBe("重回巅峰 Mod");
     expect(container.querySelector(".detail-tag--mod-diff")?.textContent).toBe("Mod 改动");
     const jump = container.querySelector<HTMLAnchorElement>(".dataset-jump-link")!;
-    expect(jump.textContent).toBe("查看原版对应词条 ↗");
+    expect(jump.textContent).toBe("查看本篇引用的原版词条 ↗");
     expect(jump.getAttribute("href")).toContain("#/entry/er%3Aweapon%3A2000000");
 
     const headers = [...container.querySelectorAll("table.dataset-diff-table th")].map((th) => th.textContent);
-    expect(headers).toEqual(["字段", "游戏原版", "重回巅峰 Mod", "变化"]);
+    expect(headers).toEqual(["项目", "游戏原版", "重回巅峰 Mod", "变化"]);
+    expect([...container.querySelectorAll("table.dataset-diff-table tbody td")].map(td => td.textContent))
+      .toEqual(["基础物理攻击", "110", "120", "+10"]);
     dispose();
   });
 
@@ -210,7 +212,8 @@ describe("v0.3.1 The Hollow Throne multi-mod filter and detail UI", () => {
       currentUrl: () => "http://localhost/ui/?dataset=the-hollow-throne#/entry/er%3Agoods%3A170",
     });
     await vi.waitFor(() => expect(container.querySelector(".dataset-jump-link")).not.toBeNull());
-    expect(container.querySelector(".detail-tag--mod-diff")?.textContent).toBe("沿用原版");
+    expect(container.querySelector(".detail-tag--mod-diff")?.textContent).toBe("已查项未见改动");
+    expect(container.querySelector(".dataset-diff-table")).toBeNull();
     expect(container.querySelector<HTMLAnchorElement>(".dataset-jump-link")?.getAttribute("href")).toContain("#/entry/er%3Agoods%3A170");
     dispose();
     window.localStorage.clear();

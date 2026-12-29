@@ -1,17 +1,26 @@
 """Chapter links require a page-local match against the same mounted reader."""
+from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from fastapi import Request
 
 from elden_rag.application.article_intents import focus_character_request, numbered_quest, relationship_candidates
 from elden_rag.application.related_candidates import quest_projection_candidates
 from elden_rag.config import Profile
-from elden_rag.domain.search import EvidenceView, ResultGroup, ResultView, SearchResponse
+from elden_rag.domain.p0 import NumericStat
+from elden_rag.domain.search import EvidenceView, ResultGroup, ResultPreview, ResultView, SearchResponse
 from elden_rag.interfaces.search_destinations import numbered_quest_enabled, player_destinations
 from elden_rag.retrieval.base import SearchRequest
+from elden_rag.retrieval.mention import MentionMatch
 from elden_rag.retrieval.planner import QueryPlanner
+from elden_rag.retrieval.query import normalize_user_query
+from elden_rag.retrieval.question_intent import analyze_question
+from elden_rag.storage.overlay import file_identity
+from elden_rag.storage.topic_remembrances import _REGULATION
 
 
 OWNER = "demo:person:1"
@@ -275,10 +284,11 @@ def _state():
     repo = SimpleNamespace(
         build_id="detail", manifest={"rag_baseline": {"build_id": "search", "database_sha256": "pinned"}},
         get_entities_many=Mock(side_effect=lambda ids: {
-            eid: {"entity_id": eid, "entity_type": "weapon" if eid == WEAPON else "character", "subcategory": "npc"}
+            eid: {"entity_id": eid, "entity_type": "weapon" if eid == WEAPON else "character",
+                  "subcategory": "npc", "build_id": "detail"}
             for eid in ids
         }),
-        acquisitions_for_entities=Mock(return_value={WEAPON: [ROUTE]}),
+        acquisitions_for_entities=Mock(return_value={WEAPON: [dict(ROUTE, build_id="detail")]}),
         relations_for_entities=Mock(return_value={FOLLOWER: [EDGE]}),
         questline_status_for_character=Mock(return_value="available"),
     )
@@ -318,6 +328,243 @@ def _response(kind):
     )
 
 
+@pytest.fixture
+def weight_mount(monkeypatch):
+    monkeypatch.delenv("ELDEN_RAG_PUBLIC_BASE_URL", raising=False)
+    state, response = _state(), _response("acquisition")
+    result = response.groups[0].results[0]
+    result.entity_id = eid = "er:weapon:4"
+    result.hit_channels = ["exact"]
+    result.evidence = []
+    result.matched_fields = ["name"]
+    response.query_plan = {"intent": "entity_detail", "entity_anchor_ids": [eid], "stat_context": "shared"}
+    response.query_conditions = {
+        "description": "重量数值是多少",
+        "question": {"kind": "subject", "subjects": ["Named"], "goals": ["detail"]},
+    }
+    build = "exe 2.7.1.0; Steam build 25080141"
+    raw = NumericStat.model_validate({
+        "entity_id": eid, "schema_version": 1, "game_version": build, "context": "shared",
+        "damage_types": None, "requirements": None, "scaling": None, "weight": 1.5, "fp_cost": None,
+        "stamina_cost": None, "status_buildup": None, "upgrade_level": 0, "affinity": None,
+        "source_refs": [{"source_id": "local_regulation", "revision": _REGULATION, "kind": "fact",
+                         "path": "data/sources/eldenring-local-params",
+                         "captured_at": "2026-01-01", "game_version": build,
+                         "license": "fixture", "usage_restrictions": "local"}],
+    }).model_dump(mode="json", exclude={"schema_version"})
+    state.local_entry_pins = {"eldenring": {"rag": ["search", "a" * 64], "detail": ["detail", "b" * 64]}}
+    for layer, service in (("rag", state.search_service), ("detail", state.detail_projection_service)):
+        service.profile = Profile.LOCAL_FULL
+        repo = service.repository
+        repo.public_only = repo.is_mod_guide = False
+        repo.database_path = Path(__file__)
+        repo.verified_database_identity = file_identity(repo.database_path)
+        repo.manifest["database_sha256"] = state.local_entry_pins["eldenring"][layer][1]
+        stat = dict(deepcopy(raw), build_id=repo.build_id, stat_id="stat:1")
+        repo.stats_for_entities = Mock(return_value={eid: [stat]})
+    repo.manifest["rag_baseline"]["database_sha256"] = "a" * 64
+    repo.manifest["options"] = {"detail_game_version": "1.17.1"}
+    state.knowledge_facade = SimpleNamespace(search_service=state.search_service)
+    state.request = Request({"type": "http", "app": SimpleNamespace(state=state), "scheme": "http",
+                             "client": ("127.0.0.1", 9), "headers": [(b"host", b"127.0.0.1")], "path": "/"})
+    return state, response, stat
+
+
+@pytest.mark.parametrize(("question", "weight"), [("重量数值是多少", 1.5), ("weight", 0.0)])
+def test_local_exact_weight_question_shows_only_the_numeric_hint_on_the_strong_result(weight_mount, question, weight):
+    state, response, stat = weight_mount
+    state.search_service.repository.stats_for_entities.return_value[stat["entity_id"]][0]["weight"] = weight
+    stat["weight"] = weight
+    response.query_conditions["description"] = question
+    player = player_destinations(state, response, request=state.request, public=False)
+    assert player.groups[0].results[0].equipment_hint == {"weight": weight}
+    assert player.weak_results[0].equipment_hint is None
+    assert response.groups[0].results[0].equipment_hint is None
+    assert "stat:1" not in player.model_dump_json()
+    public = player_destinations(state, response, request=state.request, public=True)
+    assert public.groups[0].results[0].equipment_hint is None
+    state.catalog_service.repository.stats_for_entities.assert_called_once()
+
+
+@pytest.mark.parametrize("change", [
+    "public", "different-library", "public-only", "stale", "siblings", "different-field", "ambiguous",
+    "fuzzy", "unlisted", "pvp", "unbound", "unavailable",
+])
+def test_weight_card_requires_one_live_local_subject(weight_mount, change):
+    state, response, _ = weight_mount
+    repo = state.catalog_service.repository
+    if change == "different-library":
+        state.dataset_id = "another"
+    elif change == "public-only":
+        repo.public_only = True
+    elif change == "stale":
+        response.build_id = "previous"
+    elif change == "siblings":
+        response.total = 2
+    elif change == "different-field":
+        response.query_conditions["description"] = "攻击力"
+    elif change == "ambiguous":
+        response.query_conditions["issues"] = ["请选择"]
+    elif change == "fuzzy":
+        response.groups[0].results[0].hit_channels = ["fuzzy"]
+    elif change == "unlisted":
+        state.catalog_service.member_ids = {}
+    elif change == "pvp":
+        response.query_plan["stat_context"] = "pvp"
+    elif change == "unbound":
+        response.query_plan["entity_anchor_ids"] = ["other"]
+    elif change == "unavailable":
+        repo.stats_for_entities.side_effect = OSError()
+    player = player_destinations(state, response, request=state.request, public=change == "public")
+    assert player.groups[0].results[0].equipment_hint is None
+    if change != "unavailable":
+        repo.stats_for_entities.assert_not_called()
+
+
+@pytest.mark.parametrize("patch", [
+    {"entity_id": "another"}, {"build_id": "stale"}, {"context": "pve"}, {"source_refs": []},
+    {"stat_id": ""}, {"weight": -1}, {"weight": float("nan")}, {"weight": True},
+    {"affinity": "heavy"}, {"upgrade_level": 2}, {"weight": None}, None,
+])
+def test_unverified_or_conflicting_weights_keep_the_ordinary_card(weight_mount, patch):
+    state, response, stat = weight_mount
+    if patch is None:
+        rows = state.catalog_service.repository.stats_for_entities.return_value
+        rows[stat["entity_id"]].append(dict(stat, weight=4.5))
+    else:
+        stat.update(patch)
+    player = player_destinations(state, response, request=state.request, public=False)
+    assert player.groups[0].results[0].equipment_hint is None
+
+
+@pytest.mark.parametrize("change", [
+    "no-request", "other-app", "forwarded", "no-pins", "no-identity", "replaced", "wrong-pin", "facade", "public-env",
+    "overlay", "foreign-dataset", "foreign-response", "wrong-version", "public-search", "wrong-baseline",
+])
+def test_weight_hint_is_request_and_mount_bound(weight_mount, change, monkeypatch):
+    state, response, _ = weight_mount
+    rag = state.search_service.repository
+    detail = state.detail_projection_service.repository
+    request = state.request
+    if change == "no-request":
+        request = None
+    elif change == "other-app":
+        request = Request(dict(request.scope, app=SimpleNamespace(state=SimpleNamespace())))
+    elif change == "forwarded":
+        request = Request(dict(request.scope, headers=[*request.scope["headers"], (b"x-forwarded-for", b"127.0.0.1")]))
+    elif change == "public-env":
+        monkeypatch.setenv("ELDEN_RAG_PUBLIC_BASE_URL", "https://example.invalid")
+    elif change == "no-pins":
+        state.local_entry_pins = {}
+    elif change == "no-identity":
+        rag.verified_database_identity = None
+    elif change == "replaced":
+        detail.verified_database_identity = (0, 0, 0, 0)
+    elif change == "wrong-pin":
+        state.local_entry_pins["eldenring"]["rag"][1] = "c" * 64
+    elif change == "facade":
+        state.knowledge_facade.search_service = SimpleNamespace(repository=rag)
+    elif change == "overlay":
+        rag.manifest["overlay_base"] = {}
+    elif change == "foreign-dataset":
+        detail.manifest["dataset_id"] = "another"
+    elif change == "foreign-response":
+        response.request["dataset_id"] = "another"
+    elif change == "wrong-version":
+        detail.manifest["options"]["detail_game_version"] = "other"
+    elif change == "wrong-baseline":
+        detail.manifest["rag_baseline"]["manifest_sha256"] = "wrong"
+    elif change == "public-search":
+        rag.public_only = True
+    player = player_destinations(state, response, public=False, request=request)
+    assert player.groups[0].results[0].equipment_hint is None
+    rag.stats_for_entities.assert_not_called()
+    detail.stats_for_entities.assert_not_called()
+
+
+@pytest.mark.parametrize(("target", "change"), [
+    ("rag", {"weight": 6.5}), ("rag", {"stat_id": "other"}), ("rag", {"build_id": "old"}),
+    ("detail", {"game_version": "other"}), ("source", {"game_version": "other"}),
+    ("source", {"source_id": "reviewed_notes"}), ("source", {"kind": "opinion"}),
+    ("source", {"usage_restrictions": " "}), ("source", {"captured_at": None}),
+    ("both", {"revision": "sha256:" + "d" * 64}),
+    ("source", {"path": "data/sources/other"}), ("both", {"path": "data/sources/replaced"}),
+    ("rag", {"revoked": True}), ("source", {"withdrawn": True}), ("source", {"uses": ["public"]}),
+    ("source", {"dataset_id": "other"}), ("detail", {"reviewed": False}), ("detail", {"availability": "missing"}),
+])
+def test_weight_hint_rechecks_the_two_facts_after_an_initial_hit(weight_mount, target, change):
+    state, response, detail = weight_mount
+    rag = state.search_service.repository.stats_for_entities.return_value[detail["entity_id"]][0]
+
+    def card():
+        return player_destinations(state, response, public=False, request=state.request).groups[0].results[0]
+
+    assert card().equipment_hint == {"weight": 1.5}
+    refs = [row["source_refs"][0] for row in (detail, rag)]
+    for record in {"rag": [rag], "detail": [detail], "source": refs[:1], "both": refs}[target]:
+        record.update(change)
+    assert card().equipment_hint is None
+    assert response.groups[0].results[0].equipment_hint is None
+
+
+def test_weight_hint_requires_the_registered_game_build_even_when_the_databases_agree(weight_mount):
+    state, response, detail = weight_mount
+    rag = state.search_service.repository.stats_for_entities.return_value[detail["entity_id"]][0]
+    for row in (detail, rag):
+        row["game_version"] = row["source_refs"][0]["game_version"] = "1.17.1"
+    player = player_destinations(state, response, public=False, request=state.request)
+    assert player.groups[0].results[0].equipment_hint is None
+
+
+@pytest.mark.parametrize("missing", [None, {}, {"er:weapon:4": ()}, OSError()])
+def test_weight_hint_without_search_proof_keeps_the_result(weight_mount, missing):
+    state, response, _ = weight_mount
+    read = state.search_service.repository.stats_for_entities
+    if isinstance(missing, OSError):
+        read.side_effect = missing
+    else:
+        read.return_value = missing
+    card = player_destinations(state, response, public=False, request=state.request).groups[0].results[0]
+    assert card.entity_id == "er:weapon:4" and card.equipment_hint is None
+
+
+@pytest.mark.parametrize("change", ["withdraw", "replace"])
+def test_weight_hint_rechecks_the_mount_before_projection(weight_mount, change):
+    state, response, _ = weight_mount
+    read = state.detail_projection_service.repository.stats_for_entities
+
+    def switch_during_read(_ids):
+        if change == "withdraw":
+            state.local_entry_pins.clear()
+        else:
+            state.search_service.repository = SimpleNamespace(**vars(state.search_service.repository))
+        return read.return_value
+
+    read.side_effect = switch_during_read
+    player = player_destinations(state, response, public=False, request=state.request)
+    read.assert_called_once()
+    assert player.groups[0].results[0].equipment_hint is None
+
+
+@pytest.mark.parametrize("patch", [{"weight": 6.5}, {"context": "pvp"}, {"stat_id": "other"}, {"weight": True}])
+def test_weight_hint_agrees_with_shared_stat_evidence_when_returned(weight_mount, patch):
+    state, response, detail = weight_mount
+    hit = EvidenceView(
+        entity_id=detail["entity_id"], evidence_id=detail["stat_id"], evidence_type="stat",
+        game_version=detail["game_version"], source_refs=detail["source_refs"],
+        structured_fact={k: detail[k] for k in ("stat_id", "game_version", "weight", "context", "upgrade_level")},
+    )
+    response.groups[0].results[0].evidence = [hit]
+
+    def hint():
+        player = player_destinations(state, response, public=False, request=state.request)
+        return player.groups[0].results[0].equipment_hint
+
+    assert hint() == {"weight": 1.5}
+    hit.structured_fact.update(patch)
+    assert hint() is None
+
+
 @pytest.mark.parametrize(("kind", "section"), [
     ("acquisition", "acquisition"), ("relation", "relationship_summary"), ("entity_detail", "questline"),
 ])
@@ -333,6 +580,68 @@ def test_only_verified_strong_hits_have_chapter_hints_and_no_internal_evidence_i
         assert "intent_section" not in player_destinations(state, response, public=True).model_dump_json()
     state.search_service.repository.manifest["database_sha256"] = "different"
     assert "intent_section" not in player_destinations(state, response, public=False).model_dump_json()
+
+
+@pytest.mark.parametrize("intent", ["entity_detail", "acquisition"])
+@pytest.mark.parametrize("change", [
+    None, "public", "other_dataset", "weak_member", "wrong_description", "another_document", "wrong_route",
+    "removed", "wrong_edition", "no_marker", "negative", "manual", "unverified",
+])
+def test_described_talisman_requires_the_matched_members_own_text_and_acquisition(intent, change):
+    state, response = _state(), _response("acquisition")
+    eid = "er:accessory:12"
+    repo = state.detail_projection_service.repository
+    state.detail_projection_service.profile = Profile.LOCAL_FULL
+    repo.public_only = False
+    description = "能大幅提升精力的上限\n\n镶有金色琉璃的链坠。"
+    member = dict(entity_id=eid, entity_type="talisman", subcategory="talisman", build_id="detail",
+                  name_zh="试验链坠＋１", description=description, verification_status="verified_by_game_id")
+    repo.get_entities_many.side_effect = None
+    repo.get_entities_many.return_value = {eid: member}
+    aid = "er-ap:123:45:" + eid
+    fact = dict(acquisition_id=aid, acquisition_type="pickup", region="North", location="North :: Example - Tower")
+    path = dict(fact, source_refs=[REF], entity_id=eid, build_id="detail")
+    repo.acquisitions_for_entities.return_value = {eid: [path]}
+    question = "增加精力上限的金色琉璃强化护符在哪里能拿到"
+    response.request = {"query": question}
+    response.query_conditions = {"description": question}
+    response.query_plan = {"intent": intent}
+    row = response.groups[0].results[0]
+    row.entity_id, row.entity_type = eid, "talisman"
+    row.matched_fields = ["text", "acquisition.description"]
+    row.preview = ResultPreview(kind="description", text="试验", evidence_ids=["text:12"])
+    row.evidence = [
+        EvidenceView(entity_id=eid, evidence_type="chunk", evidence_id="text:12", evidence_kind="original_text",
+                     text=description, strength="direct", source_refs=[REF]),
+        EvidenceView(entity_id=eid, evidence_type="acquisition", evidence_id=aid,
+                     structured_fact=fact, source_refs=[REF], publicly_releasable=False),
+    ]
+    if change == "other_dataset":
+        state.dataset_id = state.detail_projection_service.serving_dataset_id = state.search_service.serving_dataset_id = "convergence"
+    elif change == "weak_member":
+        row.hit_channels = ["fuzzy"]
+    elif change == "wrong_description":
+        member["description"] = description.replace("精力", "生命")
+    elif change == "another_document":
+        row.evidence[0].entity_id = WEAPON
+    elif change == "wrong_route":
+        path["location"] = "East"
+    elif change == "removed":
+        repo.acquisitions_for_entities.return_value = {}
+    elif change == "wrong_edition":
+        path["build_id"] = "different"
+    elif change == "no_marker":
+        row.matched_fields = ["text"]
+    elif change == "negative":
+        response.request["query"] = question.replace("在哪里", "不打首领在哪里")
+    elif change == "manual":
+        response.query_conditions["route"] = {"method": "merchant"}
+    elif change == "unverified":
+        member["verification_status"] = "unverified"
+    player = player_destinations(state, response, public=change == "public")
+    assert player.groups[0].results[0].intent_section == ("acquisition" if change is None else None)
+    assert "intent_section" not in player.model_dump()["weak_results"][0]
+    assert "evidence" not in player.model_dump()["groups"][0]["results"][0]
 
 
 @pytest.mark.parametrize(("kind", "change"), [
@@ -370,6 +679,406 @@ def test_missing_or_restricted_chapters_retain_the_ordinary_destination(kind, ch
     assert "intent_section" not in player_destinations(state, response, public=False).model_dump_json()
 
 
+@pytest.mark.parametrize("change", [
+    "entity_build", "record_build", "fact_build", "fact_owner", "record_owner", "record_id", "record_location",
+    "stale_source", "missing_revision", "missing_row_source", "missing_evidence_source", "empty_route",
+    "unknown_method", "configuration", "stripped_configuration", "fuzzy", "unmatched", "anchor", "article",
+    "issues", "opinion",
+])
+def test_acquisition_requires_same_member_edition_and_sourced_actionable_record(change):
+    state, response = _state(), _response("acquisition")
+    row = response.groups[0].results[0]
+    evidence = row.evidence[0]
+    repo = state.detail_projection_service.repository
+    record = repo.acquisitions_for_entities.return_value[WEAPON][0]
+    if change == "entity_build":
+        repo.get_entities_many.side_effect = lambda ids: {
+            WEAPON: dict(entity_id=WEAPON, entity_type="weapon", build_id="old")
+        }
+    elif change == "record_build":
+        record["build_id"] = "old"
+    elif change == "fact_build":
+        evidence.structured_fact = dict(ROUTE, build_id="old")
+    elif change == "fact_owner":
+        evidence.structured_fact = dict(ROUTE, entity_id=MEMBER)
+    elif change == "record_owner":
+        record["entity_id"] = MEMBER
+    elif change == "record_id":
+        record["acquisition_id"] = "other"
+    elif change == "record_location":
+        record["location"] = "Elsewhere"
+    elif change == "stale_source":
+        record["source_refs"] = [dict(REF, revision="old")]
+    elif change == "missing_revision":
+        evidence.source_refs = row.source_refs = record["source_refs"] = [dict(REF, revision="")]
+    elif change == "opinion":
+        evidence.source_refs = row.source_refs = record["source_refs"] = [dict(REF, kind="opinion")]
+    elif change == "missing_row_source":
+        row.source_refs = []
+    elif change == "missing_evidence_source":
+        evidence.source_refs = []
+    elif change == "empty_route":
+        evidence.structured_fact = dict(ROUTE, location="unknown")
+        record["location"] = "unknown"
+    elif change == "unknown_method":
+        evidence.structured_fact = dict(ROUTE, acquisition_type="unknown")
+        record["acquisition_type"] = "unknown"
+    elif change == "configuration":
+        row.matching_configurations = [{"entity_id": WEAPON, "upgrade_level": 10}]
+    elif change == "stripped_configuration":
+        row.matched_fields.append("numeric_conditions")
+    elif change == "fuzzy":
+        row.hit_channels.append("fuzzy")
+    elif change == "unmatched":
+        row.matched_fields = ["acquisition_unrelated"]
+    elif change == "anchor":
+        response.query_plan["entity_anchor_ids"] = [MEMBER]
+    elif change == "article":
+        row.article_entity_id = MEMBER
+    elif change == "issues":
+        response.query_conditions["issues"] = ["conflicting conditions"]
+    assert "intent_section" not in player_destinations(state, response, public=False).model_dump_json()
+
+
+@pytest.mark.parametrize("query", [
+    "不看获取方式，只看暗月大剑属性", "暗月大剑不想要获取方式只看属性", "不做支线怎么获得暗月大剑",
+    "not how to get Moonveil", "Moonveil stats not location", "where to find Moonveil’s skill",
+    "how to get Moonveil ＋１０", "暗月大剑的强化材料在哪里", "暗月大剑的护符怎么获得",
+    "暗月大剑的配装怎么获取", "暗月大剑在哪里买", "where can I buy Moonveil",
+    "名刀月隐以外的武器怎么获得", "how to get the weapon art of Moonveil", "名刀月隐的锻造石怎么拿",
+])
+def test_acquisition_does_not_claim_an_excluded_route_configuration_or_another_object(query):
+    state, response = _state(), _response("acquisition")
+    response.request["query"] = query
+    assert "intent_section" not in player_destinations(state, response, public=False).model_dump_json()
+
+
+@pytest.mark.parametrize(("query", "expected"), [
+    ("名刀月隐不必打boss怎么获得", False), ("名刀月隐怎么拿不杀boss", False),
+    ("不想打boss，名刀月隐怎么拿", False), ("名刀月隐怎么拿，不想打boss", False),
+    ("名刀月隐从小怪身上怎么获得", False), ("名刀月隐在哪里制作", False),
+    ("名刀月隐的配方在哪", False), ("名刀月隐的刀鞘怎么获得", False),
+    ("名刀月隐的获取途径是什么", True), ("名刀月隐的掉落位置", True),
+    ("名刀月隐在哪个boss身上掉落", True), ("名刀月隐怎么拿", True),
+    ("Where can I get Moonveil without fighting a boss?", False),
+    ("Where can I get Moonveil from enemies?", False),
+    ("Where can I find Moonveil's recipe?", False), ("Where is Moonveil's location?", True),
+])
+def test_focused_acquisition_checks_the_whole_request_including_unassigned_qualifiers(query, expected):
+    state, response = _state(), _response("acquisition")
+    text = normalize_user_query(query)
+    name = "名刀月隐" if "名刀月隐" in text else "moonveil"
+    start = text.index(name)
+    mention = MentionMatch(name, name, start, start + len(name), (WEAPON,), (), (), (), "entity", "high", "exact")
+    response.query_plan.update(
+        normalized_query=text, entity_anchor_ids=[WEAPON], mention_matches=[mention.as_dict()],
+        diagnostics={"intent_analysis": analyze_question(text, [mention], original=query).as_dict()},
+    )
+    player = player_destinations(state, response, public=False)
+    assert player.groups[0].results[0].intent_section == ("acquisition" if expected else None)
+
+
+@pytest.mark.parametrize(("question", "goal"), [
+    ("属性", "detail"), ("哪里买", "acquisition"), ("怎么强化", "detail"),
+    ("不杀boss怎么拿", "acquisition"), ("的配方怎么获得", "acquisition"),
+])
+def test_acquisition_binds_each_clause_to_its_resolved_member_and_keeps_plus_in_a_title(question, goal):
+    state, response = _state(), _response("acquisition")
+    response.query_plan.update(
+        normalized_query="黄金树的恩惠+2怎么拿 名刀月隐" + question, entity_anchor_ids=[WEAPON, MEMBER],
+        mention_matches=[{"span": [0, 8], "entity_ids": [WEAPON]}, {"span": [12, 16], "entity_ids": [MEMBER]}],
+        diagnostics={"intent_analysis": {"parts": [
+            {"span": [0, 11], "subjects": [0], "goals": ["acquisition"]},
+            {"span": [12, 16 + len(question)], "subjects": [1], "goals": [goal]},
+        ]}},
+    )
+    row = response.groups[0].results[0]
+    other = row.model_copy(deep=True)
+    other.entity_id = other.evidence[0].entity_id = MEMBER
+    other.evidence[0].structured_fact = dict(ROUTE, entity_id=MEMBER, acquisition_id="route:2")
+    other.evidence[0].evidence_id = "route:2"
+    response.groups[0].results.append(other)
+    repo = state.detail_projection_service.repository
+    repo.get_entities_many.side_effect = lambda ids: {
+        eid: dict(entity_id=eid, entity_type="weapon", build_id="detail") for eid in ids
+    }
+    repo.acquisitions_for_entities.return_value[MEMBER] = [dict(other.evidence[0].structured_fact, build_id="detail")]
+    player = player_destinations(state, response, public=False)
+    assert [r.intent_section for r in player.groups[0].results] == ["acquisition", None]
+    repo.acquisitions_for_entities.assert_called_once()
+
+
+def test_duplicate_result_cannot_borrow_an_acquisition_hint_when_configured_or_fuzzy():
+    state, response = _state(), _response("acquisition")
+    row = response.groups[0].results[0]
+    response.groups[0].results.extend([
+        row.model_copy(update={"matching_configurations": [{"upgrade_level": 10}]}),
+        row.model_copy(update={"hit_channels": ["fuzzy"]}),
+    ])
+    assert [r.intent_section for r in player_destinations(state, response, public=False).groups[0].results] == [
+        "acquisition", None, None,
+    ]
+
+
+@pytest.mark.parametrize("change", ["none", "private_fact", "private_hit", "source", "condition", "record", "unlisted"])
+def test_public_acquisition_requires_displayable_evidence_and_conditions(change):
+    state, response = _state(), _response("acquisition")
+    evidence = response.groups[0].results[0].evidence[0]
+    record = state.detail_projection_service.repository.acquisitions_for_entities.return_value[WEAPON][0]
+    if change == "private_fact":
+        evidence.structured_fact = dict(ROUTE, visibility="local_only")
+    elif change == "private_hit":
+        evidence.publicly_releasable = False
+    elif change == "source":
+        evidence.source_refs = response.groups[0].results[0].source_refs = [dict(REF, display_allowed=False)]
+    elif change == "condition":
+        record["prerequisites"] = [{"visibility": "local_only", "summary": "required"}]
+    elif change == "record":
+        record["source_refs"] = [dict(REF, reviewed=False)]
+    elif change == "unlisted":
+        record["source_entity_id"] = OWNER
+        state.catalog_service.member_ids = {WEAPON: (WEAPON,)}
+    player = player_destinations(state, response, public=True)
+    assert player.groups[0].results[0].intent_section == ("acquisition" if change == "none" else None)
+    if change in {"private_fact", "private_hit", "source"}:
+        state.detail_projection_service.repository.acquisitions_for_entities.assert_not_called()
+    assert "source_refs" not in player.model_dump_json()
+
+
+def test_public_hint_obeys_chapter_sources_across_all_actionable_acquisition_records():
+    state, response = _state(), _response("acquisition")
+    records = state.detail_projection_service.repository.acquisitions_for_entities.return_value[WEAPON]
+    records.append(dict(records[0], acquisition_id="route:2", source_refs=[dict(REF, source_id="local_regulation")]))
+    assert player_destinations(state, response, public=True).groups[0].results[0].intent_section is None
+    assert player_destinations(state, response, public=False).groups[0].results[0].intent_section == "acquisition"
+    records[1]["location"] = "unknown"
+    assert player_destinations(state, response, public=True).groups[0].results[0].intent_section == "acquisition"
+
+
+@pytest.mark.parametrize("change", [
+    "none", "wrong_region", "wrong_method", "missing_fact_region", "missing_owner", "ambiguous", "semantic_only",
+    "configuration", "unrelated", "public", "missing_filter",
+])
+def test_acquisition_recovers_only_a_unique_named_route_with_its_own_exact_evidence(change):
+    state, response = _state(), _response("acquisition")
+    response.query_plan.update(
+        intent="entity_detail", normalized_query="宁姆格福能捡到双头剑吗", anchor_confidence="high",
+        entity_anchor_ids=[WEAPON], mention_matches=[{"span": [7, 10], "entity_ids": [WEAPON]}],
+    )
+    response.query_conditions["route"] = {"method": "pickup", "region": "limgrave"}
+    response.query_conditions["applied"] = [{"id": "route:method"}, {"id": "route:region"}]
+    row = response.groups[0].results[0]
+    row.hit_channels = ["bm25", "vector"]
+    row.matched_fields = ["all_terms", "entity_link", "semantic", "text", "title"]
+    fact = dict(ROUTE, region="Limgrave", acquisition_type="pickup")
+    row.evidence[0].structured_fact = fact
+    repo = state.detail_projection_service.repository
+    repo.acquisitions_for_entities.return_value = {WEAPON: [dict(fact, build_id="detail")]}
+    if change == "wrong_region":
+        response.query_conditions["route"]["region"] = "caelid"
+    elif change == "wrong_method":
+        response.query_conditions["route"]["method"] = "chest"
+    elif change == "missing_fact_region":
+        fact.pop("region")
+    elif change == "missing_owner":
+        response.query_plan["entity_anchor_ids"] = []
+    elif change == "ambiguous":
+        response.query_plan["mention_matches"][0]["entity_ids"].append(MEMBER)
+    elif change == "semantic_only":
+        row.matched_fields = ["semantic"]
+    elif change == "configuration":
+        row.matching_configurations = [{"upgrade_level": 1}]
+    elif change == "unrelated":
+        response.query_conditions["description"] = "another item"
+    elif change == "missing_filter":
+        response.query_conditions["applied"].pop()
+    player = player_destinations(state, response, public=change == "public")
+    assert player.groups[0].results[0].intent_section == ("acquisition" if change == "none" else None)
+
+
+@pytest.mark.parametrize(("query", "method", "expected"), [
+    ("商人出售的护符", "merchant", True), ("商人出售的护符", "pickup", False),
+    ("宁姆格福能捡到的战灰", "pickup", True), ("宁姆格福能捡到的战灰", "merchant", False),
+    ("暗月大剑在哪里掉落", "pickup", False), ("名刀月隐在哪里掉落", "boss_reward", True),
+])
+def test_acquisition_checks_the_route_method_without_excluding_item_categories(query, method, expected):
+    state, response = _state(), _response("acquisition")
+    response.request["query"] = query
+    if "出售" in query:
+        response.query_conditions["route"] = {"method": "merchant"}
+    if "捡到" in query:
+        response.query_conditions["route"] = {"method": "pickup", "region": "limgrave"}
+    fact = dict(ROUTE, acquisition_type=method, region="Limgrave")
+    response.groups[0].results[0].evidence[0].structured_fact = fact
+    state.detail_projection_service.repository.acquisitions_for_entities.return_value = {
+        WEAPON: [dict(fact, build_id="detail")]
+    }
+    player = player_destinations(state, response, public=False)
+    assert player.groups[0].results[0].intent_section == ("acquisition" if expected else None)
+
+
+@pytest.mark.parametrize(("query", "matches"), [
+    ("商人出售、售价不超过1,000卢恩的护符", True),
+    ("talismans costing no more than 1,000 runes", True),
+    ("不要商人出售、售价不超过1,000卢恩的护符", False),
+])
+def test_confirmed_price_comparator_is_not_an_excluded_method(query, matches):
+    state, response = _state(), _response("acquisition")
+    response.request["query"] = query
+    response.query_conditions["route"] = {"method": "merchant", "price": {"operator": "le", "value": 1000}}
+    fact = dict(ROUTE, acquisition_type="merchant", requirements=[{"currency": "runes", "quantity": 950}])
+    response.groups[0].results[0].evidence[0].structured_fact = fact
+    state.detail_projection_service.repository.acquisitions_for_entities.return_value = {
+        WEAPON: [dict(fact, build_id="detail")]
+    }
+    player = player_destinations(state, response, public=False)
+    assert player.groups[0].results[0].intent_section == ("acquisition" if matches else None)
+
+
+def _relation_page():
+    state, response = _state(), _response("relation")
+    state.detail_projection_service.profile = Profile.LOCAL_FULL
+    repo = state.detail_projection_service.repository
+    repo.public_only = False
+    people = {
+        eid: dict(entity_id=eid, entity_type="character", subcategory="character", build_id="detail", name_en="Demo")
+        for eid in (OWNER, FOLLOWER, MEMBER)
+    }
+    repo.get_entities_many.side_effect = lambda ids: {eid: people[eid] for eid in ids if eid in people}
+    records = {}
+    rows = []
+    for eid, key in ((FOLLOWER, "rel:one"), (MEMBER, "rel:two")):
+        row = response.groups[0].results[0].model_copy(deep=True)
+        row.entity_id = row.evidence[0].entity_id = eid
+        row.evidence[0].evidence_id = key
+        fact = dict(EDGE, source_entity_id=eid, relationship_id=key, evidence=[{"document_id": "source"}])
+        row.evidence[0].structured_fact = fact
+        records[eid] = [dict(fact, build_id="detail")]
+        rows.append(row)
+    repo.relations_for_entities.return_value = records
+    response.groups[0].results = rows
+    response.groups[0].total = response.total = 2
+    return state, response, people, records
+
+
+def test_each_relationship_result_gets_its_own_detail_edition_link_without_new_per_row_reads():
+    state, response, _, records = _relation_page()
+    repo = state.detail_projection_service.repository
+    records[FOLLOWER].insert(0, dict(records[FOLLOWER][0], relationship_id="rel:other"))
+    player = player_destinations(state, response, public=False)
+    assert [r.intent_relation.model_dump() for r in player.groups[0].results] == [
+        {"relationship_id": key, "build_id": "detail"} for key in ("rel:one", "rel:two")
+    ]
+    assert "intent_relation" not in player.model_dump()["weak_results"][0]
+    assert "source_refs" not in player.model_dump_json() and "evidence" not in player.model_dump_json()
+    public = player_destinations(state, response, public=True).model_dump_json()
+    assert "intent_relation" not in public and "intent_section" not in public and "rel:one" not in public
+    repo.relations_for_entities.assert_called_once()
+    repo.get_entities_many.assert_called_once_with({OWNER, FOLLOWER, MEMBER})
+
+
+def test_duplicate_cards_for_the_same_member_do_not_borrow_another_cards_edge():
+    state, response, _, records = _relation_page()
+    results = response.groups[0].results
+    original = results[0]
+    second = original.model_copy(deep=True)
+    second.evidence[0].evidence_id = "rel:another"
+    second.evidence[0].structured_fact["relationship_id"] = "rel:another"
+    records[FOLLOWER].append(dict(records[FOLLOWER][0], relationship_id="rel:another"))
+    results.extend([second, original.model_copy(update={"hit_channels": ["fuzzy"]}),
+                    original.model_copy(update={"evidence": []}), original.model_copy(update={"matched_fields": []})])
+    rows = player_destinations(state, response, public=False).groups[0].results
+    assert [row.intent_relation.relationship_id if row.intent_relation else None for row in rows] == [
+        "rel:one", "rel:two", "rel:another", None, None, None,
+    ]
+    assert all(row.intent_section is None for row in rows[-3:])
+
+
+@pytest.mark.parametrize("change", [
+    "stale_entity", "stale_target", "stale_record", "stale_fact", "missing_target", "unresolved", "not_person",
+    "nameless", "withdrawn", "other_document", "missing_document", "wrong_owner", "stale_revision",
+    "opinion", "inferred", "no_row_source", "ambiguous", "duplicate_record", "duplicate_evidence",
+    "event_mismatch", "blank_revision", "unknown_type",
+])
+def test_unsafe_or_ambiguous_exact_target_keeps_only_the_generic_chapter_for_that_card(change):
+    state, response, people, records = _relation_page()
+    row = response.groups[0].results[0]
+    record, hit = records[FOLLOWER][0], row.evidence[0]
+    if change == "stale_entity":
+        people[FOLLOWER]["build_id"] = "old"
+    elif change == "stale_target":
+        people[OWNER]["build_id"] = "old"
+    elif change == "stale_record":
+        record["build_id"] = "old"
+    elif change == "stale_fact":
+        hit.structured_fact["build_id"] = "old"
+    elif change == "missing_target":
+        del people[OWNER]
+    elif change == "unresolved":
+        people[FOLLOWER]["subcategory"] = "unresolved_actor_name"
+    elif change == "not_person":
+        people[OWNER]["entity_type"] = "weapon"
+    elif change == "nameless":
+        people[FOLLOWER]["name_en"] = ""
+    elif change == "withdrawn":
+        record["visibility"] = "withdrawn"
+    elif change == "other_document":
+        record["evidence"] = [{"document_id": "different"}]
+    elif change == "missing_document":
+        hit.structured_fact["evidence"] = record["evidence"] = [{"document_id": ""}]
+    elif change == "wrong_owner":
+        hit.structured_fact["entity_id"] = MEMBER
+    elif change == "stale_revision":
+        record["source_refs"] = [dict(REF, revision="old")]
+    elif change == "opinion":
+        row.source_refs = record["source_refs"] = hit.source_refs = hit.structured_fact["source_refs"] = [
+            dict(REF, kind="opinion")
+        ]
+    elif change == "inferred":
+        record["inference_note"] = "not confirmed"
+    elif change == "event_mismatch":
+        record["event_name"] = "unrelated"
+    elif change == "blank_revision":
+        row.source_refs = record["source_refs"] = hit.source_refs = hit.structured_fact["source_refs"] = [
+            dict(REF, revision=" ")
+        ]
+    elif change == "unknown_type":
+        response.query_plan["diagnostics"].pop("relation_scope")
+        hit.structured_fact["relationship_type"] = record["relationship_type"] = "unknown"
+    elif change == "no_row_source":
+        row.source_refs = []
+    elif change == "ambiguous":
+        row.evidence.append(hit.model_copy(update={
+            "evidence_id": "rel:another", "structured_fact": dict(hit.structured_fact, relationship_id="rel:another"),
+        }))
+        records[FOLLOWER].append(dict(record, relationship_id="rel:another"))
+    elif change == "duplicate_record":
+        records[FOLLOWER].append(dict(record))
+    elif change == "duplicate_evidence":
+        row.evidence.append(hit.model_copy(deep=True))
+    first, second = player_destinations(state, response, public=False).groups[0].results
+    assert first.intent_section == "relationship_summary" and "intent_relation" not in first.model_dump()
+    assert bool(second.intent_relation) is (change not in {"stale_target", "missing_target", "not_person"})
+
+
+@pytest.mark.parametrize(("key", "build", "valid"), [
+    ("rel:" + "a" * 188, "a" * 96, True), ("rel:one.2_3-x", "detail-v.1_2", True),
+    ("rel:../path", "detail", False), ("rel:", "detail", False), ("wrong:one", "detail", False),
+    ("rel:" + "a" * 189, "detail", False), ("rel:one", "bad:build", False), ("rel:one", "a" * 97, False),
+])
+def test_relation_identifier_validation_does_not_interrupt_player_search(key, build, valid):
+    state, response, people, records = _relation_page()
+    repo = state.detail_projection_service.repository
+    state.catalog_service.build_id = repo.build_id = state.detail_diagnostics["build_id"] = build
+    for person in people.values():
+        person["build_id"] = build
+    hit = response.groups[0].results[0].evidence[0]
+    hit.evidence_id = hit.structured_fact["relationship_id"] = key
+    records[FOLLOWER][0].update(relationship_id=key, build_id=build)
+    result = player_destinations(state, response, public=False).groups[0].results[0]
+    assert result.intent_section == "relationship_summary" and bool(result.intent_relation) is valid
+
+
 def _boss_family():
     state, response = _state(), _response("relation")
     state.detail_projection_service.profile = Profile.LOCAL_FULL
@@ -386,7 +1095,7 @@ def _boss_family():
     results = []
     for eid in bosses:
         fact = dict(EDGE, source_entity_id=subject, target_entity_id=eid, relationship_type="sibling_of",
-                    directionality="symmetric", evidence=[{"document_id": "doc"}], relationship_id="edge:" + eid)
+                    directionality="symmetric", evidence=[{"document_id": "doc"}], relationship_id="rel:" + eid)
         records[eid] = (dict(fact, build_id="detail"),)
         evidence = EvidenceView(evidence_type="relation", entity_id=eid, source_refs=[REF],
                                 evidence_id=fact["relationship_id"], structured_fact=fact)
@@ -408,6 +1117,7 @@ def test_reviewed_boss_chapters_use_the_exact_fact_and_only_one_batch_per_page()
     repo = state.detail_projection_service.repository
     player = player_destinations(state, response, public=False)
     assert [r.intent_section for r in player.groups[0].results] == ["relationship_summary"] * 2
+    assert [r.intent_relation.relationship_id for r in player.groups[0].results] == ["rel:" + eid for eid in bosses]
     repo.get_entities_many.assert_called_once_with(set(bosses) | {subject})
     repo.relations_for_entities.assert_called_once()
     repo.character_directory_reviews.assert_called_once_with()

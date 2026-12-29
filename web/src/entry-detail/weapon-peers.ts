@@ -5,9 +5,12 @@ import { affinityName, node, sectionByKind, weaponData, weaponStat } from "../co
 import { compareHash, type CompareSlot } from "../compare-state";
 import { entryThumbnail } from "../components/entry-image";
 import { datasetShortName, isGuideDataset } from "../dataset-selection";
+import { button as action } from "../dom";
+import { peerReturns } from "../entry-reading";
 import { displayEntryNames, isEn, t } from "../i18n";
 import { entryHash, selectionHref } from "../router";
 import { weaponTypeLabel, type CatalogResponse } from "../search/catalog";
+import { floorDisplayedStat } from "../stat-display";
 import { entryEdition } from "./entry-controls";
 import { detailHash, parseDetailState, toDetailRequestQuery, type DetailPageState } from "./state";
 
@@ -23,12 +26,6 @@ interface PeerOptions {
 type Page = CatalogResponse & { build_id?: string; dataset_id?: string };
 type Row = Page["items"][number];
 const PAGE_SIZE = 12;
-
-function action(text: string, style = "button--quiet") {
-  const button = node("button", "button " + style, text);
-  button.type = "button";
-  return button;
-}
 
 function setting({ detail, query }: PeerOptions): DetailPageState {
   const state = parseDetailState(query);
@@ -95,7 +92,7 @@ function quickStats(current: string, candidate: string, left: DetailStat, right:
     if (stat.not_applicable_fields?.includes(path) || (key !== "weight" && stat.not_applicable_fields?.includes("attack_power"))) return;
     const raw = key === "weight" ? stat.weight : stat.attack_power?.[key];
     if (raw == null || !Number.isFinite(raw)) return;
-    return key === "weight" ? raw : Math.floor(raw);
+    return key === "weight" ? raw : floorDisplayedStat(raw);
   };
   for (const [key, label] of [["weight", t("重量", "Weight")], ["physical", t("物理", "Physical")],
     ["magic", t("魔力", "Magic")], ["fire", t("火", "Fire")], ["lightning", t("雷", "Lightning")],
@@ -288,6 +285,15 @@ export function weaponPeers(options: PeerOptions): HTMLElement | undefined {
         const more = action(t("加载更多", "Load more"));
         more.onclick = () => void load();
         footer.append(more);
+      }
+      const resume = peerReturns.get(panel);
+      if (resume?.active()) {
+        const index = peers.findIndex(row => entryHash(row.id) === resume.hash);
+        if (index < 0 && offset < total) queueMicrotask(load);
+        else {
+          peerReturns.delete(panel);
+          if (resume.select) cards[index]?.querySelector<HTMLButtonElement>(":scope > button")?.click();
+        }
       }
     } catch {
       if (controller.signal.aborted) return;

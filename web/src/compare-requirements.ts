@@ -1,14 +1,16 @@
+import { attributes as ATTRIBUTES, type Attribute } from "./api/weapon-matrix";
+import type { ApiClient } from "./api/client";
 import type { DetailStat, EntryDetailResponse } from "./api/types";
+import { readComparisonAttack } from "./compare-attack";
 import { isGuideDetail } from "./compare-basis";
-import { canonicalAffinity, node, sectionByKind, type CompareGroup } from "./compare-fields";
+import { canonicalAffinity, firstStat, node, sectionByKind, type CompareGroup } from "./compare-fields";
 import type { CompareSlot } from "./compare-state";
-import { MECHANIC_LABELS } from "./entry-detail/registry";
-import { isEn, MECHANIC_LABELS_EN, t } from "./i18n";
+import { button } from "./dom";
+import { mechanicLabel } from "./entry-detail/entry-summary";
+import { t } from "./i18n";
+import { clearPlayerStats, readPlayerStats, savePlayerStats, type PlayerStats } from "./player-stats";
 import "./compare-requirements.css";
 
-const ATTRIBUTES = ["strength", "dexterity", "intelligence", "faith", "arcane"] as const;
-type Attribute = typeof ATTRIBUTES[number];
-type Scores = Partial<Record<Attribute, number>>;
 interface Thresholds {
   attribute: Attribute;
   left?: number;
@@ -19,7 +21,7 @@ interface Thresholds {
 type Goal = "left" | "right" | "both";
 
 function label(attribute: Attribute): string {
-  return (isEn() ? MECHANIC_LABELS_EN : MECHANIC_LABELS)[attribute] ?? attribute;
+  return mechanicLabel(attribute) ?? attribute;
 }
 
 function points(value: unknown): value is number {
@@ -35,8 +37,8 @@ function readThreshold(stat: DetailStat, attribute: Attribute): number | undefin
   return points(value) ? value : undefined;
 }
 
-function thresholds(detail: EntryDetailResponse, slot: CompareSlot, kind: string, guide: boolean): Scores {
-  const scores: Scores = {};
+function thresholds(detail: EntryDetailResponse, slot: CompareSlot, kind: string, guide: boolean): PlayerStats {
+  const scores: PlayerStats = {};
   if (guide) {
     if (kind !== "weapon" && kind !== "spell") return scores;
     for (const key of ATTRIBUTES) {
@@ -76,7 +78,7 @@ export function comparisonThresholds(
     .map(attribute => ({ attribute, left: left[attribute], right: right[attribute], leftGuide, rightGuide }));
 }
 
-export function checkRequirements(rows: Thresholds[], scores: Scores, goal: Goal) {
+export function checkRequirements(rows: Thresholds[], scores: PlayerStats, goal: Goal) {
   const missing: Attribute[] = [];
   const unanswered: Attribute[] = [];
   const gaps: { attribute: Attribute; amount: number; lowerBound: boolean }[] = [];
@@ -113,10 +115,11 @@ function verdict(title: string, goal: Goal, result: ReturnType<typeof checkRequi
   card.dataset.result = !exact ? "unknown" : minimum ? "short" : "met";
   const count = minimum === 1 ? "1 point" : minimum + " points";
   const text = exact
-    ? minimum ? t("还需 " + minimum + " 点", count + " needed") : t("已满足门槛", "Requirements met")
+    ? minimum ? t((goal === "both" ? "合计" : "") + "还需 " + minimum + " 点", count + " needed") : t("已满足门槛", "Requirements met")
     : minimum ? t("至少还需 " + minimum + " 点", "At least " + count + " needed")
       : guide && !unanswered.length ? t("已满足列出的门槛", "Listed requirements met") : t("总数未知", "Total unknown");
-  card.append(node("h3", undefined, title), node("strong", undefined, text));
+  if (goal === "both" && exact && !minimum) card.append(node("strong", undefined, t("两侧均已达标", "Both requirements met")));
+  else card.append(node("h3", undefined, title), node("strong", undefined, text));
   if (gaps.length) {
     const items = gaps.map(gap => label(gap.attribute)
       + (gap.lowerBound ? t(" 至少 +", " at least +") : " +") + gap.amount);
@@ -129,65 +132,185 @@ function verdict(title: string, goal: Goal, result: ReturnType<typeof checkRequi
   return card;
 }
 
+function playerPanel(inputs: ReadonlyMap<Attribute, HTMLInputElement>, apply: (value: PlayerStats) => void) {
+  const panel = node("details", "requirement-player");
+  const summary = node("summary", undefined, t("原版角色 · 本机属性", "Base game · Local attributes"));
+  const preview = node("small");
+  const status = node("small");
+  status.setAttribute("role", "status");
+  let scores: PlayerStats = {};
+  const relevant = (saved: PlayerStats) => ATTRIBUTES.some(key => inputs.has(key) && saved[key] !== undefined);
+  const load = button(t("载入属性", "Load stats"), () => {
+    const saved = readPlayerStats();
+    if (saved && relevant(saved)) {
+      apply(saved);
+      show(saved, t("已载入本机属性", "Loaded"));
+    } else show(saved, t("未找到对应属性", "No matching stats"));
+  });
+  const save = button(t("保存已填属性", "Save entered stats"), () => {
+    const saved = readPlayerStats();
+    const next = { ...saved, ...scores };
+    if (savePlayerStats(next)) show(next, t("已保存到本机", "Saved on this device"));
+    else status.textContent = t("无法保存到本机", "Could not save");
+  });
+  const remove = button(t("清除本机属性", "Delete saved stats"), () => {
+    if (clearPlayerStats()) show(null, t("已清除本机记录，当前输入保留。", "Saved stats deleted. Inputs kept."));
+    else status.textContent = t("无法清除本机记录", "Could not delete saved stats");
+  });
+  function show(saved: PlayerStats | null, message = "") {
+    preview.textContent = saved ? ATTRIBUTES.filter(key => saved[key] !== undefined)
+      .map(key => label(key) + " " + saved[key]).join(" · ") : "";
+    load.hidden = !saved || !relevant(saved);
+    remove.hidden = !saved;
+    if ((load.hidden && document.activeElement === load) || (remove.hidden && document.activeElement === remove)) summary.focus();
+    status.textContent = message;
+  }
+  show(null);
+  panel.ontoggle = () => { if (panel.open) show(readPlayerStats()); };
+  panel.append(summary, preview, load, save, remove, status);
+  return {
+    panel,
+    refresh() { if (panel.open) show(readPlayerStats()); },
+    update(current: PlayerStats, invalid: boolean) {
+      scores = current;
+      save.disabled = invalid || !Object.keys(current).length;
+      status.textContent = "";
+    },
+  };
+}
+
 let sequence = 0;
+
+type ComparisonDraft = ReadonlyMap<Attribute, string>;
+
+export function trialPoints(draft: ComparisonDraft): PlayerStats | undefined {
+  const result: PlayerStats = {};
+  for (const [key, input] of draft) {
+    if (!input.trim()) continue;
+    const value = score(input);
+    if (value === undefined || value < 1 || value > 99) return;
+    result[key] = value;
+  }
+  return Object.keys(result).length ? result : undefined;
+}
 
 export function attributeChecker() {
   const values = new Map<Attribute, string>();
+  let scope = "";
   const panel = node("details", "compare-requirements");
   const id = "compare-requirements-" + ++sequence;
+  let request: AbortController | undefined;
+  let visible: ReadonlyMap<Attribute, HTMLInputElement> | undefined;
+
+  function capture(): ComparisonDraft | undefined {
+    if (!panel.open || !panel.isConnected || !visible) return;
+    const draft = new Map<Attribute, string>();
+    for (const [key, input] of visible) {
+      if (panel.contains(input)) draft.set(key, input.value);
+    }
+    return draft;
+  }
+
+  function suspend(): void {
+    visible = undefined;
+    panel.ontoggle = null;
+    request?.abort();
+    request = undefined;
+    panel.replaceChildren();
+  }
 
   function reset(): void {
+    suspend();
     values.clear();
     panel.open = false;
-    panel.replaceChildren();
   }
 
   function render(
     group: CompareGroup, pair: [CompareSlot, CompareSlot],
     responses: [EntryDetailResponse, EntryDetailResponse], names: [string, string],
+    attackApi?: ApiClient, draft?: ComparisonDraft,
   ): HTMLDetailsElement | null {
+    if (panel.hasChildNodes()) suspend();
     const rows = comparisonThresholds(group, pair, responses);
     const active = rows.filter(row => [row.left, row.right].some(value => points(value) && value > 0));
     if (!active.length) return null;
 
     const summary = node("summary", undefined, t("按我的属性检查需求", "Check my attributes"));
     const guide = active.some(row => row.leftGuide || row.rightGuide);
+    const editions = responses.map((detail, index) => JSON.stringify([
+      pair[index]!.dataset, detail.build_id, detail.data_version, Boolean(detail.mod_item),
+      firstStat(detail, group === "talisman" ? "equipment" : group)?.game_version,
+    ])).sort();
+    const nextScope = editions.join("\n");
+    if (scope !== nextScope) values.clear();
+    scope = nextScope;
+    const original = !guide && pair.every(slot => slot.dataset === "eldenring") && editions[0] === editions[1];
+    if (original && draft) {
+      values.clear();
+      for (const [key, value] of draft) values.set(key, value);
+      panel.open = true;
+    }
     const intro = node("p", "muted", (guide
       ? t("图鉴只计已核实的非零门槛，所需点数为下限。", "Guide entries include only verified nonzero requirements. Their totals are lower bounds. ")
-      : t("只核对面板门槛。", "Only panel requirements count. ")) + t(
-      "同时满足时逐项取较高值，不计双持或增益。输入仅在本页使用。",
-      "For both entries, use the higher value per attribute. Two-handing and buffs are excluded. Inputs stay on this page.",
+      : "") + t(
+      "逐项取较高门槛，不计双持或增益。",
+      "For both entries, use the higher value per attribute. Two-handing and buffs are excluded.",
     ));
     const fields = node("fieldset", "requirement-fields");
     const legend = node("legend", undefined, t("我的当前属性", "My current attributes"));
     const grid = node("div", "requirement-inputs");
     fields.append(legend, grid);
     const inputs = new Map<Attribute, HTMLInputElement>();
+    if (original) visible = inputs;
+    const player = original ? playerPanel(inputs, fill) : null;
+    const estimate = node("div", "compare-attack-result");
+    let attack: Awaited<ReturnType<typeof readComparisonAttack>>;
     const output = node("div", "requirement-verdicts");
     output.setAttribute("aria-live", "polite");
-    const error = node("p", "requirement-error", t("请填写非负整数。无效或空白的属性不会按零计算。",
+    const common = !guide && rows.every(row => points(row.left) && row.left === row.right);
+    const error = node("p", "requirement-error", original
+      ? t("请填写 1 至 99 的整数，留空表示未知。", "Enter whole numbers from 1 to 99. Blank entries remain unknown.")
+      : t("请填写非负整数。无效或空白的属性不会按零计算。",
       "Use whole numbers of zero or more. Blank or invalid entries remain unknown."));
     error.id = id + "-error";
 
+    function fill(saved: PlayerStats) {
+      values.clear();
+      for (const key of ATTRIBUTES) {
+        if (saved[key] !== undefined) values.set(key, String(saved[key]));
+      }
+      for (const [key, input] of inputs) input.value = values.get(key) ?? "";
+      update();
+    }
+
     function update(): void {
-      const scores: Scores = {};
+      const scores: PlayerStats = {};
       error.hidden = true;
       for (const [key, input] of inputs) {
         const parsed = score(input.value);
-        const invalid = parsed === undefined && Boolean(input.value.trim());
+        const invalid = Boolean(input.value.trim()) && (parsed === undefined || (original && (parsed < 1 || parsed > 99)));
         input.setAttribute("aria-invalid", String(invalid));
         input.setAttribute("aria-describedby", id + "-" + key + (invalid ? " " + error.id : ""));
         if (invalid) error.hidden = false;
-        if (parsed !== undefined) scores[key] = parsed;
+        if (!invalid && parsed !== undefined) scores[key] = parsed;
       }
-      output.replaceChildren(
-        verdict(t("同时满足", "Both entries"), "both", checkRequirements(rows, scores, "both")),
+      player?.update(scores, !error.hidden);
+      const both = checkRequirements(rows, scores, "both");
+      const met = both.exact && !both.minimum;
+      output.replaceChildren(verdict(t("两侧共同需求", "Both entries"), "both", both));
+      if (!common && !met) output.append(
         verdict(t("左侧 · ", "Left · ") + names[0], "left", checkRequirements(rows, scores, "left")),
         verdict(t("右侧 · ", "Right · ") + names[1], "right", checkRequirements(rows, scores, "right")),
       );
+      estimate.replaceChildren();
+      const table = error.hidden && attack?.render(scores, names);
+      if (table) estimate.append(table);
+      else if (attack && [...inputs.keys()].some(key => !scores[key] || scores[key]! > 99)) {
+        estimate.append(node("small", undefined, "填写 1 至 99 的属性值并满足两侧门槛后，可查看单手攻击力和加点收益。"));
+      }
     }
 
-    for (const { attribute, left, right } of active) {
+    function addInput({ attribute, left, right }: Thresholds) {
       const field = node("label");
       const input = node("input");
       input.type = "text";
@@ -198,7 +321,9 @@ export function attributeChecker() {
       input.placeholder = t("未填", "Not set");
       input.setAttribute("aria-label", label(attribute));
       const text = (value?: number) => value === undefined ? t("未知", "unknown") : String(value);
-      const hint = node("small", undefined, t("左 ", "L ") + text(left) + t(" · 右 ", " · R ") + text(right));
+      const hint = node("small", undefined, left === 0 && right === 0 ? "仅用于补正"
+        : common ? t("两侧均需 ", "Both require ") + text(left)
+        : t("左 ", "L ") + text(left) + t(" · 右 ", " · R ") + text(right));
       hint.id = id + "-" + attribute;
       input.oninput = () => {
         values.set(attribute, input.value);
@@ -206,20 +331,50 @@ export function attributeChecker() {
       };
       inputs.set(attribute, input);
       field.append(node("span", undefined, label(attribute)), input, hint);
-      grid.append(field);
+      const following = ATTRIBUTES.slice(ATTRIBUTES.indexOf(attribute) + 1).find(key => inputs.has(key));
+      grid.insertBefore(field, following ? inputs.get(following)!.parentElement : null);
     }
-    const clear = node("button", "button button--quiet", t("清空属性", "Clear attributes"));
-    clear.type = "button";
-    clear.onclick = () => {
-      values.clear();
-      for (const input of inputs.values()) input.value = "";
-      update();
+    active.forEach(addInput);
+    const clear = button(t("清空输入", "Clear attributes"), () => {
+      fill({});
       grid.querySelector("input")?.focus();
-    };
-    panel.replaceChildren(summary, intro, fields, error, output, clear);
+    });
+    if (player) fields.append(player.panel);
+    panel.replaceChildren(summary, intro, fields, error, output, estimate, clear);
+    if (original && group === "weapon" && attackApi && rows.every(row => points(row.left) && points(row.right))) {
+      const toggle = () => {
+        if (!panel.open) {
+          request?.abort();
+          request = undefined;
+          attack = undefined;
+          for (const [key, input] of inputs) {
+            if (active.some(row => row.attribute === key)) continue;
+            input.parentElement?.remove();
+            inputs.delete(key);
+          }
+          player?.refresh();
+          update();
+          return;
+        }
+        if (request) return;
+        request = new AbortController();
+        const { signal } = request;
+        void readComparisonAttack(attackApi, pair, responses, signal).then(result => {
+          if (signal.aborted || !panel.open || !result) return;
+          attack = result;
+          for (const row of rows) {
+            if (!inputs.has(row.attribute) && result.fields.includes(row.attribute)) addInput(row);
+          }
+          player?.refresh();
+          update();
+        }).catch(() => undefined);
+      };
+      panel.ontoggle = toggle;
+      if (panel.open) toggle();
+    }
     update();
     return panel;
   }
 
-  return { render, reset };
+  return { render, reset, suspend, capture };
 }

@@ -15,6 +15,7 @@ export function markMeasure(cell: HTMLElement, value: unknown, unit: string): vo
 interface Reference {
   context: string;
   label: string;
+  attack?: number;
   values: Map<string, StatCell & { row: HTMLElement }>;
 }
 
@@ -22,19 +23,25 @@ function readReference(section: HTMLElement, stats: DetailStat[]): Reference | n
   const stat = stats[0];
   if (stats.length !== 1 || !stat || (stat.upgrade_level == null && !stat.affinity)) return null;
   const card = section.querySelector(".mechanic-card");
-  const label = card?.querySelector("h3")?.textContent;
+  const attackGroup = card?.querySelector<HTMLElement>(".workshop-estimate");
+  const label = [card?.querySelector("h3")?.textContent, section.querySelector(".workshop-ash")?.textContent,
+    section.querySelector(".workshop-coating")?.textContent, attackGroup && (attackGroup.dataset.grip === "two" ? "双手" : "单手"),
+    attackGroup?.querySelector("strong")?.textContent]
+    .filter(Boolean).join(" · ");
   if (!card || !label) return null;
   const values: Reference["values"] = new Map();
   for (const row of card.querySelectorAll<HTMLElement>(".detail-stat")) {
     const metric = measures.get(row);
     if (!metric) continue;
-    const group = row.closest(".mechanic-group")?.querySelector("h4")?.textContent;
+    const group = row.closest(".mechanic-group") === attackGroup ? "attack-estimate"
+      : row.closest(".mechanic-group")?.querySelector("h4")?.firstChild?.textContent;
     const key = JSON.stringify([group, row.querySelector("dt")?.textContent, metric.unit]);
     if (values.has(key)) return null;
     values.set(key, { ...metric, row });
   }
   const context = JSON.stringify([stat.game_version, stat.projection_version, stat.context]);
-  return values.size ? { context, label, values } : null;
+  const attack = Number(card.querySelector<HTMLElement>(".workshop-estimate")?.dataset.attackTotal);
+  return values.size ? { context, label, values, attack: Number.isSafeInteger(attack) ? attack : undefined } : null;
 }
 
 export function weaponReference(section: HTMLElement, stats: DetailStat[]) {
@@ -57,7 +64,7 @@ export function weaponReference(section: HTMLElement, stats: DetailStat[]) {
     if (!base) return;
     const prefix = t("基准 ", "Pinned ") + base.label + " · ";
     if (base === current) {
-      note.textContent = prefix + t("切换质变或强化等级查看差值。", "Change the affinity or upgrade level to see differences.");
+      note.textContent = prefix + t("调整配置或属性查看差值。", "Change the affinity or upgrade level to see differences.");
       return;
     }
     if (!current || current.context !== base.context) {
@@ -80,7 +87,10 @@ export function weaponReference(section: HTMLElement, stats: DetailStat[]) {
       delta.title = t("基准值 ", "Pinned value ") + before.value + before.unit;
       item.row.querySelector("dd")?.append(delta);
     }
-    note.textContent = prefix + (compared
+    const attack = base.attack !== undefined && current.attack !== undefined ? current.attack - base.attack : undefined;
+    note.textContent = prefix + (attack !== undefined
+      ? "攻击力合计 " + (attack > 0 ? "+" : "") + attack
+      : (base.attack !== undefined) !== (current.attack !== undefined) ? "仅对照同口径数据，攻击力缺一侧补正。" : compared
       ? t(`已对照 ${compared} 项，${changed} 项变化。`, `${changed} of ${compared} compared values changed.`)
       : t("没有可对照的数值。", "No matching values to compare."));
   };

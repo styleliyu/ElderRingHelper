@@ -77,7 +77,7 @@ it("preserves selected options even if the original caption is no longer availab
     facets: { regions: [{ value: "Limgrave", count: 2 }], acquisition_types: [{ value: "enemy_drop", count: 2 }] },
   }, state);
   expect(root.textContent).toContain("宁姆格福");
-  expect(root.textContent).toContain("敌人掉落");
+  expect(root.textContent).toContain("敌人或 NPC 掉落");
   expect(root.textContent).not.toMatch(/items\.old_collection|94231|enemy_drop/);
   for (const value of ["items.old_collection", "94231"]) {
     const input = root.querySelector<HTMLInputElement>('input[value="' + value + '"]')!;

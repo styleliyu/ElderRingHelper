@@ -18,7 +18,7 @@ export function createResultIndex(
   prompt.disabled = true;
   const hits = node("optgroup", "");
   hits.label = t("有结果的资料库", "Datasets with results");
-  const expand = new Option("", ":expand");
+  const expand = new Option(t("展开全部", "Expand all"), ":expand");
   jump.append(prompt, hits);
 
   const rows = groups.map(group => {
@@ -60,17 +60,16 @@ export function createResultIndex(
         option.remove();
         continue;
       }
-      const label = `${group.total} · ${group.name}` + (closed ? t(" · 已收起", " · Collapsed") : "");
+      const label = group.name + (closed ? t(" · 已收起", " · Collapsed") : "");
       if (option.text !== label) option.text = label;
       const current = hits.children.item(count++);
       if (current !== option) hits.insertBefore(option, current);
     }
     if (folded.size && !selected) {
-      expand.text = t(`展开全部（${folded.size}）`, `Expand all (${folded.size})`);
       if (!jump.contains(expand)) jump.insertBefore(expand, hits);
     } else expand.remove();
     jump.disabled = count === 0;
-    jump.title = count ? t(`定位到有结果的资料库（${count}）`, `Jump to a dataset with results (${count})`)
+    jump.title = count ? t("定位到有结果的资料库", "Jump to a dataset with results")
       : t("暂无可定位的结果", "No results to jump to");
     jump.setAttribute("aria-label", jump.title);
     layout(selected);

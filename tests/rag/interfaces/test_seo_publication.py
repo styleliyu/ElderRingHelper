@@ -28,9 +28,14 @@ class _Head(HTMLParser):
         self.meta = {}
         self.links = {}
         self.routes = []
+        self.main_links = []
+        self._main = []
+        self._in_main = False
+        self._anchor = None
         self.schema = {}
         self.ld = False
         self.feed(body)
+        self.main_text = " ".join(" ".join(self._main).split())
 
     def handle_starttag(self, tag, attrs):
         current = dict(attrs)
@@ -38,16 +43,29 @@ class _Head(HTMLParser):
             self.links[current.get("hreflang", current["rel"])] = current["href"]
         if tag == "meta":
             self.meta[current.get("name", current.get("property"))] = current.get("content")
+        if tag == "main":
+            self._in_main = True
         if tag == "a":
             self.routes.append(current["href"])
+            if self._in_main:
+                self._anchor = []
         if tag == "script" and current.get("type") == "application/ld+json":
             self.ld = True
 
     def handle_endtag(self, tag):
+        if tag == "main":
+            self._in_main = False
+        if tag == "a" and self._anchor is not None:
+            self.main_links.append((self.routes[-1], "".join(self._anchor).strip()))
+            self._anchor = None
         if tag == "script":
             self.ld = False
 
     def handle_data(self, data):
+        if self._in_main:
+            self._main.append(data)
+        if self._anchor is not None:
+            self._anchor.append(data)
         if self.ld:
             self.schema = json.loads(data)
 
@@ -68,7 +86,8 @@ def _application(key):
     def browse(query):
         if query.types == ["missing"]:
             return {"total": 0, "items": []}
-        return {"items": [{"name": _ZH, "id": _ID, "type": "weapon"}], "total": 101}
+        total = 101 if query.types == ["weapon"] and query.mod_diff == "changed" else 102
+        return {"items": [{"name": _ZH, "id": _ID, "type": "weapon"}], "total": total}
 
     def detail(request):
         return SimpleNamespace(model_dump=lambda **kwargs: {
@@ -129,6 +148,52 @@ def test_entry_and_catalog_share_mounted_edition_and_canonical_language(lang, mo
     for text in (entry.text, response.text):
         assert "/datasets/convergence" not in text and "/datasets/not-ready" not in text
         assert "</script><em>" not in text and "a" * 64 not in text
+
+
+@pytest.mark.parametrize("lang", ["zh", "en"])
+@pytest.mark.parametrize("versioned, filters, total, progress", [
+    (True, {}, 102, "1 / 2"),
+    (True, {"type": "weapon", "mod_diff": "changed", "page": 2}, 101, "2 / 2"),
+    (True, {"type": "missing"}, 0, "1 / 1"),
+    (False, {}, 102, "1 / 2"),
+])
+def test_directory_counts_stay_in_discovery_metadata(lang, versioned, filters, total, progress, monkeypatch):
+    monkeypatch.delenv("ELDEN_RAG_PUBLIC_BASE_URL", raising=False)
+    app = _multisite() if versioned else _application("eldenring")
+    path = f"/datasets/{_MOD}/entries/" if versioned else "/entries/"
+    response = TestClient(app).get(path, params={**filters, "lang": lang})
+    assert response.status_code == 200
+    page = _Head(response.text)
+    en = lang == "en"
+    suffix = "?lang=en" if en else ""
+    count = f"{total} entries" if en else f"共 {total} 条"
+
+    assert count not in page.main_text
+    assert (path + suffix, "All" if en else "全部") in page.main_links
+    assert (f"Page {progress}" if en else f"第 {progress} 页") in page.main_text
+    if versioned:
+        assert _RELEASE in page.main_text
+        assert ("Base game 1.17.1" if en else "原版基线 1.17.1") in page.main_text
+    else:
+        assert "version" not in page.schema
+        assert ("Indexed release" if en else "收录版本") not in page.main_text
+        assert '<p class="muted"></p>' not in response.text
+    if total:
+        assert (path + quote(_ID, safe="") + suffix, _EN if en else _ZH) in page.main_links
+        if filters.get("page") == 2:
+            rel, label = "prev", "Previous" if en else "上一页"
+        else:
+            rel, label = "next", "Next" if en else "下一页"
+        assert (page.links[rel].removeprefix("http://testserver"), label) in page.main_links
+    else:
+        assert _EN not in page.main_text and _ZH not in page.main_text
+        assert page.schema["mainEntity"]["itemListElement"] == []
+
+    assert page.meta["robots"] == ("index, follow" if total else "noindex, follow")
+    assert page.schema["mainEntity"]["numberOfItems"] == total
+    assert count in page.meta["description"]
+    assert page.meta["description"] == page.meta["og:description"] == page.meta["twitter:description"]
+    assert page.meta["description"] == page.schema["description"]
 
 
 def test_pagination_and_empty_filters_have_distinct_indexing_rules(monkeypatch):

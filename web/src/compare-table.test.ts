@@ -1,5 +1,7 @@
 import { afterEach, expect, it } from "vitest";
-import type { DetailStat, EntryDetailResponse } from "./api/types";
+import type { DetailStat, EnemyStat, EntryDetailResponse } from "./api/types";
+import { renderComparisonControls } from "./compare-controls";
+import { enemyPhaseLabel, enemyStats } from "./compare-fields";
 import { renderComparisonData } from "./compare-table";
 import type { CompareSlot } from "./compare-state";
 import { setLocale } from "./i18n";
@@ -28,6 +30,90 @@ function detail(stat: DetailStat, kind = "weapon", skill?: string) {
 const visible = () => [...host.querySelectorAll("tbody tr:not([hidden])")].map(row =>
   [...row.children].map(cell => cell.textContent));
 const filter = (mode: string) => host.querySelector<HTMLButtonElement>(`[data-compare-filter="${mode}"]`)!;
+
+it("uses the same short enemy labels and keeps negation changes in percentage points", () => {
+  const enemy = (hp: number, stance: number, fire: number) => {
+    const stat = { hp, stance, damage_negation: { fire }, value_scope: "npc_base", cycle: 0, multiplayer: "solo" };
+    return detail(stat, "enemy");
+  };
+  renderComparisonData(host, [enemy(250, 80, -20), enemy(300, 70, 0)], slots, ["A", "B"], "enemy", false);
+  expect(host.querySelector("caption")?.textContent).toBe("生物与首领数值");
+  expect(visible()).toEqual([
+    ["血量", "250", "300", "+50"],
+    ["韧性", "80", "70", "-10"],
+    ["火减伤率", "-20%", "0%", "+20 个百分点"],
+  ]);
+});
+
+function bossDetail(forms: readonly (readonly [string, string])[]): EntryDetailResponse {
+  const stats = forms.map(([phase, name_zh], i): EnemyStat => ({
+    phase, value_scope: "npc_base", variant_id: "npc:" + i, regions: ["m20_01_00_00"],
+    hp: 100 + i, stance: 80, cycle: null, multiplayer: null, damage_negation: {}, resistances: {}, limitations: [],
+    encounter: { member_id: "er:npc:" + (i + 1), member_type: "boss", game_version: "1.17.1", basis: "healthbar",
+      instance_count: 1, name_zh, name_en: null, is_dlc: false },
+    source_refs: ["local_regulation", "local_original_game"].map(source_id => ({ source_id, game_version: "1.17.1" })),
+  }));
+  return {
+    ...detail({}, "boss"), profile: "local-full", build_id: "test",
+    sections: [{ kind: "enemy", availability: "partial", context: { context: "pve", game_version: "1.17.1" },
+      source_refs: [], data: { projection_version: "p10-enemy-v1", stats } }],
+  };
+}
+
+it.each([
+  { forms: [["promised_consort", "“约定之王”拉塔恩"], ["starscourge", "“碎星”拉塔恩"], ["consort_of_miquella", "“米凯拉的王”拉塔恩"]] },
+  { forms: [["lord_of_blasphemy", "“亵渎君王”拉卡德"], ["god_devouring_serpent", "噬神大蛇"]] },
+  { forms: [["lord_of_blood", "“鲜血君王”蒙格"], ["the_omen", "“恶兆之子”蒙格"]] },
+  { forms: [["impaler", "“穿刺者”梅瑟莫"], ["base_serpent", "“恶之蛇”梅瑟莫"]] },
+] as const)("labels checked boss forms without changing selected table rows ($forms.0.0)", ({ forms }) => {
+  const boss = bossDetail(forms);
+  const pair: [CompareSlot, CompareSlot] = [{ ...slots[0], phase: 1 }, { ...slots[0], phase: 0 }];
+  const expected = forms.map(([, name]) => name.replace(/[“”]/g, ""));
+  renderComparisonControls(host, "enemy", pair, [boss, boss], () => {}, () => {});
+  const selects = [...host.querySelectorAll("select")];
+  expect(selects.map(select => select.value)).toEqual(["1", "0"]);
+  for (const select of selects) expect([...select.options].map(o => o.textContent)).toEqual(expected);
+  expect(enemyStats(boss).map(row => row.phase)).toEqual(forms.map(([key]) => key));
+  expect(enemyStats(boss).map(enemyPhaseLabel)).toEqual(expected);
+  renderComparisonData(host, [boss, boss], pair, ["甲", "乙"], "enemy", false);
+  expect(visible()[0]).toEqual(["血量", "101", "100", "-1"]);
+});
+
+it("does not infer a title from an unchecked key, stale version or a different member", () => {
+  const boss = bossDetail([["starscourge", "“碎星”拉塔恩"]]);
+  const section = boss.sections[0]!;
+  const row = enemyStats(boss)[0]!;
+  const proof = row.encounter!;
+  for (const candidate of [
+    { ...row, encounter: undefined },
+    { ...row, encounter: { ...proof, game_version: "1.17" } },
+    { ...row, encounter: { ...proof, name_zh: "“约定之王”拉塔恩" } },
+    { ...row, encounter: { ...proof, member_type: "creature" } },
+    { ...row, encounter: { ...proof, member_id: "er:weapon:1" } },
+    { ...row, source_refs: row.source_refs.slice(0, 1) },
+    { ...row, phase: "unknown_phase" },
+  ]) {
+    const response = { ...boss, sections: [{ ...section, data: { ...section.data, stats: [candidate] } }] };
+    expect(enemyStats(response).map(enemyPhaseLabel)).toEqual(["形态 1"]);
+  }
+  for (const changed of [
+    { ...section, availability: "restricted_by_profile" as const },
+    { ...section, context: { context: "pvp" as const, game_version: "1.17.1" } },
+    { ...section, data: { ...section.data, projection_version: "future" } },
+  ]) expect(enemyStats({ ...boss, sections: [changed] }).map(enemyPhaseLabel)).toEqual(["形态 1"]);
+});
+
+it("does not report a one-point equipment difference from a floating-point product", () => {
+  const left = detail({ attack_power: { physical: 100 * 1.13, fire: 112.9992 }, guard_boost: 50 * 1.14 });
+  const right = detail({ attack_power: { physical: 113, fire: 113 }, guard_boost: 57 });
+  renderComparisonData(host, [left, right], slots, ["A", "B"], "weapon", false);
+  expect(visible()).toContainEqual(["物理基础攻击", "113", "113", "0"]);
+  expect(visible()).toContainEqual(["防御强度", "57", "57", "0"]);
+  expect(visible()).toContainEqual(["火基础攻击", "112", "113", "+1"]);
+  host.replaceChildren();
+  renderComparisonData(host, [left, right], slots, ["A", "B"], "weapon", false, { raw: true });
+  expect(visible()).toContainEqual(["火基础攻击", "112.9992", "113", "+0.0008"]);
+});
 
 it("compares fractional shield guard boost without truncating the inputs or difference", () => {
   const left = detail({ guard_boost: 60.720000000000006 });

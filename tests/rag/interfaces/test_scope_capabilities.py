@@ -107,6 +107,15 @@ def _build_dataset_pair(
     if dlc_override:
         _update_store_dlc(rag_root, f"p1-{dataset_id[:8]}", dlc_override)
         _update_store_dlc(detail_root, f"p5-{dataset_id[:8]}", dlc_override)
+    rag = json.loads((rag_root / "current-manifest.json").read_text(encoding="utf-8"))
+    pointer = detail_root / "current-manifest.json"
+    detail = json.loads(pointer.read_text(encoding="utf-8"))
+    detail["rag_baseline"] = {
+        "build_id": rag["active_build_id"],
+        "database_sha256": rag["database_sha256"],
+        "manifest_sha256": rag["manifest_sha256"],
+    }
+    pointer.write_text(json.dumps(detail, indent=2), encoding="utf-8")
     cfg = _write_local_config(base_dir / "local-full.toml", detail_root=detail_root)
     return {"rag_root": rag_root, "detail_root": detail_root, "config_path": cfg}
 
@@ -198,6 +207,15 @@ def test_synthetic_scoped_non_vanilla_dataset_preserves_base_and_dlc_filtering(t
             assert rbody["effective_scope"] == "dlc"
             assert rbody["scope_adjusted"] is False
             assert rbody["entity_id"] == "er:weapon:9060001"
+
+            # A live catalog cannot keep serving the old range after its binding changes.
+            manifest = app.state.catalog_service.repository.manifest
+            manifest["rag_baseline"]["database_sha256"] = "0" * 64
+            stale = client.post(
+                "/v1/search",
+                json={"query": "影地星刃", "entity_types": ["weapon"], "content_scope": "dlc"},
+            )
+            assert stale.status_code == 422 and "目录版本已变化" in stale.text
 
 
 def test_synthetic_unscoped_dataset_falls_back_with_reason_and_supports_strict_error(tmp_path: Path):

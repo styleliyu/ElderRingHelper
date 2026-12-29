@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import type { DetailSection, EntryIdentity } from "../api/types";
+import type { DetailSection, EntryIdentity, EvidenceItem, QuestlineData, QuestStageData, SkillData, SkillRecord } from "../api/types";
 import { hasDetailContent, renderDetailSection, renderQuestStage, renderSameNameConfigurations } from "./registry";
-import type { QuestStageData } from "../api/types";
+import { activateQuestStage } from "./quest-navigation";
 import { setLocale } from "../i18n";
 
 const entry = {
@@ -17,6 +17,19 @@ const entry = {
 } satisfies EntryIdentity;
 
 describe("entry enrichments", () => {
+  it("keeps near-integer products aligned in the article and namesake list without rounding up real fractions", () => {
+    const attack_power = { physical: 100 * 1.13, magic: 112.999999999, fire: 112.9 };
+    const view = renderDetailSection(section({ stats: [{
+      projection_version: "p10-equipment-v1", attack_power, guard_boost: 50 * 1.14,
+    }] }, "weapon"), entry);
+    expect(view.textContent).toContain("物理113魔力112火112");
+    expect(view.textContent).toContain("防御强度57");
+    const names = renderSameNameConfigurations([{
+      entity_id: "er:weapon:1", name: "Test", hint: { weapon_type: 5 }, stat: { attack_power },
+    }], "er:weapon:1");
+    expect(names.textContent).toContain("物理 113 / 魔力 112 / 火 112");
+  });
+
   it("compares separate same-name configurations without merging values or inventing a form name", () => {
     const root = renderSameNameConfigurations([
       {entity_id:"er:weapon:1",name:"同名之刃",hint:{weapon_type:14,weight:0},stat:{attack_power:{physical:0},requirements:{strength:9}}},
@@ -32,8 +45,65 @@ describe("entry enrichments", () => {
     expect(rows[1]?.textContent).toContain("物理 142");
     expect(rows[1]?.textContent).toContain("发狂 60");
     expect(rows[1]?.querySelector("a")?.getAttribute("href")).toContain("er%3Aweapon%3A2");
-    expect(root.textContent).toContain("同名装备配置");
+    expect(root.querySelector("summary")?.textContent).toBe("同名装备配置");
+    expect(rows).toHaveLength(2);
+    expect(root.querySelector('[aria-current="page"]')).toBe(rows[0]!.querySelector("a"));
     expect(root.textContent).not.toContain("同一装备的不同形态");
+  });
+
+  it("keeps English progression, the starting level and the selected namesake without totals", () => {
+    setLocale("en", false);
+    try {
+      const gear = { name_en: "Blade +7", entity_id: "er:weapon:10" };
+      const view = renderDetailSection(section({
+        level: 10, spell_runes: [{ name_en: "Rune" }],
+        armor_sets: [{ items: [{ name_en: "Guard" }] }], recommended_weapons: [gear],
+      }, "starting_class"), entry);
+      expect([...view.querySelectorAll(".class-guide-disclosure summary")].map(s => s.textContent)).toEqual([
+        "Spell Rune Progression", "Recommended Armor Sets", "Recommended Weapons",
+      ]);
+      expect(view.querySelector(".class-stat-grid dd")?.textContent).toBe("10");
+      expect(view.querySelector(".class-guide-name a")?.textContent).toBe("Blade +7");
+      const peers = renderSameNameConfigurations([{
+        ...gear, name: gear.name_en, hint: { weapon_type: 5, weight: 0 },
+      }], gear.entity_id);
+      expect(peers.querySelector("summary")?.textContent).toBe("Same-Name Configurations");
+      expect(peers.querySelector('[aria-current="page"]')?.textContent).toBe("Blade +7 (Current)");
+      expect(peers.textContent).toContain("Weight 0");
+    } finally { setLocale("zh", false); }
+  });
+
+  it.each(["relationship_summary", "crafting"])("leaves %s totals out of the directory but keeps availability states", kind => {
+    const data = section(kind === "crafting" ? { records: [{ recipe_id: "123" }] } : { relation_count: 8 }, kind);
+    expect(hasDetailContent(data, entry)).toBe(false);
+    expect(hasDetailContent({ ...data, availability: "partial" }, entry)).toBe(false);
+    const unavailable = { ...data, availability: "restricted_by_profile" as const };
+    expect(hasDetailContent(unavailable, entry)).toBe(true);
+    expect(renderDetailSection(unavailable, entry).querySelector(".detail-availability")?.textContent).toContain("当前资料范围未开放");
+  });
+
+  it.each(["zh", "en"] as const)("removes only evidence totals and preserves source IDs, upgrade level and full dialogue (%s)", locale => {
+    setLocale(locale, false);
+    try {
+      const source = "游戏内简体中文对话 · 角色台词";
+      const items: EvidenceItem[] = [
+        { evidence_id: "dialogue", evidence_type: "chunk", evidence_kind: "对话片段", text: "One.\nTwo.\nThree.",
+          context_excerpt: "One.", source_summary: source + " · 3 条连续记录", source_refs: [] },
+        { evidence_id: "stats", evidence_type: "stat", upgrade_level: 12, source_summary: "Stats · 4 条记录", source_refs: [] },
+        { evidence_id: "full", evidence_type: "chunk", source_summary: "Notes · 5 records", source_refs: [] },
+        { evidence_id: "id", evidence_type: "chunk", source_summary: "Notes · 记录 123", source_refs: [] },
+        { evidence_id: "bare", evidence_type: "chunk", source_summary: "6 consecutive records", text: "Keep this text.", source_refs: [] },
+      ];
+      const root = renderDetailSection(section({ items }, "evidence"), entry);
+      const meta = (id: string) => [...root.querySelectorAll(`[data-evidence-id="${id}"] .detail-tag`)].map(tag => tag.textContent);
+      expect(meta("dialogue")).toEqual(locale === "zh" ? [source, "完整对话"] : ["In-Game Chinese Dialogue · Character Lines", "Full Dialogue"]);
+      expect(root.querySelector(".detail-evidence__dialogue")?.textContent).toBe("One.\nTwo.\nThree.");
+      expect(meta("stats")).toEqual(["Stats", locale === "zh" ? "强化 +12" : "Upgrade +12"]);
+      expect(meta("full")).toEqual(["Notes"]);
+      expect(meta("id")).toEqual([locale === "zh" ? "Notes · 记录 123" : "Notes · Record 123"]);
+      expect(root.querySelector('[data-evidence-id="bare"] .detail-evidence__meta')).toBeNull();
+      expect(root.querySelector('[data-evidence-id="bare"] p')?.textContent).toBe("Keep this text.");
+    } finally { setLocale("zh", false); }
   });
 
   it("shows bound Mod map context without promoting unrelated internal coverage notes", () => {
@@ -65,14 +135,14 @@ describe("entry enrichments", () => {
       guard_boost: 44, status_buildup: { bleed: 0, frost: null },
     }] }, "weapon"), entry);
     const groups = [...root.querySelectorAll(".mechanic-group")];
-    expect(groups.find(group => group.querySelector("h4")?.textContent?.startsWith("基础攻击力"))?.textContent).toContain("火0");
+    expect(groups.find(group => group.querySelector("h4")?.textContent?.startsWith("攻击力"))?.textContent).toContain("火0");
     expect(root.textContent).toContain("圣暂无数据");
     expect(root.textContent).toContain("物理68%");
     expect(root.textContent).toContain("出血0 点");
     expect(root.textContent).toContain("冻伤暂无数据");
     expect(root.textContent).toContain("力气0.44");
-    expect(root.textContent).toContain("基础攻击力（不含属性加成）");
-    const attack = groups.find(group => group.querySelector("h4")?.textContent?.startsWith("基础攻击力"))!;
+    expect(root.textContent).toContain("攻击力（不含属性补正）");
+    const attack = groups.find(group => group.querySelector("h4")?.textContent?.startsWith("攻击力"))!;
     expect([...attack.querySelectorAll("dt")].map(node => node.textContent)).toEqual(["物理", "火", "圣"]);
   });
 
@@ -104,10 +174,43 @@ describe("entry enrichments", () => {
       { entity_id: "er:place:1", name: "盖利德", relation: "region" },
       { entity_id: "er:goods:1", name: "<img src=x>", relation: "item", note: "宝箱" },
     ], coverage_note: "部分收录" }, "geography"), entry);
-    expect(root.textContent).toContain("所属地区");
+    expect([...root.querySelectorAll("summary")].map(el => el.textContent)).toEqual(["所属地区", "这里的物品"]);
     expect(root.querySelector("a")?.getAttribute("href")).toBe("#/entry/er%3Aplace%3A1");
     expect(root.querySelector("img")).toBeNull();
     expect(root.textContent).not.toContain("部分收录");
+  });
+
+  it("deduplicates related locations by target, visible label and note without numbering the heading", () => {
+    const link = { entity_id: "er:place:40020", relation: "location", name: "驱暗地下墓地" };
+    const links = [
+      { ...link, note: "场景宝物；具体触发条件见获取方式" },
+      { ...link, note: "宝箱；具体触发条件见获取方式" },
+    ];
+    const render = (items: unknown[]) => renderDetailSection(section({ links: items }, "geography"), entry);
+    try {
+      setLocale("en", false);
+      const group = render(links).querySelector("details")!;
+      expect(group.open).toBe(true);
+      expect(group.querySelector("summary")?.textContent).toBe("Related Locations");
+      expect(group.querySelectorAll("a")).toHaveLength(1);
+      expect(group.querySelector("a")?.getAttribute("href")).toBe("#/entry/er%3Aplace%3A40020");
+      const view = render([...links, { ...link, note: "宝箱" }, { ...link, entity_id: "er:place:2" },
+        { ...link, name_en: "Other room" }, { ...link, entity_id: "" },
+        ...links.map(row => ({ ...row, relation: "item" }))]);
+      const places = view.querySelector('[data-relation="location"]')!;
+      expect(places.querySelector("summary")?.textContent).toBe("Related Locations");
+      expect([...places.querySelectorAll("a")].map(a => a.textContent)).toEqual([
+        link.name, link.name, link.name, "Other room",
+      ]);
+      expect(places.querySelector("small")?.textContent).toBe("Chest");
+      expect(view.querySelector('[data-relation="item"] summary')?.textContent).toBe("Items Found Here");
+      expect(view.querySelectorAll('[data-relation="item"] a')).toHaveLength(2);
+      expect(render([{ ...link, relation: "item", entity_id: "" }]).querySelector("details")).toBeNull();
+    } finally { setLocale("zh", false); }
+    const chinese = render([...links, links[0]]);
+    expect(chinese.querySelector("summary")?.textContent).toBe("相关地点");
+    expect(chinese.querySelectorAll("a")).toHaveLength(2);
+    expect([...chinese.querySelectorAll("small")].map(n => n.textContent)).toEqual(links.map(row => row.note));
   });
 
   it("keeps partial event locations and acquisition hints explicit in both languages", () => {
@@ -145,6 +248,33 @@ describe("entry enrichments", () => {
     expect(root.querySelector("a")).toBeNull();
   });
 
+  it.each(["zh", "en"] as const)("keeps the real stage numbers and current step on one ordered timeline (%s)", locale => {
+    setLocale(locale, false);
+    try {
+      const stages = [8, 3].map((order): QuestStageData => ({
+        stage_id: "er:quest:test:stage:s" + order, display_order: order, title_zh: "阶段", title_en: "Stage",
+        script_verification_status: "unverified", conditions: [], state_changes: [], locations: [], rewards: [],
+        transitions: [], field_evidence: [], dialogue_links: [],
+      }));
+      const data = { quest_id: "er:quest:test", characters: [], stages, scope: "base_game", field_evidence: [] } satisfies QuestlineData;
+      const node = renderDetailSection(section(data, "questline"), entry);
+      expect(node.querySelectorAll("ol.questline-stages")).toHaveLength(1);
+      expect(node.querySelector(".questline-directory, .quest-flow")).toBeNull();
+      const list = node.querySelector("ol.questline-stages")!;
+      expect(list.getAttribute("aria-label")).toBe(locale === "zh" ? "支线阶段顺序" : "Quest stage order");
+      const steps = [...list.querySelectorAll<HTMLElement>(":scope > li.questline-stage")];
+      expect(steps.map(step => step.querySelector(".quest-step__index")?.textContent)).toEqual(["3", "8"]);
+      expect(steps.map(step => step.querySelector(".quest-step__title")?.textContent))
+        .toEqual(locale === "zh" ? ["阶段", "阶段"] : ["Stage", "Stage"]);
+      expect(list.querySelector("[aria-current=step]")).toBeNull();
+      for (const step of steps) {
+        activateQuestStage(step);
+        expect([...list.querySelectorAll("[aria-current=step]")]).toEqual([step]);
+        expect(list.querySelectorAll(".quest-step__body")).toHaveLength(2);
+      }
+    } finally { setLocale("zh", false); }
+  });
+
   it("keeps dialogue partners and choice effects inside a collapsed stage dialogue", () => {
     const stage = { stage_id: "stage:1", display_order: 1, title_zh: "开始", script_verification_status: "partial",
       conditions: [], state_changes: [], locations: [], rewards: [], transitions: [], field_evidence: [], mentions: [],
@@ -153,8 +283,13 @@ describe("entry enrichments", () => {
         lines: [{ document_id: "d1", text: "你好。" }], choices: [{ label: "我想帮忙", response: [{ document_id: "d2", text: "<script>bad</script>" }], effect: "接受委托", evidence_status: "guide" }], field_evidence: [] }],
     } satisfies QuestStageData;
     const root = renderQuestStage(stage, entry, new Map([[stage.stage_id, stage]]));
-    expect(root.textContent).toContain("对话对象：褪色者（玩家）");
-    expect(root.textContent).toContain("后续影响：接受委托");
+    const dialogue = root.querySelector("details.dialogue-text")!;
+    expect(dialogue.querySelector("summary")?.textContent).toBe("对白");
+    expect(dialogue.querySelector(".quest-dialogue > .muted")?.textContent).toBe("菈妮 → 褪色者（玩家）");
+    expect(dialogue.querySelector("a")?.getAttribute("href")).toBe("#/entry/er%3Anpc%3A1");
+    expect(dialogue.querySelector(".dialogue-choice h5")?.textContent).toBe("回复「我想帮忙」");
+    expect(dialogue.querySelector(".dialogue-choice .muted")?.textContent).toBe("可能的影响 · 接受委托");
+    expect(dialogue.textContent).toContain("<script>bad</script>");
     expect(root.textContent).not.toContain("攻略记载");
     expect(root.querySelector<HTMLDetailsElement>(".dialogue-text")?.open).toBe(false);
     expect(root.querySelector("script")).toBeNull();
@@ -274,6 +409,58 @@ describe("drop relation detail section", () => {
     expect(details?.textContent).toContain("1.16");
   });
 
+  it.each(["zh", "en"] as const)("keeps the compatible list behind one disclosure and preserves filtering and links (%s)", locale => {
+    setLocale(locale, false);
+    const candidates = Array.from({ length: 10 }, (_, n): SkillRecord => ({
+      entity_id: "er:skill:" + n, canonical_target: "er:skill:" + n, name_zh: "战技" + n, name_en: "Skill " + n,
+      classification: "shared", binding_kind: "ash_compatible", is_primary: false, slot_role: "compatible_candidate",
+      is_default: false, is_replaceable: true, resolution_status: "resolved", source_refs: [],
+      description_en: n === 9 ? "Cold wind" : "Fire", linked_weapons: [], reference_values: [],
+    }));
+    const root = renderDetailSection(section({
+      active_slot: { capacity: 1, active_source: "default", is_replaceable: true, state: "resolved", compatible_candidates: candidates },
+    } satisfies SkillData, "skill"), entry);
+    document.body.append(root);
+    try {
+      const details = root.querySelector<HTMLDetailsElement>(".skill-candidates-disclosure")!;
+      expect(root.querySelector(".skill-candidates-preview, .skill-preview-chip")).toBeNull();
+      const filter = details.querySelector("input")!;
+      const status = details.querySelector<HTMLElement>('[role="status"]')!;
+      const visible = () => [...details.querySelectorAll<HTMLElement>(".skill-card:not([hidden])")].map(card => card.dataset.skillId);
+      const search = (query: string) => {
+        filter.value = query;
+        filter.dispatchEvent(new Event("input"));
+      };
+      expect(details.open).toBe(false);
+      expect(details.querySelector(".skill-candidates-summary__title")?.textContent).toBe(locale === "zh" ? "可替换战技" : "Compatible Ashes");
+      details.querySelector("summary")!.click();
+      expect(details.open).toBe(true);
+      filter.focus();
+      expect(details.querySelector(".skill-candidates-filter__count")).toBeNull();
+      expect(status.hidden).toBe(true);
+      search("  COLD  ");
+      expect(visible()).toEqual(["er:skill:9"]);
+      expect(details.textContent).not.toMatch(/(?:显示|Showing)\s*\d+\s*\//);
+      search("nothing");
+      expect(visible()).toEqual([]);
+      expect(status.hidden).toBe(false);
+      expect(status.textContent).toBe(locale === "zh" ? "没有匹配的兼容战技。" : "No compatible skills match this filter.");
+      search("");
+      expect(visible()).toEqual(candidates.map(item => item.entity_id));
+      expect(status.hidden).toBe(true);
+      search("战技9");
+      expect(document.activeElement).toBe(filter);
+      details.open = false;
+      details.querySelector("summary")!.click();
+      expect(filter.value).toBe("战技9");
+      expect(visible()).toEqual(["er:skill:9"]);
+      search("");
+      expect(visible()).toEqual(candidates.map(item => item.entity_id));
+      details.querySelector<HTMLAnchorElement>('[data-skill-id="er:skill:3"] h3 a')!.focus();
+      expect(document.activeElement?.getAttribute("href")).toBe("#/entry/er%3Askill%3A3");
+    } finally { root.remove(); setLocale("zh", false); }
+  });
+
   it("renders one default active slot separately from compatible candidates", () => {
     const defaultSkill = {
       entity_id: "er:skill:800",
@@ -317,8 +504,11 @@ describe("drop relation detail section", () => {
 
     expect(node.textContent).not.toContain("当前生效槽位");
     expect(node.textContent).not.toContain("玩家存档");
-    expect(node.textContent).toContain("默认生效");
-    expect(node.textContent).toContain("兼容候选（1）");
+    expect(node.textContent).toContain("自带战技");
+    expect(node.querySelector(".skill-candidates-summary__title")?.textContent).toBe("可替换战技");
+    expect(node.querySelectorAll(".skill-candidates .skill-card")).toHaveLength(1);
+    expect(node.querySelector<HTMLDetailsElement>(".skill-candidates-disclosure")?.open).toBe(true);
+    expect(node.querySelector(".skill-candidates input, .skill-candidates-preview")).toBeNull();
     expect(node.querySelector(".skill-slot")?.textContent).toContain("碎步");
     expect(node.querySelector(".skill-slot")?.textContent).not.toContain("狮子斩");
     expect(node.querySelector(".skill-candidates")?.textContent).toContain("狮子斩");
@@ -348,8 +538,10 @@ describe("equipment numeric projection", () => {
     expect(hasDetailContent(data, weapon)).toBe(true);
     const node = renderDetailSection(data, weapon);
     expect(node.textContent).toContain("格挡");
-    expect(node.textContent).toContain("兼容候选（1）");
-    expect(node.textContent).not.toMatch(/无战技|No Skill|默认生效/u);
+    expect(node.querySelector(".skill-candidates-summary__title")?.textContent).toBe("可替换战技");
+    expect([...node.querySelectorAll(".skill-candidates h3 a")].map(a => a.getAttribute("href")))
+      .toEqual(["#/entry/er%3Askill%3A100"]);
+    expect(node.textContent).not.toMatch(/无战技|No Skill|自带战技/u);
     expect(hasDetailContent(section({ active_slot: { active_skill: empty, compatible_candidates: [] } }, "skill"), weapon)).toBe(false);
     expect(renderDetailSection(section({ records: [empty] }, "skill"), entry).textContent).toContain("无战技");
   });
@@ -397,7 +589,7 @@ describe("equipment numeric projection", () => {
       guard_boost: 20.8, status_buildup: { poison: 0, bleed: null },
     }] }, "weapon"), entry);
     expect(node.textContent).toContain("+25 · 厚重");
-    expect(node.textContent).toContain("基础攻击力（不含属性加成）物理181");
+    expect(node.textContent).toContain("攻击力（不含属性补正）物理181");
     expect(node.textContent).toContain("能力补正系数力气0.823");
     expect(node.textContent).toContain("防御减伤率物理35%");
     expect(node.textContent).toContain("防御强度20");

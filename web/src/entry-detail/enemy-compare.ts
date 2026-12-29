@@ -1,3 +1,4 @@
+import { element } from "../dom";
 import { t } from "../i18n";
 
 export interface EnemyColumn {
@@ -20,25 +21,18 @@ export interface EnemyComparison {
 
 type Side = "baseline" | "current";
 
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string) {
-  const el = document.createElement(tag);
-  if (text) el.textContent = text;
-  if (className) el.className = className;
-  return el;
-}
-
 function sideLabel(side: Side) {
   return side === "baseline" ? t("基准", "Baseline") : t("当前", "Current");
 }
 
 function column(side: Side, data: EnemyColumn) {
-  const box = node("div");
-  const heading = node("h3", undefined, "enemy-comparison__" + side);
-  heading.append(node("span", sideLabel(side)), " ", data.title);
+  const box = element("div");
+  const heading = element("h3", "enemy-comparison__" + side);
+  heading.append(element("span", undefined, sideLabel(side)), " ", data.title);
   box.append(heading);
-  if (data.scope) box.append(node("p", data.scope));
-  for (const note of data.notes) box.append(node("p", note));
-  const sources = node("div");
+  if (data.scope) box.append(element("p", undefined, data.scope));
+  for (const note of data.notes) box.append(element("p", undefined, note));
+  const sources = element("div");
   sources.dataset.sources = side;
   sources.setAttribute("role", "group");
   sources.setAttribute("aria-label", [sideLabel(side), data.title, t("依据", "Sources")].join(" · "));
@@ -48,9 +42,9 @@ function column(side: Side, data: EnemyColumn) {
 }
 
 function metricGroup(model: EnemyComparison, group: EnemyComparison["groups"][number]) {
-  const block = node("div", undefined, "enemy-comparison__group");
+  const block = element("div", "enemy-comparison__group");
   const withDelta = !model.reasons.length && group.rows.some(row => row.delta?.trim());
-  const table = node("table");
+  const table = element("table");
   // Narrow layouts use grid rows. Keep table navigation explicit for assistive technology.
   table.setAttribute("role", "table");
   table.dataset.delta = String(withDelta);
@@ -60,10 +54,11 @@ function metricGroup(model: EnemyComparison, group: EnemyComparison["groups"][nu
   const header = head.insertRow();
   header.setAttribute("role", "row");
   function addHeader(text: string, title?: string) {
-    const th = node("th", text);
+    const th = element("th");
     th.scope = "col";
     th.setAttribute("role", "columnheader");
-    if (title) th.append(" ", node("small", title));
+    if (title) th.append(element("span", undefined, text), " ", element("small", undefined, title));
+    else th.textContent = text;
     header.append(th);
   }
   addHeader(t("指标", "Stat"));
@@ -77,7 +72,7 @@ function metricGroup(model: EnemyComparison, group: EnemyComparison["groups"][nu
     const tr = body.insertRow();
     tr.setAttribute("role", "row");
     tr.dataset.metric = row.key;
-    const label = node("th", row.label);
+    const label = element("th", undefined, row.label);
     label.scope = "row";
     label.setAttribute("role", "rowheader");
     tr.append(label);
@@ -95,21 +90,21 @@ function metricGroup(model: EnemyComparison, group: EnemyComparison["groups"][nu
     }
   }
   block.append(table);
-  for (const note of group.notes) block.append(node("p", note));
+  for (const note of group.notes) block.append(element("p", undefined, note));
   return block;
 }
 
 export function renderEnemyComparison(model: EnemyComparison): HTMLElement {
-  const root = node("section", undefined, "enemy-comparison");
+  const root = element("section", "enemy-comparison");
   root.setAttribute("aria-label", t("敌人数值对照", "Enemy stat comparison"));
-  const columns = node("div", undefined, "enemy-comparison__columns");
+  const columns = element("div", "enemy-comparison__columns");
   columns.append(column("baseline", model.baseline), column("current", model.current));
   root.append(columns);
   if (model.reasons.length) {
-    const reasons = node("div", undefined, "enemy-comparison__reasons");
-    const list = node("ul");
-    for (const reason of model.reasons) list.append(node("li", reason));
-    reasons.append(node("strong", t("仅并排显示，不计算差值", "Side by side only. Changes are not calculated.")), list);
+    const reasons = element("div", "enemy-comparison__reasons");
+    const list = element("ul");
+    for (const reason of model.reasons) list.append(element("li", undefined, reason));
+    reasons.append(element("strong", undefined, t("仅并排显示，不计算差值", "Side by side only. Changes are not calculated.")), list);
     root.append(reasons);
   }
   for (const group of model.groups) {

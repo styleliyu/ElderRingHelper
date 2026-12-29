@@ -100,14 +100,20 @@ describe("v0.2.4 starting class detail and dataset diff UI", () => {
     await vi.waitFor(() => expect(container.querySelector(".starting-class-section")).not.toBeNull());
     expect(container.querySelector(".entry-badges")?.textContent).toContain("职业");
     expect(container.querySelector(".class-stat--primary")?.textContent).toContain("智力");
+    expect(container.querySelectorAll(".class-gear-slot")[1]?.textContent).toBe("法术槽 1");
 
     const disclosures = [...container.querySelectorAll<HTMLDetailsElement>(".class-guide-disclosure")];
     expect(disclosures.length).toBe(3);
     expect(disclosures.every((item) => item.open === false)).toBe(true);
-    expect(disclosures[0]!.querySelector("summary")?.textContent).toBe("法术卢恩路线 · 2 阶");
+    expect(disclosures[0]!.querySelector("summary")?.textContent).toBe("法术卢恩路线");
     expect(disclosures[0]!.querySelector("summary")?.textContent).not.toContain("闪光 → 幽影");
-    expect(disclosures[1]!.querySelector("summary")?.textContent).toBe("推荐防具套装 · 1 套");
-    expect(disclosures[2]!.querySelector("summary")?.textContent).toBe("推荐武器清单 · 2 件");
+    expect(disclosures[1]!.querySelector("summary")?.textContent).toBe("推荐防具套装");
+    expect(disclosures[2]!.querySelector("summary")?.textContent).toBe("推荐武器清单");
+    expect(disclosures.map(group => group.querySelectorAll(".class-guide-item").length)).toEqual([2, 1, 2]);
+    expect([...disclosures[0]!.querySelectorAll(".class-guide-index")].map(item => item.textContent)).toEqual(["1.", "2."]);
+    expect([...disclosures[0]!.querySelectorAll("a")].map(a => a.hash)).toEqual([
+      "#/entry/er%3Agoods%3A9001", "#/entry/er%3Aplace%3A10", "#/entry/er%3Agoods%3A9005", "#/entry/er%3Aplace%3A20",
+    ]);
     const sublinks = [...container.querySelectorAll<HTMLAnchorElement>(".class-guide-sublink")];
     expect(sublinks.map((a) => a.textContent)).toEqual(["魔法剑士尖帽", "魔法剑士旅行服", "石像鬼大剑", "石像鬼戟"]);
 
@@ -180,12 +186,13 @@ describe("v0.2.4 starting class detail and dataset diff UI", () => {
 
     await vi.waitFor(() => expect(container.querySelector(".dataset-jump-link")).not.toBeNull());
     const jump = container.querySelector<HTMLAnchorElement>(".dataset-jump-link")!;
-    expect(jump.textContent).toBe("查看原版对应词条 ↗");
+    expect(jump.textContent).toBe("查看本篇引用的原版词条 ↗");
     expect(jump.getAttribute("href")).toContain("#/entry/er%3Aweapon%3A3180000");
     expect(container.querySelector(".detail-tag--mod-diff")?.textContent).toBe("Mod 改动");
     const diffSection = container.querySelector<HTMLElement>("section[data-section-kind='dataset_diff']")!;
     expect(diffSection).not.toBeNull();
-    expect(diffSection.querySelector("h2")?.textContent).toBe("与原版差异对照 · 1 项改动");
+    expect(diffSection.querySelector("h2")?.textContent).toBe("与原版差异对照");
+    expect(diffSection.querySelectorAll("tbody tr")).toHaveLength(1);
     expect(diffSection.textContent).toContain("+21");
     dispose();
   });

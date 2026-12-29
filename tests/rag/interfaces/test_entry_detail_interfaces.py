@@ -18,6 +18,9 @@ from elden_rag.storage import (
 )
 
 
+DIRECT = {"base_url": "http://127.0.0.1", "client": ("127.0.0.1", 3210)}
+
+
 def _run(coroutine: Any) -> Any:
     return asyncio.run(coroutine)
 
@@ -68,7 +71,8 @@ default_entry = false
                 config_path=config,
                 project_root=tmp_path,
                 mcp_enabled=False,
-            )
+            ),
+            **DIRECT,
         ) as client:
             diagnostics = client.get("/v1/diagnostics").json()
             assert diagnostics["build_id"].startswith("p1-")
@@ -121,7 +125,7 @@ async def _mcp_data(
 def test_new_rest_and_mcp_projections_are_business_json_equivalent(tmp_path: Path) -> None:
     facade, repository = _build_facade(tmp_path)
     try:
-        client = TestClient(create_app(facade=facade, mcp_enabled=False))
+        client = TestClient(create_app(facade=facade, mcp_enabled=False), **DIRECT)
         detail_request = {
             "entity_id": "er:weapon:9060000",
             "game_version": "1.17.1",
@@ -185,7 +189,7 @@ def test_new_rest_and_mcp_endpoints_keep_unknown_invalid_and_cursor_errors_stabl
 ) -> None:
     facade, repository = _build_facade(tmp_path)
     try:
-        client = TestClient(create_app(facade=facade, mcp_enabled=False))
+        client = TestClient(create_app(facade=facade, mcp_enabled=False), **DIRECT)
         for path in (
             "/v1/entries/er:missing:1/detail",
             "/v1/entries/er:missing:1/relations",

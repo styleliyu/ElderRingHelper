@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiClient } from "../api/client";
 import { createApp } from "../app";
 import { setLocale } from "../i18n";
-import { SavedLibrary, renderSavedPage } from "../saved";
+import { renderSavedPage, SavedLibrary } from "../saved";
 import { mountSearchPage } from "./page";
 import type { CatalogResponse } from "./catalog";
 

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../i18n";
 import { detectCrops, findIconBoxes } from "./auto-crop";
-import { mountCropControls } from "./icon-dialog";
+import { iconSearchButton, mountCropControls } from "./icon-dialog";
 
 function frame(width = 220, height = 120) {
   const data = new Uint8ClampedArray(width * height * 4);
@@ -163,13 +163,21 @@ it("preserves manual slots, supports each proposal and its adjustments, and send
   expect(choices[1]!.getAttribute("aria-pressed")).toBe("true");
   keep.click();
   expect(ui.saved.querySelectorAll("canvas")).toHaveLength(2);
+  const oldPreview = choices[1]!.querySelector("canvas")!;
   ui.canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
-  expect(choices[1]!.getAttribute("aria-pressed")).toBe("false");
+  expect(choices[1]!.isConnected).toBe(false);
+  expect(oldPreview.width + oldPreview.height).toBe(0);
+  expect([...ui.candidates.querySelectorAll("button")].map(button => button.getAttribute("aria-pressed")))
+    .toEqual(["false", "true"]);
+  expect([...ui.saved.querySelectorAll("[aria-pressed]")].map(button => button.getAttribute("aria-pressed")))
+    .toEqual(["false", "false"]);
   expect(ui.submit).not.toHaveBeenCalled();
   ui.send.click();
   expect(ui.submit).toHaveBeenCalledOnce();
   const box = findIconBoxes(pair())[1]!;
-  expect(ui.drawImage).toHaveBeenLastCalledWith(ui.bitmap, box.x - Math.round(box.size / 20), box.y, box.size, box.size, 0, 0, 224, 224);
+  expect(ui.drawImage).toHaveBeenNthCalledWith(ui.drawImage.mock.calls.length - 1,
+    ui.bitmap, box.x - Math.round(box.size / 20), box.y, box.size, box.size, 0, 0, box.size, box.size);
+  expect(ui.drawImage).toHaveBeenLastCalledWith(expect.any(HTMLCanvasElement), 0, 0, 224, 224);
   const previews = [...ui.candidates.querySelectorAll("canvas")];
   ui.auto.click();
   expect(ui.auto.getAttribute("aria-expanded")).toBe("false");
@@ -202,4 +210,75 @@ it("leaves the user's selection intact and explains manual recovery for a blank 
   expect(ui.send.disabled).toBe(false);
   expect(ui.submit).not.toHaveBeenCalled();
   ui.dispose();
+});
+
+it.each([true, false])("shares progress between saved and suggested crops and keeps reviewed pixels local (keep original=%s)", async keepOriginal => {
+  const screen = pair();
+  const image = { width: screen.width, height: screen.height, close: vi.fn() };
+  const drawImage = vi.fn();
+  vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValue(image));
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    fillRect: vi.fn(), strokeRect: vi.fn(), drawImage,
+    getImageData: (_x: number, _y: number, width: number) => width === 224 ? frame(224, 224) : screen,
+  } as unknown as CanvasRenderingContext2D);
+  const search = vi.fn().mockResolvedValue({ dataset_id: "eldenring", build_id: "v1", cards: [] });
+  const trigger = iconSearchButton(search, "eldenring", () => ({}));
+  document.body.append(trigger);
+  trigger.click();
+  const dialog = document.querySelector("dialog")!;
+  const input = dialog.querySelector<HTMLInputElement>("input[type=file]")!;
+  const file = { type: "image/png", size: 128, slice: () => ({
+    arrayBuffer: async () => Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10).buffer,
+  }) };
+  Object.defineProperty(input, "files", { value: [file] });
+  input.dispatchEvent(new Event("change"));
+  const send = dialog.querySelector<HTMLButtonElement>("canvas+button")!;
+  await vi.waitFor(() => expect(send.disabled).toBe(false));
+  const detect = dialog.querySelector<HTMLButtonElement>(".icon-crop-detect")!;
+  detect.click();
+  const [a, b] = dialog.querySelectorAll<HTMLButtonElement>(".icon-crop-auto button");
+  const keep = dialog.querySelector<HTMLButtonElement>(".icon-crop-saved button")!;
+  keep.click();
+  const saved = dialog.querySelector<HTMLButtonElement>(".icon-crop-saved:not(.icon-crop-auto) [aria-pressed]")!;
+  const bar = dialog.querySelector<HTMLElement>(".icon-crop-review")!;
+  expect(bar.textContent).toContain("0/2");
+  expect(search).not.toHaveBeenCalled();
+  send.click();
+  await vi.waitFor(() => expect(bar.textContent).toContain("1/2"));
+  expect(a!.textContent).toContain("无匹配");
+  expect(saved.textContent).toContain("无匹配");
+  bar.querySelector("button")!.click();
+  expect(b!.getAttribute("aria-pressed")).toBe("true");
+  expect(b!.textContent).toContain("未查");
+  expect(search).toHaveBeenCalledOnce();
+  if (keepOriginal) keep.click();
+  const canvas = dialog.querySelector("canvas")!;
+  canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+  const adjusted = dialog.querySelector<HTMLButtonElement>('.icon-crop-auto [aria-pressed="true"]')!;
+  expect(adjusted.getAttribute("aria-label")).toBe("候选选区 2 · 未查");
+  expect(b!.isConnected).toBe(false);
+  keep.click();
+  const savedCrops = dialog.querySelectorAll<HTMLButtonElement>(".icon-crop-saved:not(.icon-crop-auto) [aria-pressed]");
+  const total = keepOriginal ? 3 : 2;
+  expect(savedCrops).toHaveLength(total);
+  expect(bar.textContent).toContain(`已查 1/${total} 框`);
+  expect(search).toHaveBeenCalledOnce();
+  send.click();
+  await vi.waitFor(() => expect(bar.textContent).toContain(`已查 2/${total} 框`));
+  expect(adjusted.textContent).toContain("无匹配");
+  expect(savedCrops[total - 1]!.textContent).toContain("无匹配");
+  if (keepOriginal) expect(savedCrops[1]!.textContent).toContain("未查");
+  expect(bar.querySelector("button")!.disabled).toBe(!keepOriginal);
+  const expected = findIconBoxes(screen)[1]!;
+  expect(drawImage).toHaveBeenNthCalledWith(drawImage.mock.calls.length - 1, image,
+    expected.x - Math.round(expected.size / 20), expected.y, expected.size, expected.size, 0, 0, expected.size, expected.size);
+  saved.click();
+  expect(dialog.querySelector(".icon-query")?.hasAttribute("hidden")).toBe(false);
+  expect(a!.getAttribute("aria-pressed")).toBe("true");
+  detect.click();
+  detect.click();
+  expect(dialog.querySelector(".icon-crop-auto button")?.textContent).toContain("无匹配");
+  expect(search).toHaveBeenCalledTimes(2);
+  dialog.dispatchEvent(new Event("cancel"));
+  expect(image.close).toHaveBeenCalledOnce();
 });

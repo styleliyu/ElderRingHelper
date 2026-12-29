@@ -2,6 +2,12 @@
   grid-template-columns: minmax(0, 3fr) minmax(24rem, 2fr);
 }
 
+.entry-detail-content--guide .detail-sections--linked:has(
+  > .guide-links--recipes > .guide-recipes:last-child > .guide-recipes__reverse:only-child .guide-recipes__product:nth-child(4)
+) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .guide-recipes,
 .guide-recipe,
 .guide-recipes__reverse {
@@ -11,6 +17,10 @@
   min-width: 0;
   font-variant-numeric: tabular-nums;
 }
+
+.vanilla-recipe { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
+.vanilla-recipe > summary { cursor: pointer; padding-block: .35rem; }
+.vanilla-recipe > .guide-recipe { margin-block: .5rem; }
 
 .guide-recipes { container-type: inline-size; }
 
@@ -175,6 +185,10 @@
 .guide-recipe__list .guide-recipe__add:disabled { opacity: 0.8; }
 
 .guide-recipes .guide-recipes__products {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
+  align-items: start;
+  column-gap: 1.5rem;
   list-style: none;
   margin: 0;
   padding: 0;
@@ -193,8 +207,25 @@
   .guide-recipe__toolbar .button { grid-column: 1 / -1; }
 }
 
-@media (max-width: 58rem) {
+@container guide-article (max-width: 58rem) {
   .entry-detail-content--guide .detail-sections--linked:has(> .guide-links--recipes) {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+.cookbook-products {
+  padding: 0;
+  margin: .45rem 0;
+  list-style: none;
+}
+.cookbook-products li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: .2rem .8rem;
+  padding-block: .35rem;
+  border-block-start: 1px solid var(--color-line);
+}
+.cookbook-products li a {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }

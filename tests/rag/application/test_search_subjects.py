@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from elden_rag.application.search_planning import _plan_query
 from elden_rag.application.search_subjects import focus_question
 from elden_rag.retrieval.base import SearchRequest, StructuredFilters
 from elden_rag.retrieval.mention import MentionResolver
@@ -18,10 +19,88 @@ def _route(text: str, **options):
     return focus_question(planner.plan(request), request)
 
 
+def _numbered(text: str, **options):
+    resolver = MentionResolver(entities={
+        key: dict(entity_id=key, entity_type=kind, name_zh=zh, name_en=en)
+        for key, kind, zh, en in (
+            ("charm", "talisman", "银叶链坠", "Silverleaf Medallion"),
+            ("twin", "talisman", "银叶链坠", "Second Silverleaf Medallion"),
+            ("numbered", "talisman", "银叶链坠＋２", "Silverleaf Medallion +2"),
+            ("ring", "talisman", "青岩护符", "Stonecrest Talisman"),
+            ("mirror", "talisman", "主人银镜", "Host Mirror"),
+            ("link", "mechanic", "青叶之力", "Leaf Affinity"),
+            ("blade", "weapon", "寒铁大剑", "Cold Iron Blade"),
+            ("ash", "spirit_ash", "白夜骨灰", "Pale Ashes"),
+            ("flask", "item", "银露瓶＋１", "Silver Flask +1"),
+            ("other", "consumable", "银露瓶＋１", "Silver Flask +1"),
+            ("higher", "item", "银露瓶＋１０", "Silver Flask +10"),
+        )
+    }, aliases=[{"entity_id": "link", "alias": "青岩护符", "alias_type": "alias"}])
+    return _plan_query(SearchRequest(text, **options), QueryPlanner(mention_resolver=resolver), None, None, None)
+
+
+@pytest.mark.parametrize("query", [
+    "银叶链坠＋１２怎么获得", "青岩护符+12", "青岩护符 + 12在哪里", "青岩护符+12的效果",
+    "主人银镜+12", "主人银镜+12怎么获得", "Stonecrest Talisman +12", "Where can I get Silverleaf Medallion +12?",
+    "银叶链坠+12，重不重？", "银叶链坠 ＋ 12 重量低于2", "青岩护符+12面板",
+    "Silverleaf Medallion +12 weight", "Stonecrest Talisman +12.", "Silverleaf Medallion +12's effects",
+])
+@pytest.mark.parametrize("local", [True, False])
+def test_unrecorded_talisman_number_never_resolves_to_the_base_item(query, local):
+    plan = _numbered(query, allow_local_descriptions=local)
+    assert not plan.channels and plan.diagnostics["question_stopped"]
+    question = plan.diagnostics["query_conditions"]["question"]
+    assert "护符" in question["message"] and "talisman" in question["message_en"]
+    assert "+12" in question["message"] and "+12" in question["message_en"]
+
+
+@pytest.mark.parametrize("query", [
+    "银叶链坠＋２", "银叶链坠+2怎么获得", "寒铁大剑+12", "白夜骨灰+10", "青岩护符+12%",
+    "青岩护符+12点生命值", "青岩护符+12力量", "Stonecrest Talisman +12 HP", "青岩护符+1.5",
+    "青岩护符-12", "青岩护符 +12.5重量", "银叶链坠＋２重量低于3", "Silverleaf Medallion +2 weight",
+])
+def test_recorded_names_equipment_and_stat_bonuses_are_not_missing_talisman_numbers(query):
+    assert not _numbered(query).diagnostics.get("question_stopped")
+
+
+def test_ignoring_the_question_keeps_the_original_request_available():
+    assert not _numbered("青岩护符+12", ignored_conditions=("question",)).diagnostics.get("question_stopped")
+
+
+def test_manual_filter_neither_hides_an_absent_rank_nor_widens_an_exact_one():
+    filters = StructuredFilters(stat_field="weight", stat_max=3)
+    scope = frozenset({"charm", "numbered"})
+    missing = _numbered("银叶链坠+12重量", filters=filters, allowed_entity_ids=scope)
+    assert missing.diagnostics["question_stopped"] and not missing.channels
+    retry = _numbered("银叶链坠+12重量", filters=filters, allowed_entity_ids=scope, ignored_conditions=("question",))
+    assert not retry.diagnostics.get("question_stopped")
+    assert retry.request.allowed_entity_ids == scope and retry.request.filters.stat_max == 3
+    assert _numbered("银叶链坠+2", filters=filters, allowed_entity_ids=scope).request.allowed_entity_ids == {"numbered"}
+    assert not _numbered("银叶链坠+2", filters=filters, allowed_entity_ids=frozenset({"charm"})).request.allowed_entity_ids
+
+
+@pytest.mark.parametrize("query", ["银叶链坠＋２怎么获得", "Where can I get Silverleaf Medallion +2?"])
+def test_numbered_acquisition_with_a_manual_bound_remains_a_reversible_single_title(query):
+    filters = StructuredFilters(stat_field="weight", stat_max=3)
+    plan = _numbered(query, filters=filters)
+    assert plan.request.allowed_entity_ids == {"numbered"}
+    assert plan.request.filters == filters
+    assert plan.diagnostics["query_conditions"]["question"]["kind"] == "subject"
+    assert _numbered(query, filters=filters, ignored_conditions=("question",)).request.allowed_entity_ids is None
+
+
+@pytest.mark.parametrize("query", ["银露瓶+1", "Silver Flask +1"])
+def test_numbered_name_keeps_same_number_homonyms_but_not_longer_numbers(query):
+    assert _numbered(query).request.allowed_entity_ids == {"flask", "other"}
+    allowed = frozenset({"other", "higher"})
+    assert _numbered(query, allowed_entity_ids=allowed).request.allowed_entity_ids == {"other"}
+
+
 @pytest.mark.parametrize(("query", "channels"), [
     ("Where can I get Cold Iron Blade?", ("exact", "structured")),
     ("寒铁大剑哪里获得", ("exact", "structured")),
     ("寒铁大剑的力量需求是多少", ("exact",)),
+    ("寒铁大剑重量", ("exact", "structured")),
     ("Show me the entry for Cold Iron Blade.", ("exact",)),
     ("寒铁大剑的战技是什么", ("exact",)),
 ])
@@ -56,6 +135,36 @@ def test_multiple_names_in_one_lookup_keep_both_anchors():
     assert plan.request.allowed_entity_ids == frozenset({"blade", "club"})
 
 
+@pytest.mark.parametrize(("query", "subject"), [
+    ("寒晶链坠的重量", "base"),
+    ("寒晶链坠+2重量", "higher"),
+    ("寒晶链坠 ＋２ 的 重量", "higher"),
+])
+def test_short_weight_question_uses_the_exact_resolved_title(query, subject):
+    planner = QueryPlanner(mention_resolver=MentionResolver(entities={
+        key: dict(entity_id=key, entity_type="talisman", name_zh=title)
+        for key, title in (("base", "寒晶链坠"), ("higher", "寒晶链坠＋２"))
+    }))
+    request = SearchRequest(query)
+    focused = focus_question(planner.plan(request), request)
+    assert focused.request.allowed_entity_ids == {subject}
+    assert focused.filters.values() == (("stat_field", "weight"),)
+    assert focused.request.filters == focused.filters
+    assert focused.channels == ("exact", "structured")
+    assert focused.diagnostics["query_conditions"]["question"]["goals"] == ["detail"]
+
+
+def test_short_weight_question_never_resolves_a_shared_title_to_one_item():
+    planner = QueryPlanner(mention_resolver=MentionResolver(entities={
+        key: dict(entity_id=key, entity_type="talisman", name_zh="寒晶链坠")
+        for key in ("first", "second")
+    }))
+    request = SearchRequest("寒晶链坠重量")
+    plan = planner.plan(request)
+    assert plan.mention_matches[0]["kind"] == "ambiguous"
+    assert not focus_question(plan, request).diagnostics.get("focused_question")
+
+
 def test_catalog_exclusions_and_types_are_never_widened():
     plan = _route("寒铁大剑在哪拿", allowed_entity_ids=frozenset({"club"}), entity_types=("shield",),
                   content_scope="dlc")
@@ -67,6 +176,7 @@ def test_catalog_exclusions_and_types_are_never_widened():
 @pytest.mark.parametrize("query", [
     "寒铁大剑重量低于5吗", "有没有像寒铁大剑一样的武器", "寒铁大剑和锈蚀铁锤的区别",
     "哪些战灰能装在寒铁大剑上", "寒铁大剑是在锈蚀铁锤旁边捡的吗",
+    "寒铁大剑和锈蚀铁锤重量", "寒铁大剑+10重量", "寒铁大剑重量较低", "重量比寒铁大剑轻的武器", "不知名战斧重量",
 ])
 def test_description_filter_or_second_subject_does_not_trigger_name_only_lookup(query):
     assert not _route(query).diagnostics.get("focused_question")

@@ -7,12 +7,14 @@ import type { SearchPosition } from "./cache";
 import type { CatalogResponse, ResultActions } from "./catalog";
 import { catalogSortSelect, catalogViewSwitch } from "./catalog-view";
 import { multiIconButton } from "./multi-icon";
+import { canLookupInLibrary, objectLookupButton } from "./icon-lookup";
 import { mountFilterPanel } from "./filter-panel";
 import { createSearchForm, stateFromForm } from "./filters";
 import { multiFilters } from "./multi-filters";
 import { createResultIndex } from "./multi-index";
 import { DatasetQueries, isInventory, ScopeUnavailable } from "./multi-query";
 import { DatasetRequestQueue } from "./multi-queue";
+import { mountMultiReading } from "./multi-reading";
 import { button, createGroup, enableGroupNavigation, groupStatus, node, renderFailure, renderGroupPage, type GroupElements } from "./multi-results";
 import {
   GROUP_SIZE, GROUP_SIZES, iconCount, multiSearchHash, readMultiView, selectedRegions, unsupportedFilter,
@@ -20,6 +22,7 @@ import {
 } from "./multi-state";
 import { compactSwitcher, groupOverview, renderCoverage } from "./multi-switcher";
 import { mountTabRail } from "./multi-tab-rail";
+import { focusResult } from "./page";
 import { parseSearchState, validateSearchState, type SearchState } from "./state";
 import "./multi.css";
 
@@ -67,7 +70,7 @@ interface RunOptions {
 }
 
 function updateLinks(host: HTMLElement, href: MultiSearchOptions["entryHref"]): void {
-  for (const link of host.querySelectorAll<HTMLAnchorElement>(":is(.result-link, .result-configuration-link)[data-dataset-id][data-entity-id]")) {
+  for (const link of host.querySelectorAll<HTMLAnchorElement>("a[data-dataset-id][data-entity-id]")) {
     const query = link.dataset.configuration;
     link.href = href(link.dataset.datasetId!, link.dataset.entityId!) + (query ? "?" + query : "");
   }
@@ -100,21 +103,31 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
   }
   let view = readMultiView(options.query, ids);
   const hash = () => multiSearchHash(view, ids);
+  const original = options.query.size ? `#/search?${options.query}` : "#/search";
   let restored = options.readPosition();
+  if (restored && restored.hash !== original && restored.hash !== hash()) restored = null;
+  if (hash() !== original) options.replaceNavigate(hash());
+  let address = options.currentUrl();
+  let adjustPosition: (() => void) | undefined;
   let pendingFocus: AbortSignal | undefined;
-  let disposed = false;
+  const pageController = new AbortController();
+  // A route change updates the address before its transition unmounts this page.
+  const currentPage = () => !pageController.signal.aborted && options.currentUrl() === address;
   let numericTimer: ReturnType<typeof setTimeout> | undefined;
   const workspace = node("div", "search-workspace multi-search");
   const form = createSearchForm(view.state, "multi", false, true);
-  const pageController = new AbortController();
   if (choices.some(choice => choice.available && choice.capabilities?.icon_search)) {
-    form.querySelector(".search-bar")?.append(multiIconButton(options, () => view.state, pageController.signal));
+    form.querySelector(".search-bar")?.append(multiIconButton(options, () => stateFromForm(form), pageController.signal));
+  }
+  if (choices.some(canLookupInLibrary)) {
+    const trigger = objectLookupButton(options.api, choices, pageController.signal);
+    trigger.id = "search-lookup";
+    form.querySelector(".search-actions")?.prepend(trigger);
   }
   const results = node("section", "search-results multi-results");
   results.setAttribute("aria-label", t("分库结果", "Results by dataset"));
   const heading = node("div", "results-header multi-heading");
   const title = node("h2", "");
-  const total = node("span", "count-badge");
   const progress = node("span", "multi-progress");
   progress.setAttribute("role", "status");
   progress.tabIndex = -1;
@@ -134,9 +147,9 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
     toggle.id = `multi-layout-${toggle.dataset.layout}`;
     toggle.title = toggle.textContent ?? "";
   }
-  const counts = node("div", "multi-counts");
-  counts.append(title, total, progress);
-  heading.append(counts, sort, size, layout);
+  const status = node("div", "multi-counts");
+  status.append(title, progress);
+  heading.append(status, sort, size, layout);
   const tabs = node("div", "multi-tabs");
   tabs.setAttribute("role", "group");
   tabs.setAttribute("aria-label", t("查看各库结果", "View results by dataset"));
@@ -200,32 +213,50 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
   }
 
   function savePosition(anchor = readAnchor()): void {
-    if (!restored && !disposed) options.writePosition({ hash: hash(), ...anchor });
+    if (!restored && currentPage()) options.writePosition({ hash: hash(), ...anchor });
   }
 
+  const reading = mountMultiReading(options, groups, panels, pageController.signal,
+    () => currentPage() && query.value.trim() === view.state.query,
+    focus => savePosition({ scrollY: window.scrollY, focus }));
+  query.addEventListener("input", reading.update);
+
+  const loading = ({ section }: Group) => !section.hidden && section.dataset.status === "loading";
+
   function restorePosition(): void {
-    if (!restored || disposed) return;
+    if (!restored) return adjustPosition?.();
     const target = restored.focus ? document.getElementById(restored.focus) : null;
     const focus = target && workspace.contains(target) && !target.closest("[hidden]") ? target : null;
-    if (!focus && groups.some(group => !group.section.hidden && group.section.getAttribute("aria-busy") === "true")) return;
+    const inPanel = panels.contains(focus);
+    const pending = groups.filter(loading);
     const { scrollY } = restored;
+    if (!inPanel && pending.length && (!focus || scrollY)) return;
     restored = null;
-    focus?.focus({ preventScroll: true });
     window.scrollTo({ top: scrollY, behavior: "instant" });
-    if (focus && panels.contains(focus)) {
-      const rect = focus.getBoundingClientRect();
-      if (rect.height && (rect.top < bar.getBoundingClientRect().bottom || rect.bottom > innerHeight)) {
-        focus.scrollIntoView?.({ block: "center", behavior: "instant" });
-      }
-    }
+    focusResult(workspace, focus, inPanel ? bar : undefined);
+    if (!focus || !inPanel) return;
+    let earlier = pending.filter(({ section }) => section.compareDocumentPosition(focus) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (!earlier.length) return;
+    const top = focus.getBoundingClientRect().top;
+    adjustPosition = () => {
+      if (earlier.every(loading)) return;
+      earlier = earlier.filter(loading);
+      if (!earlier.length) adjustPosition = undefined;
+      if (document.activeElement !== focus) return;
+      const delta = focus.getBoundingClientRect().top - top;
+      if (delta) window.scrollBy({ top: delta, behavior: "instant" });
+    };
   }
 
   function navigate(next: MultiView, replace = false, previous = readAnchor()): void {
     restored = null;
-    savePosition(previous);
+    adjustPosition = undefined;
+    if (!replace) savePosition(previous);
     view = next;
     if (replace) options.replaceNavigate(hash());
     else options.navigate(hash());
+    address = options.currentUrl();
+    if (replace) savePosition(previous);
     copyStatus.textContent = "";
     saved.dispatchEvent(new Event("refreshsaved"));
     updateLinks(results, options.entryHref);
@@ -242,7 +273,7 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
   }
 
   function show(id?: string): void {
-    if (disposed || view.show === id) return;
+    if (!currentPage() || view.show === id) return;
     pendingFocus = undefined;
     const fromNotice = notice.contains(document.activeElement);
     const fromMisses = document.activeElement?.closest(".multi-misses");
@@ -267,22 +298,23 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
     scheduled = true;
     queueMicrotask(() => {
       scheduled = false;
-      if (disposed) return;
+      if (!currentPage()) return;
       const ready = groups.filter(group => group.total !== undefined);
-      const hits = ready.reduce((count, group) => count + group.total!, 0);
       const focused = groups.find(group => group.choice.id === view.show);
-      const shown = focused ? focused.total : ready.length ? hits : undefined;
-      total.textContent = shown === undefined ? "—" : String(shown);
+      const empty = focused ? focused.total === 0 : ready.every(group => group.total === 0);
       const ratio = `${ready.length}/${groups.length}`;
-      progress.textContent = t(`已查 ${ratio} 库`, `${ratio} searched`);
+      const complete = ready.length === groups.length;
+      progress.classList.toggle("is-complete", complete);
+      progress.textContent = complete ? t("检索完成", "Search complete") : t(`已查 ${ratio} 库`, `${ratio} searched`);
       index.update(view.show);
-      switcher.update(view.show, ready.length ? hits : undefined);
+      reading.update();
+      switcher.update(view.show);
       const active = document.activeElement;
       const noticeFocus = active instanceof HTMLElement && notice.contains(active) ? active : null;
       renderCoverage(notice, groups, view.show, clear, show, () => {
         if (illustrated.checked) illustrated.click();
       });
-      if (view.state.nameOnly && view.state.query && ready.length && shown === 0
+      if (view.state.nameOnly && view.state.query && ready.length && empty
           && !groups.some(group => group.section.getAttribute("aria-busy") === "true")) {
         notice.append(button("button button--quiet", t("用综合搜索查找", "Search all text"), () => {
           const mode = form.querySelector<HTMLSelectElement>("select[name=mode]");
@@ -308,7 +340,7 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
   }
 
   async function load(group: Group, page: number, optionsForLoad: LoadOptions = {}): Promise<void> {
-    if (disposed) return;
+    if (!currentPage()) return;
     const { refresh = false, paging = false, activate = paging } = optionsForLoad;
     // A focused pager can lose focus as soon as it becomes inert.
     const origin = paging && activate ? readAnchor() : undefined;
@@ -320,7 +352,7 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
     if (activate) pendingFocus = signal;
     if (optionsForLoad.foreground ?? paging) queue.prioritize(signal);
     const { choice, queries } = group;
-    const current = () => !disposed && !signal.aborted;
+    const current = () => !signal.aborted && currentPage();
     let { state } = view;
     group.notice.replaceChildren();
     if (!paging) {
@@ -331,6 +363,10 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
     }
     const pagination = group.body.querySelector<HTMLElement>(".catalog-pagination");
     if (pagination) pagination.inert = true;
+    if (!group.count.parentNode) {
+      group.tab.append(group.tabCount);
+      group.title.after(group.count);
+    }
     groupStatus(group, "loading", "…", t("查询中", "Loading"));
     update();
     try {
@@ -370,19 +406,18 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
       group.inventory = queries.inventory ?? group.inventory;
       group.catalog = payload.kind === "catalog" ? payload.data : group.inventory;
       group.facets = payload.kind === "search" ? payload.facets : group.catalog?.facets;
-      const count = group.total;
-      if (count === undefined) groupStatus(group, "prompt", t("待确认", "Clarify"));
+      if (group.total === undefined) groupStatus(group, "prompt", t("待确认", "Clarify"));
       else {
-        const hint = payload.kind === "visual" ? t(`${count} 个候选图标`, `${count} candidate icons`)
-          : state.query ? t(`${count} 条命中`, count === 1 ? "1 match" : `${count} matches`)
-          : t(`${count} 个词条`, count === 1 ? "1 entry" : `${count} entries`);
-        groupStatus(group, "ready", String(count), hint);
+        groupStatus(group, "ready", "");
+        group.tab.removeAttribute("aria-label");
+        group.tabCount.remove();
+        group.count.remove();
       }
       if (previous) {
         const pages = new Map(view.pages);
         if (page === 1) pages.delete(choice.id);
         else pages.set(choice.id, page);
-        navigate({ ...view, pages }, false, previous);
+        navigate({ ...view, pages }, !!group.section.hidden, previous);
       } else updateLinks(group.body, options.entryHref);
       if (pendingFocus === signal && !group.section.hidden) {
         group.title.focus({ preventScroll: true });
@@ -419,7 +454,7 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
   }
 
   function run(next: SearchState, { refresh, replace, initial, per = view.per }: RunOptions = {}): void {
-    if (disposed) return;
+    if (!currentPage()) return;
     const invalid = validateSearchState(next);
     validation.hidden = !invalid;
     if (invalid) {
@@ -437,6 +472,7 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
     sort.hidden = !!next.query && !next.nameOnly;
     sort.value = next.sort ?? "default";
     layout.hidden = !!visual;
+    reading.reset();
     index.reset();
     for (const group of groups) group.controller?.abort();
     visibility();
@@ -448,7 +484,7 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
   }
 
   function submit(applyQuery: boolean, replace = false): void {
-    if (disposed || form.dataset.numericComplete === "false") return;
+    if (!currentPage() || form.dataset.numericComplete === "false") return;
     const draft = stateFromForm(form);
     const submitted = applyQuery ? draft.query : view.state.query;
     const same = submitted === view.state.query;
@@ -494,10 +530,11 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
     for (const control of workspace.querySelectorAll(".save-control")) control.dispatchEvent(new Event("refreshsaved"));
   });
   // A slow page can still update its own results after the reader moves elsewhere.
-  for (const event of ["pointerdown", "keydown", "wheel", "input", "focusin"]) {
+  for (const event of ["pointerdown", "touchstart", "keydown", "wheel", "input", "focusin"]) {
     document.addEventListener(event, () => {
       pendingFocus = undefined;
       restored = null;
+      adjustPosition = undefined;
     }, { capture: true, passive: true, signal: pageController.signal });
   }
   const recordPosition = () => savePosition();
@@ -508,12 +545,8 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
     savePosition();
   }, { capture: true });
   window.addEventListener("scroll", recordPosition, { passive: true });
-  const original = options.query.size ? `#/search?${options.query}` : "#/search";
-  if (restored && restored.hash !== original && restored.hash !== hash()) restored = null;
-  if (hash() !== original) options.replaceNavigate(hash());
   run(view.state, { initial: true });
   return () => {
-    disposed = true;
     pageController.abort();
     clearTimeout(numericTimer);
     for (const group of groups) group.controller?.abort();

@@ -129,6 +129,36 @@
 .crafting-list .crafting-list__copy:enabled { color: var(--color-accent-strong); border-color: currentColor; }
 .crafting-list__manual { min-height: 6rem; }
 
+.crafting-order {
+  margin-block-start: .65rem;
+  border-block-start: 1px solid var(--color-line);
+}
+.crafting-order summary {
+  padding-block: .7rem;
+  color: var(--color-accent-strong);
+  font-weight: 600;
+  cursor: pointer;
+}
+.crafting-order summary:focus-visible { outline: 2px solid var(--color-focus); }
+.crafting-order .crafting-list__hint, .crafting-order ol { margin: 0; }
+.crafting-order ol { padding-inline-start: 1.7rem; }
+.crafting-order li::marker { color: var(--color-muted); }
+.crafting-order__line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: .4rem;
+  padding-block: .65rem;
+}
+.crafting-order li + li { border-block-start: 1px solid var(--color-line); }
+.crafting-order__result, .crafting-order__missing {
+  display: block;
+  margin-block-start: .15rem;
+  font-size: .88rem;
+}
+.crafting-order__missing { color: var(--color-accent-strong); }
+.crafting-order .button { scroll-margin-block-start: calc(var(--atlas-header-height, 4rem) + 1rem); }
+
 @container (min-width: 98rem) {
   .crafting-list__grid:has(.crafting-product:nth-child(2)) {
     grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
@@ -141,6 +171,8 @@
 }
 
 @container (max-width: 27rem) {
+  .crafting-order__line { grid-template-columns: auto auto; justify-content: start; }
+  .crafting-order__line > div { grid-column: 1 / -1; }
   .crafting-list__heading h3 { flex-basis: 100%; }
   .crafting-product { grid-template-columns: minmax(0, 1fr) 5.5rem; }
   .crafting-product__summary { grid-column: 1 / -1; }

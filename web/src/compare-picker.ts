@@ -1,3 +1,4 @@
+import { element } from "./dom";
 import type { ApiClient } from "./api/client";
 import type { EntryImage } from "./api/types";
 import type { CompareSlot } from "./compare-state";
@@ -49,17 +50,14 @@ async function candidates(
 let sequence = 0;
 
 export function comparisonPicker(options: PickerOptions) {
-  const root = document.createElement("div");
-  root.className = "compare-picker";
-  const input = document.createElement("input");
-  input.className = "compare-picker__input";
+  const root = element("div", "compare-picker");
+  const input = element("input", "compare-picker__input");
   input.type = "search";
   input.autocomplete = "off";
   input.setAttribute("role", "combobox");
   input.setAttribute("aria-label", options.side ? t("搜索右侧词条", "Search right entry") : t("搜索左侧词条", "Search left entry"));
   input.setAttribute("aria-autocomplete", "list");
-  const list = document.createElement("ul");
-  list.className = "compare-picker__results";
+  const list = element("ul", "compare-picker__results");
   list.id = "compare-options-" + ++sequence;
   list.setAttribute("role", "listbox");
   list.setAttribute("aria-label", t("可选词条", "Matching entries"));
@@ -94,17 +92,16 @@ export function comparisonPicker(options: PickerOptions) {
   }
 
   function status(message: string): void {
-    const row = document.createElement("li");
-    row.className = "compare-picker__status muted";
+    const row = element("li", "compare-picker__status muted");
     row.setAttribute("role", "status");
     row.textContent = message;
     list.replaceChildren(row);
   }
 
   function result(item: Candidate, dataset: string): HTMLLIElement {
-    const li = document.createElement("li");
+    const li = element("li");
     li.setAttribute("role", "presentation");
-    const button = document.createElement("button");
+    const button = element("button");
     button.type = "button";
     button.tabIndex = -1;
     button.id = list.id + "-item-" + list.childElementCount;
@@ -114,11 +111,8 @@ export function comparisonPicker(options: PickerOptions) {
     const label = entryLabel(item.id, item.name, item.name_en);
     const thumb = entryThumbnail(item.image, label, "compact", dataset);
     if (thumb) button.append(thumb);
-    const title = document.createElement("span");
-    title.className = "compare-picker__name";
-    title.textContent = label;
-    const meta = document.createElement("span");
-    meta.className = "compare-picker__meta muted";
+    const title = element("span", "compare-picker__name", label);
+    const meta = element("span", "compare-picker__meta muted");
     const hint = isEn() ? item.disambiguation_hint_en ?? item.disambiguation_hint : item.disambiguation_hint;
     meta.textContent = [options.typeLabel(item.type), readableEntryText(hint, item.id)].filter(Boolean).join(" · ");
     button.append(title, meta);

@@ -64,7 +64,9 @@ def test_every_supported_numeric_field_has_a_stable_english_label():
 @pytest.mark.parametrize(("query", "label", "known_only"), [
     ("weapons without bleed", "Bleed buildup = 0", True),
     ("weapons excluding bleed", "Bleed buildup ≤ 0 (unknown allowed)", False),
-    ("不要带冻伤的武器", "Frostbite buildup ≤ 0 (unknown allowed)", False),
+    ("不要带冻伤的武器", "Frostbite buildup = 0", True),
+    ("排除冻伤的武器", "Frostbite buildup = 0", True),
+    ("排除已知带冻伤的武器", "Frostbite buildup ≤ 0 (unknown allowed)", False),
     ("不带猩红腐败的武器", "Scarlet Rot buildup = 0", True),
 ])
 def test_exclusions_distinguish_zero_from_a_missing_measurement(query, label, known_only):
