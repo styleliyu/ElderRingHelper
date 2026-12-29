@@ -38,8 +38,6 @@ QUEELIGN_ASHES = "er:goods:2218000"
 BLAIDD = "er:npc:121600"
 DRAGONCLAW = "er:goods:7060"
 FACETS = {
-    "weapon_types": ("13", "刀", "Katana"),
-    "effects": ("bleed", "出血", "Bleed"),
     "acquisition_types": ("boss_reward", "首领奖励", "Boss Reward"),
     "regions": ("Caelid", "盖利德", "Caelid"),
 }
@@ -349,11 +347,20 @@ def filters(p: PublicProbe) -> None:
     expect(result).to_have_text("名刀月隐")
     expect(result).to_have_attribute("href", smoke.entry(smoke.MOON))
     p.viewport()
-    result.click()
+    with page.expect_response(
+        lambda r: unquote(urlsplit(r.url).path) == f"/v1/entries/{smoke.MOON}/detail"
+    ) as detail:
+        result.click()
     expect(page.locator(".entry-heading h1")).to_have_text("名刀月隐")
     p.check_detail(smoke.MOON)
+    p.step = "moonveil.public_navigation"
+    links = detail.value.json()["catalog_navigation"]["filters"]
+    expected = [("types", "weapon"), *((key, value) for key, (value, _, _) in FACETS.items())]
+    p.check([(link["facet"], link["value"]) for link in links] == expected, "wrong_public_filters")
     origin = page.url
     tags = page.locator(".entry-catalog .catalog-tags")
+    private = tags.locator('a[href*="weapon_types="], a[href*="effects="]')
+    expect(private).to_have_count(0)
     expect(tags.locator('a[href="#/search?type=weapon"]')).to_have_text("武器")
     expect(tags.locator("a")).to_have_count(1 + len(FACETS))
     for facet, (value, zh, _) in FACETS.items():
@@ -377,6 +384,8 @@ def filters(p: PublicProbe) -> None:
     p.step = "moonveil.english"
     p.language("en")
     expect(page.locator(".entry-heading h1")).to_have_text("Moonveil")
+    expect(private).to_have_count(0)
+    expect(tags.locator("a")).to_have_count(len(expected))
     for facet, (value, _, en) in FACETS.items():
         expect(tags.locator(f'a[href="#/search?type=weapon&{facet}={value}"]')).to_have_text(en)
     p.check_detail(smoke.MOON)
