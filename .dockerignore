@@ -1,6 +1,9 @@
 .git
-# Linked checkout inside the primary worktree has its own private inputs.
+# Linked worktrees have their own private inputs and build output.
 graysby/
+Better/
+UI-UX/
+more/
 .codegraph
 .venv
 .pytest_cache

@@ -1,6 +1,6 @@
 # ElderRingHelper 项目交接
 
-**2026-12-29 · [v0.15.0 应用交付范围](releases/v0.15.0/EXECUTION.md)**　沿用上次部署的十库、模型和配置。[功能清单](project/wiki/PROGRESS.md)包含本机功能，公开范围和实际部署状态以运行记录为准。
+**2026-12-30 · 本地 `main` 已合并界面和工程改动。** 十库补充资料和复核记录单独保存在本机。上次正式交付见 [v0.15.0 应用交付范围](releases/v0.15.0/EXECUTION.md)，本次合并未发布。
 
 | 需要确认的事 | 查阅入口 |
 |---|---|
@@ -11,13 +11,13 @@
 
 ## 本地提交后的接续顺序
 
-1. 在当前工作树执行 `git status -sb`、`git log -3 --oneline` 和 `git worktree list`。主工作树使用 `main`，`graysby` 使用 `styleliyu/takeover-project-lead`。两者共享 Git 历史，各自保留本机资料和生成物。发布以 `997a2bc` 为上游基线，本机开发历史单独保留。
-2. 本机预览和输入说明保存在开发树的忽略文件 `artifacts/rag/atlas-graysby/RESUME.md`。核实服务监听和资料版次后打开[原版首页](http://127.0.0.1:8985/ui/?dataset=eldenring#/home)或[多库首页](http://127.0.0.1:8985/ui/?datasets=convergence,eldenring#/home)。本机完整资料不得向外转发。
-3. 部署前后都要核对公开许可、候选构建和可用恢复点。人物星云图、地图与英文优化继续暂停，保留现有 95 篇专题。整体 UI 升级、性能与架构调整另行安排。
+1. 在主工作树执行 `git status -sb`、`git log -5 --oneline` 和 `git worktree list`。合并提交 `88e06e9` 的两个父提交分别保留工程优化与界面修改。新增采集资料留在主工作区的忽略目录中，尚未写入正式库。
+2. 本机交接从 `artifacts/rag/integration-1230/INDEX.md` 开始。它汇总了工程记录、界面截图、十库采集表和迁移清单。接手其他机器时，按[工作区规则](guides/WORKSPACE.md)另行核对私有输入，Git 克隆仅包含受版本控制的文件。
+3. 按[本机复核步骤](project/wiki/PROGRESS.md#如何复核)核实服务端口、资料版次和公开范围。规划发布时，单独确认候选提交、各库许可、可用恢复点和部署触发条件。
 
 ## 整包验收
 
-应用发布检查和 v1.0 整体验收分开记录。旧批次的通过数、包体大小与失败项见[开发快照](archive/wiki/GRAYSBY-PROGRESS-2026-12-29.md)和[历史性能记录](project/wiki/PERFORMANCE.md)。此前 Python 全仓运行出现过失败并中途停止，缺少冻结输入的项目需单列，不能用当前库替代。
+应用发布检查与 v1.0 整体验收分开记录。本轮复核范围见[本机进度](project/wiki/PROGRESS.md)，旧批次的通过数、包体大小与失败项见[开发快照](archive/wiki/GRAYSBY-PROGRESS-2026-12-29.md)和[历史性能记录](project/wiki/PERFORMANCE.md)。历史冻结输入缺失时单独列出受阻项，保留原判定条件。
 
 - 按[本机复核步骤](project/wiki/PROGRESS.md#如何复核)验证当前候选。十库使用 `--current-atlas --deep`。历史七库的 `--player-v5` 单独复验。本机公开模拟与完整十库分开记录。
 - 对照[条件检索](guides/SEARCH-CONDITIONS.md)、[公开页面](guides/PUBLIC-PAGES.md)和[视觉检索](guides/VISUAL-REHEARSAL.md)核实公开范围。尤其要确认受限正文和检索片段不会随旧投影重新开放。
