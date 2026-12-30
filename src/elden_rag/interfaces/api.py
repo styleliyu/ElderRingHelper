@@ -207,6 +207,9 @@ class DiagnosticsResponse(BaseModel):
     answering: dict[str, Any] = Field(default_factory=dict)
     detail: dict[str, Any] = Field(default_factory=dict)
     capabilities: IntegrationCapabilities
+    mcp_http_policy: Literal["public_split_mounted_v1"] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
@@ -1549,6 +1552,16 @@ def _assemble_app(
     def diagnostics(request: Request) -> DiagnosticsResponse:
         active_facade = require_facade()
         payload = active_facade.diagnostics().model_dump(mode="python")
+        transport = app_state.mcp_http_app
+        mounted = (
+            app_state.mcp_http_enabled and transport is not None
+            and app_state.mcp_server is not None and getattr(transport, "server", None) is app_state.mcp_server
+        )
+        http_allowed = bool(mounted and transport.allows(request))
+        public_split = (
+            mounted and not http_allowed and app_state.detail_projection_service is not None
+            and public_read(request)
+        )
         profile = (
             runtime_config.profile.value
             if runtime_config is not None
@@ -1574,6 +1587,7 @@ def _assemble_app(
                 "answering": answering,
                 "profile": profile,
                 "detail": app_state.detail_diagnostics,
+                "mcp_http_policy": "public_split_mounted_v1" if public_split else None,
                 "capabilities": {
                     "rest": True,
                     "quest_player_enabled": bool(
@@ -1584,10 +1598,7 @@ def _assemble_app(
                     "ui_enabled": app_state.ui_enabled,
                     "ui_available": app_state.ui_available,
                     "mcp_enabled": app_state.mcp_enabled,
-                    "mcp_http": bool(
-                        app_state.mcp_http_enabled and app_state.mcp_http_app is not None
-                        and app_state.mcp_http_app.allows(request)
-                    ),
+                    "mcp_http": http_allowed,
                     "mcp_stdio": app_state.mcp_stdio_enabled,
                     "random_entry": effective_random_enabled and effective_detail_enabled,
                     "entry_feedback": feedback_config.enabled and effective_detail_enabled,

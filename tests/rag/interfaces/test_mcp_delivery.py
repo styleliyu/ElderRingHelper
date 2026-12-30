@@ -100,6 +100,22 @@ def test_http_transport_rechecks_public_access_before_session_dispatch(local_app
         assert client.post("/mcp", json={}).status_code == 404
 
 
+def test_public_mcp_policy_requires_both_a_split_reader_and_bound_transport(local_app, monkeypatch):
+    with TestClient(local_app, **DIRECT) as client:
+        def diagnostics(headers):
+            return client.get("/v1/diagnostics", headers=headers).json()
+
+        assert "mcp_http_policy" not in diagnostics(PROXY)
+        monkeypatch.setattr(local_app.state, "detail_projection_service", object())
+        assert "mcp_http_policy" not in diagnostics({})
+        public = diagnostics(PROXY)
+        assert public["mcp_http_policy"] == "public_split_mounted_v1"
+        assert not public["capabilities"]["mcp_http"]
+        assert client.post("/mcp", headers=PROXY, json={}).status_code == 404
+        monkeypatch.setattr(local_app.state, "mcp_http_app", None)
+        assert "mcp_http_policy" not in diagnostics(PROXY)
+
+
 def test_http_sdk_and_rest_read_the_same_synthetic_entry_locally(local_app):
     async def exercise():
         base = "http://127.0.0.1:8000"

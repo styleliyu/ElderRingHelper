@@ -248,6 +248,8 @@ docker compose -f deploy/compose.local-full.yaml restart elden-rag
 5. 检查所有可用库的构建、版本、基线、Hybrid、问答后端与网页状态、视觉与对照能力，以及镜像 SHA、回环端口、单 worker、挂载和内存限制。记录新容器到首页及每库首次目录、名称、描述请求的耗时。
 6. 检查通过才更新私有 `.env` 中的 `COMPOSE_FILE` 和已接受版本。替换期间发生失败时尝试恢复原镜像、配置及数据组合。
 
+旧版诊断的 `capabilities.mcp_http` 记录挂载开关，新版记录当前请求的访问权限。公开读取使用独立详情库时，已挂载且对当前请求关闭的 MCP HTTP 会同时报告 `mcp_http_policy=public_split_mounted_v1`。首次切换允许这种情况下的 `true` 转为 `false`。后续切换须保持策略和权限一致，撤掉挂载或重新开放访问都会触发回退。
+
 新发布的 Compose、部署助手、结果及恢复点保存在 `/opt/elder-rag-private/releases/source-<SHA前12位>-*/`。源码流程不切换数据、不重建资料、不修改原反馈目录；旧恢复点所引用的资源必须继续保留。
 
 ### 一次性配置 SSH

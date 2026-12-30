@@ -154,6 +154,14 @@ def runtime_contract():
             result[dataset]["media_policy"] = policies[dataset]
         if dataset in restricted:
             result[dataset]["catalog_names_only"] = True
+        if "mcp_http_policy" in diagnostics:
+            policy = diagnostics["mcp_http_policy"]
+            caps = diagnostics["capabilities"]
+            if (policy != "public_split_mounted_v1" or detail.get("status") != "ready"
+                    or caps.get("detail") is not True or caps.get("mcp_enabled") is not True
+                    or caps.get("mcp_http") is not False):
+                raise ValueError("Invalid public MCP HTTP policy")
+            result[dataset]["mcp_http_policy"] = policy
     return result
 
 
@@ -161,6 +169,15 @@ def _check_transition(before, after):
     # Accept the initial public projection only. No later loss of policy or mount is allowed.
     comparable = {key: dict(binding) for key, binding in after.items()}
     for key, binding in comparable.items():
+        # Legacy diagnostics reported the mount. Only its first public restriction
+        # can be compared with the old value. Keep the request permission thereafter.
+        previous = before.get(key, {})
+        if (binding.get("mcp_http_policy") == "public_split_mounted_v1"
+                and "mcp_http_policy" not in previous
+                and previous.get("capabilities", {}).get("mcp_http") is True
+                and binding["capabilities"].get("mcp_http") is False):
+            binding.pop("mcp_http_policy")
+            binding["capabilities"] = dict(binding["capabilities"], mcp_http=True)
         if key in _NAME_ONLY_GUIDES and "media_policy" in binding:
             if binding.get("catalog_names_only") is not True:
                 raise ValueError("Restricted guide lost its names-only policy: " + key)

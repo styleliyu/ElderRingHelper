@@ -363,6 +363,39 @@ def test_runtime_contract_observes_feature_and_publication_changes(monkeypatch, 
     assert before != deploy_source.runtime_contract()
 
 
+def test_public_mcp_transition_retains_the_mount_and_locks_the_permission(monkeypatch):
+    caps = dict(detail=True, mcp_enabled=True, mcp_http=True, mcp_stdio=True)
+    diagnostics = dict(detail=dict(build_id='detail', status='ready'), capabilities=caps)
+    responses = {
+        '/v1/datasets': {'datasets': [dict(id='eldenring', available=True)]},
+        '/v1/health': dict(profile='local-full', status='ready', build_id='rag', retrieval_profile='hybrid'),
+        '/v1/diagnostics': diagnostics,
+    }
+    monkeypatch.setattr(deploy_source, 'request', lambda path: copy.deepcopy(responses[path]))
+    old = deploy_source.runtime_contract()
+    caps['mcp_http'] = False
+    unmounted = deploy_source.runtime_contract()
+    diagnostics['mcp_http_policy'] = 'public_split_mounted_v1'
+    current = deploy_source.runtime_contract()
+    deploy_source._check_transition(old, current)
+    assert current == deploy_source.runtime_contract()
+    deploy_source._check_transition(current, copy.deepcopy(current))
+    caps['mcp_stdio'] = False
+    changed = deploy_source.runtime_contract()
+    for before, after in [(old, unmounted), (unmounted, current), (current, old),
+                          (current, unmounted), (old, changed), (current, changed)]:
+        with pytest.raises(ValueError):
+            deploy_source._check_transition(before, after)
+    for key in ('detail', 'mcp_enabled', 'mcp_http'):
+        caps[key] = not caps[key]
+        with pytest.raises(ValueError, match='MCP'):
+            deploy_source.runtime_contract()
+        caps[key] = not caps[key]
+    diagnostics['mcp_http_policy'] = 'unknown'
+    with pytest.raises(ValueError, match='MCP'):
+        deploy_source.runtime_contract()
+
+
 def test_failed_env_rewrite_still_restores_the_previous_service(deployment, monkeypatch):
     workdir, root, _, _, _, _, calls = deployment
     def fail(*args):
