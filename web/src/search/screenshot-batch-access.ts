@@ -30,7 +30,7 @@ async function access<T>(request: Promise<T>, owner?: string): Promise<T> {
 
 const prefix = (id: string) => id === "eldenring" ? "" : "/datasets/" + id;
 
-function local(api: BatchApi, id: string | undefined) {
+export function localGallery(api: BatchApi, id: string | undefined) {
   if (!id || !/^[a-z][a-z0-9-]{0,47}$/.test(id) || api.datasetId !== id || !api.healthUrl
     || import.meta.env.VITE_API_MODE === "fixture" || !["http:", "https:"].includes(location.protocol)
     || !["127.0.0.1", "[::1]", "localhost"].includes(location.hostname)) return false;
@@ -41,10 +41,10 @@ function local(api: BatchApi, id: string | undefined) {
 
 export function batchScope(source: BatchSource) {
   try {
-    if (!local(source.api, source.api.datasetId) || !source.api.datasets) return;
+    if (!localGallery(source.api, source.api.datasetId) || !source.api.datasets) return;
     const targets = source.targets();
     if (!targets.length || targets.length > 12 || new Set(targets.map(t => t.id)).size !== targets.length
-      || targets.some(({ id, api, request }) => !local(api, id) || !api.diagnostics || !api.iconSearch
+      || targets.some(({ id, api, request }) => !localGallery(api, id) || !api.diagnostics || !api.iconSearch
         || !request || "rgb" in request || "entity_id" in request || "reference" in request)) return;
     const signature = JSON.stringify([location.href, source.api.datasetId, source.scope(),
       targets.map(({ id, request }) => [id, request])]);
@@ -70,18 +70,18 @@ function approved(choice: DatasetChoice) {
 export async function batchLibraries(
   root: BatchApi, targets: BatchTarget[], signal: AbortSignal,
 ): Promise<BatchLibrary[]> {
-  if (!root.datasets || !local(root, root.datasetId)) throw new Error();
+  if (!root.datasets || !localGallery(root, root.datasetId)) throw new Error();
   const registry = await access(root.datasets(signal));
   signal.throwIfAborted();
   if (registry.default !== "eldenring" || !Array.isArray(registry.datasets)) throw new BatchAccessChanged();
   return Promise.all(targets.map(async ({ id, api }) => {
     const rows = registry.datasets.filter(book => book.id === id);
     const book = rows[0];
-    if (rows.length !== 1 || !book || !approved(book) || !api.diagnostics || !local(api, id)) throw new BatchAccessChanged(id);
+    if (rows.length !== 1 || !book || !approved(book) || !api.diagnostics || !localGallery(api, id)) throw new BatchAccessChanged(id);
     const state = await access(api.diagnostics(signal), id);
     signal.throwIfAborted();
     const build = state.detail?.build_id;
-    if (!local(api, id) || state.status !== "ready" || state.profile !== "local-full"
+    if (!localGallery(api, id) || state.status !== "ready" || state.profile !== "local-full"
       || state.schema_version !== "p3-answer-runtime-v1" || state.capabilities?.detail !== true
       || !state.build_id?.trim() || state.detail?.status !== "ready" || typeof build !== "string" || !build.trim()
       || book.capabilities?.batch_icon_build !== build) {
@@ -98,7 +98,7 @@ export async function searchBatchCrop(
   target: BatchTarget, book: BatchLibrary, rgb: string, signal: AbortSignal,
 ): Promise<VisualResponse> {
   signal.throwIfAborted();
-  if (book.id !== target.id || !local(target.api, target.id) || rgb.length !== 224 * 224 * 4) throw new Error();
+  if (book.id !== target.id || !localGallery(target.api, target.id) || rgb.length !== 224 * 224 * 4) throw new Error();
   const request: Record<string, unknown> = { ...target.request, query: "", offset: 0, limit: 12, rgb, batch_build: book.build };
   delete request.name_only;
   delete request.require_all_terms;

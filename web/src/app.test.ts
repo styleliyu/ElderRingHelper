@@ -7,6 +7,62 @@ import * as entries from "./entry-detail/page";
 import type { AnsweringSettingsResponse } from "./api/types";
 
 describe("application shell", () => {
+  it("retries a failed directory lookup in place without presenting a permission error or losing map filters", async () => {
+    const url = "/ui/?dataset=eldenring#/map?q=moon";
+    history.replaceState(null, "", url);
+    const api = new ApiClient({ mode: "fixture" });
+    const registry = vi.spyOn(api, "datasets").mockRejectedValueOnce(new Error("offline")).mockResolvedValue({
+      default: "eldenring", datasets: [{ id: "eldenring", label: "原版", available: true, capabilities: { map_routes: true } }],
+    });
+    const map = vi.spyOn(api, "mapPage").mockReturnValue(new Promise(() => {}));
+    const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    const root = document.createElement("div"); document.body.append(root);
+    const dispose = createApp(root, { api });
+    try {
+      expect(root.querySelector(".site-header")).not.toBeNull();
+      expect(root.querySelector(".map-loading")).not.toBeNull();
+      await vi.waitFor(() => expect(root.querySelector(".state-panel--error")?.textContent).toContain("暂时无法读取资料库列表"));
+      expect(root.textContent).not.toContain("暂未开放地点查询");
+      expect(map).not.toHaveBeenCalled();
+      const retry = root.querySelector<HTMLButtonElement>(".content-panel button")!;
+      retry.click();
+      retry.click();
+      const pending = root.querySelector(".map-loading");
+      expect(pending).not.toBeNull();
+      await vi.dynamicImportSettled();
+      await vi.waitFor(() => expect(map).toHaveBeenCalledOnce());
+      expect(registry).toHaveBeenCalledTimes(2);
+      expect(root.querySelector(".map-loading")).toBe(pending);
+      expect(root.querySelector(".nav-places")).not.toBeNull();
+      expect(location.pathname + location.search + location.hash).toBe(url);
+    } finally { dispose(); root.remove(); scroll.mockRestore(); history.replaceState(null, "", "/ui/#/search"); }
+  });
+
+  it("lets a reader retry the library list while keeping unsubmitted search text", async () => {
+    history.replaceState(null, "", "/ui/?dataset=eldenring#/search");
+    const api = new ApiClient({ mode: "fixture" });
+    const registry = vi.spyOn(api, "datasets").mockRejectedValueOnce(new Error("offline")).mockResolvedValue({
+      default: "eldenring", datasets: [{ id: "eldenring", label: "原版", available: true }],
+    });
+    const root = document.createElement("div"); document.body.append(root);
+    const dispose = createApp(root, { api });
+    const field = () => root.querySelector<HTMLInputElement>(".search-bar [name=query]")!;
+    try {
+      expect(root.querySelector(".atlas-heading__meta")?.textContent).toBe("原版图鉴");
+      await vi.waitFor(() => expect(root.querySelector(".dataset-selector-host button")).not.toBeNull());
+      expect(root.querySelector(".atlas-heading__meta")?.textContent).toBe("原版图鉴");
+      field().value = "等我输入完";
+      field().setSelectionRange(1, 4);
+      root.querySelector<HTMLButtonElement>(".dataset-selector-host button")!.click();
+      await vi.waitFor(() => expect(root.querySelector(".dataset-picker__trigger")).not.toBeNull());
+      expect(field().value).toBe("等我输入完");
+      expect([field().selectionStart, field().selectionEnd]).toEqual([1, 4]);
+      expect(JSON.stringify(history.state)).not.toContain("等我输入完");
+      expect(registry).toHaveBeenCalledTimes(2);
+      expect(location.hash).toBe("#/search");
+    } finally { dispose(); root.remove(); history.replaceState(null, "", "/ui/#/search"); }
+  });
+
   it.each(["click", "pointercancel", "blur", "dispose"])("keeps late navigation links still until %s", async end => {
     history.replaceState(null, "", "/ui/?dataset=eldenring#/search");
     const api = new ApiClient({ mode: "fixture" });
@@ -388,6 +444,9 @@ describe("application shell", () => {
     [...root.querySelectorAll("button")].find((button) => button.textContent === "问答设置")!.click();
     await vi.waitFor(() => expect(root.querySelector('input[type="password"]')).not.toBeNull());
     root.querySelector<HTMLInputElement>('input[type="password"]')!.value = "local-test-value";
+    const consent = root.querySelector<HTMLInputElement>(".settings-consent input")!;
+    expect(consent.checked).toBe(false);
+    consent.click();
     root.querySelector(".settings-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(root.querySelector<HTMLTextAreaElement>("textarea")!.disabled).toBe(false));
     expect(root.querySelector(".chat-thread")).toBe(thread);
@@ -595,7 +654,7 @@ describe("application shell", () => {
   });
 
   it("keeps a direct Q&A link closed if the service cannot confirm access", async () => {
-    window.history.replaceState(null, "", "#/integrations?settings=1");
+    window.history.replaceState({ p10Navigation: 21 }, "", "#/integrations?settings=1&from=bookmark");
     const api = new ApiClient({ mode: "fixture" });
     const read = vi.spyOn(api, "diagnostics").mockRejectedValue(new Error("offline"));
     const readSettings = vi.spyOn(api, "answeringSettings");
@@ -606,6 +665,20 @@ describe("application shell", () => {
       expect(root.querySelector('textarea, [role="dialog"], .site-nav [href="#/integrations"]')).toBeNull();
       expect(read).toHaveBeenCalledOnce();
       expect(readSettings).not.toHaveBeenCalled();
+      expect(location.hash).toContain("settings=1");
+      const retry = root.querySelector<HTMLButtonElement>('.content-panel [data-state=error] button')!;
+      read.mockRestore();
+      const resumed = vi.spyOn(api, "diagnostics");
+      retry.click();
+      await vi.waitFor(() => expect(resumed).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(root.querySelector("textarea")).not.toBeNull());
+      expect(root.querySelector(".content-panel [data-state=error]")).toBeNull();
+      expect(location.hash).toBe("#/integrations?from=bookmark");
+      expect(history.state.p10Navigation).toBe(21);
+      expect(root.querySelector('[role="dialog"]')).not.toBeNull();
+      root.querySelector<HTMLButtonElement>(".settings-drawer__header button")!.click();
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      expect(root.querySelector('[role="dialog"]')).toBeNull();
     } finally { dispose(); root.remove(); window.history.replaceState(null, "", "#/search"); }
   });
 
@@ -642,17 +715,20 @@ describe("application shell", () => {
     await vi.waitFor(() => expect(root.querySelector(".entry-heading h1")?.textContent).toBe("暗月大剑"));
     const langToggle = root.querySelector<HTMLButtonElement>(".lang-toggle")!;
     expect(langToggle.querySelector(".lang-toggle__opt--active")?.textContent).toBe("中");
+    langToggle.focus();
     langToggle.click();
     expect(window.location.search).toContain("lang=en");
     expect(document.documentElement.lang).toBe("en");
     expect(root.querySelector(".lang-toggle__opt--active")?.textContent).toBe("EN");
     expect(root.querySelector(".brand")?.textContent).toContain("Lands Between");
     await vi.waitFor(() => expect(root.querySelector(".entry-heading h1")?.textContent).toBe("Dark Moon Greatsword"));
+    expect(document.activeElement).toBe(root.querySelector(".lang-toggle"));
     expect(root.querySelector(".entry-name-en")).toBeNull();
     // Reset back to Chinese so later tests start cleanly.
     root.querySelector<HTMLButtonElement>(".lang-toggle")!.click();
     expect(document.documentElement.lang).toBe("zh-CN");
     await vi.waitFor(() => expect(root.querySelector(".entry-heading h1")?.textContent).toBe("暗月大剑"));
+    expect(document.activeElement).toBe(root.querySelector(".lang-toggle"));
     expect(read).toHaveBeenCalledOnce();
     dispose();
     window.history.replaceState(null, "", "#/search");

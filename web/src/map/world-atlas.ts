@@ -1,8 +1,9 @@
-import { button, element as node } from "../dom";
+import { button, element as node, statusElement } from "../dom";
 import { isEn, t } from "../i18n";
 import { worldLayout } from "./world-layout";
 import { tileRenderer, type Basemap, type TileSheet, type WorldLayer } from "./world-tiles";
 import { cluster, key, markerLink, title, typeName, type Landmark, type Spot } from "./world-points";
+import { layerName } from "./labels";
 import "./world-atlas.css";
 
 const layers = ["lands_between", "underground", "realm_of_shadow"] as const;
@@ -59,14 +60,7 @@ const clamp = (n: number, low: number, high: number) => Math.min(high, Math.max(
 const name = (row: Region) => isEn() ? row.id : row.name;
 const count = (n: number) => t(n + " 个地区", n + (n === 1 ? " region" : " regions"));
 const pinCount = (n: number) => t(n + " 个标记", n + (n === 1 ? " pin" : " pins"));
-const layerName = (layer: Layer) => layer === "lands_between" ? t("交界地地表", "Lands Between")
-  : layer === "underground" ? t("地下", "Underground") : t("幽影之地", "Realm of Shadow");
 const priority = (a: Region, b: Region) => b.total - a.total || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-
-function control(text: string, cls: string, action: () => void) {
-  return button(text, action, cls);
-}
-
 
 function catalogue(regions: readonly Region[]) {
   const rows = new Map<string, Region>();
@@ -215,51 +209,50 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
 
   const box = node("section", "world-atlas");
   box.tabIndex = -1;
-  if (options.loading) box.setAttribute("aria-busy", "true");
-  box.setAttribute("aria-label", t("世界地图", "World map"));
+  if (options.loading) box.ariaBusy = "true";
+  box.ariaLabel = t("世界地图", "World map");
   const heading = node("header", "world-heading");
   const headingTitle = node("h3", "", t("世界地图", "World map"));
   const directory = node("div", "world-directory");
   const uid = ++nextId;
   directory.id = "world-directory-" + uid;
-  const toggle = control("", "world-toggle", () => {
+  const toggle = button("", () => {
     state.directory = !state.directory;
     draw(true);
-  });
+  }, "world-toggle");
   toggle.setAttribute("aria-controls", directory.id);
   heading.append(headingTitle, toggle);
 
   const body = node("div", "world-body");
   const map = node("div", "world-map");
   const tabs = node("div", "world-layers");
-  tabs.setAttribute("role", "group");
-  tabs.setAttribute("aria-label", t("地图层", "Map layer"));
+  tabs.role = "group";
+  tabs.ariaLabel = t("地图层", "Map layer");
   const viewport = node("div", "world-viewport");
   viewport.tabIndex = 0;
-  viewport.setAttribute("role", "group");
-  viewport.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight ArrowUp ArrowDown - = Home");
+  viewport.role = "group";
+  viewport.ariaKeyShortcuts = "ArrowLeft ArrowRight ArrowUp ArrowDown - = Home";
   const objects = node("div", "world-objects");
   const hint = node("span", "world-pin-name");
-  hint.setAttribute("aria-hidden", "true");
-  const empty = node("span", "world-empty");
-  empty.setAttribute("role", "status");
+  hint.ariaHidden = "true";
+  const empty = statusElement("span", "world-empty");
   const tools = node("div", "world-tools");
   const controls = node("details", "world-controls");
   const handle = node("summary", "");
   handle.title = t("缩放与定位", "Zoom and recenter");
   const steps = node("div", "");
-  const less = control("−", "world-step", () => zoom(state.zoom / 2));
-  less.setAttribute("aria-label", t("缩小地图", "Zoom map out"));
+  const less = button("−", () => zoom(state.zoom / 2), "world-step");
+  less.ariaLabel = t("缩小地图", "Zoom map out");
   const level = node("output", "world-zoom");
-  const more = control("+", "world-step", () => zoom(state.zoom * 2));
-  more.setAttribute("aria-label", t("放大地图", "Zoom map in"));
-  const reset = control(t("全览", "Fit"), "world-fit", () => changeLayer(state.layer));
-  const locate = control(t("定位所选", "Find selection"), "world-fit", () => {
+  const more = button("+", () => zoom(state.zoom * 2), "world-step");
+  more.ariaLabel = t("放大地图", "Zoom map in");
+  const reset = button(t("全览", "Fit"), () => changeLayer(state.layer), "world-fit");
+  const locate = button(t("定位所选", "Find selection"), () => {
     const area = state.selected && mapped.get(state.selected);
     if (area) reveal(area);
-  });
+  }, "world-fit");
   const mode = node("select", "world-kind");
-  mode.setAttribute("aria-label", t("地图标记", "Map markers"));
+  mode.ariaLabel = t("地图标记", "Map markers");
   mode.onchange = () => {
     state.mode = mode.value as WorldAtlasState["mode"];
     dismiss();
@@ -268,7 +261,7 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
   const legend = node("p", "world-legend");
   const layerButtons = new Map<Layer, HTMLButtonElement>();
   for (const layer of layers) {
-    const tab = control(layerName(layer), "world-layer", () => changeLayer(layer));
+    const tab = button(layerName(layer), () => changeLayer(layer), "world-layer");
     tab.dataset.layer = layer;
     layerButtons.set(layer, tab);
     tabs.append(tab);
@@ -291,17 +284,17 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
     draw(false, "saved");
     persist();
   }
-  const expandMap = control(t("展开", "Expand"), "world-expand", () => toggleFull());
+  const expandMap = button(t("展开", "Expand"), () => toggleFull(), "world-expand");
   function toggleFull(showList = false) {
     const full = box.classList.toggle("world-full");
     expandMap.textContent = full ? t("收起", "Close") : t("展开", "Expand");
-    expandMap.setAttribute("aria-pressed", String(full));
+    expandMap.ariaPressed = String(full);
     box.role = full ? "dialog" : "region";
     box.ariaModal = full ? "true" : null;
     if (!full && !showList) expandMap.focus({ preventScroll: true });
     draw(true, showList ? "list" : undefined);
   }
-  expandMap.setAttribute("aria-pressed", "false");
+  expandMap.ariaPressed = "false";
   handle.append(level);
   steps.append(less, more, reset, locate);
   controls.append(handle, steps);
@@ -312,7 +305,7 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
   let visible: Area[] = [];
   let inView: Landmark[] = [];
   let detail = false;
-  const local = control(t("标记清单", "Pin list"), "world-show-pins world-browse", () => {
+  const local = button(t("标记清单", "Pin list"), () => {
     if (box.classList.contains("world-full")) {
       // Collapsing changes the aspect ratio. Keep the clicked bounds across resize and Back.
       state.listView = view;
@@ -321,15 +314,15 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
     state.listView = undefined;
     persist();
     options.onView?.(inView, true, mode.value, true);
-  });
+  }, "world-show-pins world-browse");
   local.hidden = true;
   local.title = t("查看视野内标记清单", "List visible pins");
-  const search = control(t("查此范围", "Search here"), "world-search-visible world-browse", () => {
+  const search = button(t("查此范围", "Search here"), () => {
     if (stopped || root !== box.parentElement || !visible.length) return;
     state.listView = undefined;
     persist();
     options.searchVisible?.(visible.map(area => area.region.id).sort());
-  });
+  }, "world-search-visible world-browse");
   tools.append(node("span", "world-guide", t("滚轮缩放 · 双击放大 · 拖动平移", "Scroll to zoom · Double-click to zoom in · Drag to pan")));
   const tiles = node("div", "world-tiles");
   const notice = node("div", "world-notice", t("底图暂未载入", "Map unavailable"));
@@ -337,7 +330,7 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
   const renderer = basemap && tileRenderer(tiles, basemap, () => { notice.hidden = false; }, () => { notice.hidden = true; });
   const panel = node("aside", "world-panel");
   panel.hidden = true;
-  panel.setAttribute("aria-label", t("所选标记", "Selected markers"));
+  panel.ariaLabel = t("所选标记", "Selected markers");
   viewport.append(tiles, objects, hint, empty, notice);
   map.append(tabs, viewport, panel, tools);
   if (basemap) body.append(map);
@@ -355,7 +348,7 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
     block.append(node("h4", "", label), list);
     for (const row of rows) {
       const item = node("li", "");
-      const entry = control("", "world-region", () => choose(row));
+      const entry = button("", () => choose(row), "world-region");
       entry.dataset.region = row.id;
       entry.dataset.routeKey = "index/" + row.id;
       entry.textContent = name(row);
@@ -366,17 +359,35 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
     directory.append(block);
   }
   function addContent() {
-    box.removeAttribute("aria-busy");
-    toggle.hidden = !basemap || !all.length;
-    box.prepend(heading);
-    if (basemap) toggle.before(legend);
+    if (!heading.parentElement) {
+      box.removeAttribute("aria-busy");
+      toggle.hidden = !basemap || !all.length;
+      box.prepend(heading);
+      if (basemap) toggle.before(legend);
+      if (options.searchVisible) {
+        search.hidden = true;
+        search.dataset.routeKey = "world-visible";
+        legend.id = "world-legend-" + uid;
+        search.setAttribute("aria-describedby", legend.id);
+        search.title = t("按图中地区查找物品", "Find items in the visible regions");
+        controls.after(search, local);
+      }
+      tools.append(expandMap);
+      for (const layer of layers) section(layerName(layer), byLayer.get(layer)!.map(area => area.region));
+      section(t("特殊或未定位地区", "Special or unmapped areas"), other);
+      options.bind?.(focusPoint, point => {
+        const pin = point && current.get(key(point));
+        highlight(pin);
+        if (point && pin?.dataset.kind === "group") hint.textContent = pinName(point) + " · " + pinCount(Number(pin.dataset.total));
+      }, () => filtered);
+    }
     legend.textContent = t(
       "圆点为地点，金焰为赐福，菱形为物品参照。线索按地区汇总，物品参照不表示精确位置或通行路线。",
       "Circles mark places, gold flames mark Sites of Grace. Diamonds are item references, not exact locations or routes.",
     );
     if (group.size && !state.selected) legend.append(t("虚线框表示组内部分地区已选。", " Dashed outlines mark partly selected groups."));
     if (points.length && navigator.maxTouchPoints) legend.append(t("长按标记，滑动查看名称。", " Hold a pin and slide to preview names."));
-    mode.append(new Option(t("全部标记", "All pins"), "all"));
+    mode.replaceChildren(new Option(t("全部标记", "All pins"), "all"));
     const items = points.some(p => p.kind === "item_reference");
     if (options.bookmarks && (points.length || options.bookmarks.view)) mode.append(new Option(t("只看收藏", "Saved only"), "saved"));
     if (options.bookmarks && (items || options.bookmarks.view)) mode.append(new Option(t("待收集", "Wanted"), "pending"));
@@ -389,23 +400,7 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
       mode.value = "all";
       state.mode = "all";
     }
-    if (options.searchVisible) {
-      search.hidden = true;
-      search.dataset.routeKey = "world-visible";
-      legend.id = "world-legend-" + uid;
-      search.setAttribute("aria-describedby", legend.id);
-      search.title = t("按图中地区查找物品", "Find items in the visible regions");
-      controls.after(search, local);
-    }
-    if (points.length && !options.bookmarks?.view) tools.append(mode);
-    tools.append(expandMap);
-    for (const layer of layers) section(layerName(layer), byLayer.get(layer)!.map(area => area.region));
-    section(t("特殊或未定位地区", "Special or unmapped areas"), other);
-    options.bind?.(focusPoint, point => {
-      const pin = point && current.get(key(point));
-      highlight(pin);
-      if (point && pin?.dataset.kind === "group") hint.textContent = pinName(point) + " · " + pinCount(Number(pin.dataset.total));
-    }, () => filtered);
+    if (points.length && !options.bookmarks?.view && !mode.parentElement) expandMap.before(mode);
   }
 
   let stopped = false;
@@ -554,16 +549,16 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
       const rows = label.areas.map(area => area.region);
       const one = rows[0]!;
       const grouped = rows.length > 1;
-      const marker = control("", "world-label", () => grouped ? expand(label) : choose(one));
+      const marker = button("", () => grouped ? expand(label) : choose(one), "world-label");
       marker.classList.toggle("world-cluster", grouped);
       marker.dataset.region = one.id;
       marker.title = rows.map(name).join(" · ");
       const action = state.zoom === MAX_ZOOM ? t("查看清单", "Show list") : t("放大", "Zoom in");
       const picked = rows.filter(row => chosen(row.id)).length;
       if (grouped && picked) marker.title += t(" · 已选 ", " · Selected ") + picked + "/" + rows.length;
-      marker.setAttribute("aria-label", grouped
-        ? [action, count(rows.length), marker.title].join(" · ") : name(one));
-      marker.setAttribute("aria-pressed", picked && picked < rows.length ? "mixed" : String(!!picked));
+      marker.ariaLabel = grouped
+        ? [action, count(rows.length), marker.title].join(" · ") : name(one);
+      marker.ariaPressed = picked && picked < rows.length ? "mixed" : String(!!picked);
       marker.style.left = label.x + "px";
       marker.style.top = label.y + "px";
       marker.style.width = label.width + "px";
@@ -608,12 +603,12 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
     const point = rows[0]!;
     state.point = key(point);
     state.otherPoints = rows.slice(1).map(key);
-    const close = control("×", "world-dismiss", () => {
+    const close = button("×", () => {
       dismiss();
       draw(true);
       (current.get(key(point)) ?? viewport).focus({ preventScroll: true });
-    });
-    close.setAttribute("aria-label", t("关闭标记详情", "Close marker"));
+    }, "world-dismiss");
+    close.ariaLabel = t("关闭标记详情", "Close marker");
     panel.replaceChildren(close);
     if (rows.some(row => row.named_only)) {
       const member = rows.some(row => row.named_only && row.named_references?.some(ref => ref.evidence_scope === "member"));
@@ -621,9 +616,9 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
         ? t("获取说明提及此地，未核实距离。", "Mentioned in an acquisition clue. Distance unknown.")
         : t("词条关联此地，未核实距离。", "Linked by the entry. Distance unknown.")));
     } else if (options.itemName && rows.every(row => row.kind === "grace")) {
-      panel.append(node("small", "", options.itemName + t(" · 附近赐福，物品位置请看获取线索。", " · Nearby grace. See the acquisition clues for the item.")));
+      panel.append(node("small", "", options.itemName + t(" · 附近赐福", " · Nearby grace")));
     } else if (rows.some(row => row.kind === "item_reference")) {
-      panel.append(node("small", "", t("菱形仅作位置参照，具体走法见获取方式。", "Diamonds mark reference locations. See sources for directions.")));
+      panel.append(node("small", "", t("菱形仅作位置参照。", "Diamonds mark reference locations.")));
     }
     for (const row of rows) {
       const card = markerLink(row, basemap?.build_id, options.pinFilters, options.hints?.get(row));
@@ -695,7 +690,7 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
     const n = rows.length;
     const merged = n > 1;
     const extra = spot.rows.length - n;
-    const pin = control("", "world-pin", () => openSpot(spot));
+    const pin = button("", () => openSpot(spot), "world-pin");
     if (!selected) groups.set(pin, rows);
     pin.dataset.point = key(point);
     pin.dataset.kind = merged ? "group" : point.kind;
@@ -713,8 +708,8 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
       pin.append(more);
       label = t("已选 ", "Selected ") + label + t(" · 同组另有 " + pinCount(extra), " · " + extra + " more in this group");
     }
-    pin.setAttribute("aria-label", label);
-    pin.setAttribute("aria-pressed", String(selected));
+    pin.ariaLabel = label;
+    pin.ariaPressed = String(selected);
     pin.append(node("span", "world-dot", merged ? String(n) : undefined));
     return pin;
   }
@@ -723,12 +718,12 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
     updateMarkers();
     toggle.textContent = t("全部地区", "All regions")
       + (!state.selected && group.size ? t(" · 已选 ", " · Selected ") + group.size : "");
-    toggle.setAttribute("aria-expanded", String(state.directory));
+    toggle.ariaExpanded = String(state.directory);
     directory.hidden = !state.directory;
     box.classList.toggle("world-split", !!state.directory && !!basemap);
     locate.hidden = !state.selected || !mapped.has(state.selected);
-    for (const [id, button] of regionButtons) button.setAttribute("aria-pressed", String(chosen(id)));
-    for (const [layer, button] of layerButtons) button.setAttribute("aria-pressed", String(layer === state.layer));
+    for (const [id, button] of regionButtons) button.ariaPressed = String(chosen(id));
+    for (const [layer, button] of layerButtons) button.ariaPressed = String(layer === state.layer);
   }
 
   const motion: Animation[] = [];
@@ -797,8 +792,8 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
     if (scene !== state.layer) {
       scene = state.layer;
       notice.hidden = true;
-      viewport.setAttribute("aria-label", layerName(scene) + t("，方向键平移，加减键缩放，Home 全览",
-        ". Arrow keys pan, plus and minus zoom, Home resets"));
+      viewport.ariaLabel = layerName(scene) + t("，方向键平移，加减键缩放，Home 全览",
+        ". Arrow keys pan, plus and minus zoom, Home resets");
     }
     if (action !== "move") {
       width = viewport.clientWidth || 800;
@@ -880,9 +875,9 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
       if (empty.textContent !== message) empty.textContent = message;
     }
     level.textContent = +state.zoom.toFixed(1) + "×";
-    handle.setAttribute("aria-label", handle.title + " · " + level.textContent);
-    less.setAttribute("aria-disabled", String(state.zoom === 1));
-    more.setAttribute("aria-disabled", String(state.zoom === MAX_ZOOM));
+    handle.ariaLabel = handle.title + " · " + level.textContent;
+    less.ariaDisabled = String(state.zoom === 1);
+    more.ariaDisabled = String(state.zoom === MAX_ZOOM);
     viewport.classList.toggle("world-can-pan", state.zoom > 1);
     if (before) zoomMotion(before);
     if (notify) persist();
@@ -907,7 +902,10 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
       draw(true);
       viewport.focus({ preventScroll: true });
     } else if (full) toggleFull();
-    else if (state.directory && !toggle.hidden) toggle.click();
+    else if (state.directory && !toggle.hidden) {
+      if (directory.contains(document.activeElement)) toggle.focus();
+      toggle.click();
+    }
     else return;
     event.stopPropagation();
   };
@@ -1130,7 +1128,8 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
   display();
   function complete(next: WorldAtlasOptions) {
     // Attach verified pins to the same live map. A remount interrupts pointer capture and closes the tools.
-    if (stopped || !options.loading || !basemap || next.basemap !== basemap || signal !== next.signal) return false;
+    if (stopped || !basemap || next.basemap !== basemap || signal !== next.signal
+      || (!options.loading && next.regions !== options.regions)) return false;
     options = pointers.size ? { ...next, initial: { ...state, selected: next.selected ?? undefined } } : next;
     ({ all, mapped, byLayer, other, points, sheetFor, group, hits, match, exact, state, autoFit } = atlasData(options));
     indexedMode = undefined;

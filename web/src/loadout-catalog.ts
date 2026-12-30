@@ -1,10 +1,13 @@
 import type { ApiClient } from "./api/client";
 import { originalGameSource } from "./api/local-crafting";
-import { validWearableModifiers, type WearableModifiers } from "./api/wearable-effects";
+import type { EntrySummaryItem } from "./api/types";
+import { validWearableModifiers, wearableId, type WearableModifiers } from "./api/wearable-effects";
 import { entryThumbnail } from "./components/entry-image";
-import { button, element } from "./dom";
-import { isEn } from "./i18n";
-import { wearableTraitValue, wearableValues } from "./loadout-effects";
+import { button, element, renderNow, statusElement } from "./dom";
+import { finishPicker } from "./entry-detail/workshop-picker";
+import { isEn, MECHANIC_LABELS_ZH } from "./i18n";
+import { resourceRates, wearableAttributes, wearableTraitValue, wearableValues } from "./loadout-effects";
+import { armorParts as parts, resistanceGroups, workshopAvailable } from "./loadout-source";
 import type { SavedDatasets } from "./saved-context";
 import { entryLabel, readableEntryText } from "./saved-label";
 import type { LoadoutItem } from "./saved-loadout-plans";
@@ -15,18 +18,16 @@ const size = 8;
 const equipment = new Map([
   ["weapon", "武器"], ["shield", "盾牌"], ["armor", "防具"], ["talisman", "护符"],
 ]);
-const parts = new Map([["head", "头部"], ["body", "身体"], ["arms", "手部"], ["legs", "腿部"]]);
 type Slot = "head" | "body" | "arms" | "legs";
 type SlotContext = (slot?: Slot) => { slot?: Slot; maxWeight?: number } | undefined;
 export const armorMeasures: ReadonlyMap<string, string> = new Map([
   ["negation.physical", "物理减伤"], ["negation.strike", "打击减伤"], ["negation.slash", "斩击减伤"],
   ["negation.pierce", "突刺减伤"], ["negation.magic", "魔力减伤"], ["negation.fire", "火减伤"],
   ["negation.lightning", "雷减伤"], ["negation.holy", "圣减伤"], ["poise", "强韧度"],
-  ["resistance.immunity", "免疫力"], ["resistance.robustness", "健壮度"],
-  ["resistance.focus", "理智度"], ["resistance.vitality", "抗死度"],
+  ...resistanceGroups.map(([label, name]) => ["resistance." + name.toLowerCase(), label] as const),
 ]);
 
-function armorPart(type: string): Slot | undefined {
+export function armorPart(type: unknown): Slot | undefined {
   if (type === "head" || type === "body" || type === "arms" || type === "legs") return type;
 }
 
@@ -60,9 +61,7 @@ export type WearablePage = Omit<CatalogResponse, "items"> & {
   })[];
 };
 
-type Benefit = {
-  label: string; group: string; option: string; describe: (m: WearableModifiers) => string | undefined;
-};
+type Benefit = { group: string; option: string; describe: (m: WearableModifiers) => string | undefined };
 
 function benefitsByEffect(): ReadonlyMap<string, Benefit> {
   const benefits = new Map<string, Benefit>();
@@ -78,28 +77,23 @@ function benefitsByEffect(): ReadonlyMap<string, Benefit> {
         if (mode === "reduce") return percent < 0 ? label + " −" + Math.abs(percent) + "%" : undefined;
         return percent > 0 ? label + " +" + percent + "%" : undefined;
       };
-      benefits.set(key, { label, group: title, option, describe });
+      benefits.set(key, { group: title, option, describe });
     };
   }
   const attribute = group("提升属性");
-  for (const [key, label] of [
-    ["vigor", "生命力"], ["mind", "集中力"], ["endurance", "耐力"], ["strength", "力气"],
-    ["dexterity", "灵巧"], ["intelligence", "智力"], ["faith", "信仰"], ["arcane", "感应"],
-  ] as const) attribute(key, label, m => m.attributes?.[key], "points");
+  for (const [key, label] of wearableAttributes) attribute(key, label, m => m.attributes?.[key], "points");
   const limit = group("提升上限");
-  for (const [key, label] of [
-    ["equip_load_rate", "负重上限"], ["hp_rate", "血量上限"], ["fp_rate", "专注值上限"], ["stamina_rate", "精力上限"],
-  ] as const) limit(key, label, m => m[key], "increase");
+  limit("equip_load_rate", "负重上限", m => m.equip_load_rate, "increase");
+  for (const [key, label] of resourceRates) limit(key, label, m => m[key], "increase");
   const resist = group("额外提升异常抗性");
-  for (const [key, paired, label, statuses] of [
-    ["poison", "scarlet_rot", "免疫力", "中毒、腐败"],
-    ["bleed", "frost", "健壮度", "出血、冻伤"],
-    ["sleep", "madness", "理智度", "催眠、发狂"],
-  ] as const) resist("resistances." + key, label, m => {
-    const values = m.resistances;
-    return values && values[key] === values[paired] ? values[key] : undefined;
-  }, "points", label + " · " + statuses);
-  resist("resistances.death_blight", "抗死度", m => m.resistances?.death_blight, "points");
+  for (const [label, , keys] of resistanceGroups) {
+    const [key, paired] = keys;
+    const option = paired ? label + " · " + keys.map(k => MECHANIC_LABELS_ZH[k]).join("、") : label;
+    resist("resistances." + key, label, m => {
+      const values = m.resistances;
+      return values && (!paired || values[key] === values[paired]) ? values[key] : undefined;
+    }, "points", option);
+  }
   const poise = group("减少削韧");
   poise("poise_damage_rate", "受到的削韧伤害", m => m.poise_damage_rate, "reduce");
   for (const [field, source] of [["damage_rates_pve", "敌人"], ["damage_rates_pvp", "玩家"]] as const) {
@@ -136,9 +130,7 @@ function effectFilter() {
 function readable(choices: SavedDatasets | undefined) {
   const originals = choices?.filter(choice => choice.id === "eldenring");
   const book = originals?.[0];
-  return originals?.length === 1 && book?.available === true && !book.mod_collection
-    && book.capabilities?.catalog === true && book.capabilities.entry_links === true && book.capabilities.weapon_matrix === true
-    && (book.release?.release ?? book.version) === "1.17.1"
+  return originals?.length === 1 && workshopAvailable(book) && book?.capabilities?.catalog === true && !book.mod_collection
     && originalGameSource({ ...book, available: true, label: book.label ?? "" });
 }
 
@@ -169,7 +161,7 @@ export function validWearablePage(
     || (page.match_traits ?? false) !== (params.match_traits ?? false)
     || page.max_weight !== (params.max_weight ?? null)) return false;
   return page.items.every(item => {
-    if (excludedLoadoutArmor(item.id) || item.weight == null || !Number.isFinite(item.weight)
+    if (!wearableId(item.id) || excludedLoadoutArmor(item.id) || item.weight == null || !Number.isFinite(item.weight)
       || item.weight < 0 || (params.max_weight != null && item.weight > params.max_weight)
       || !item.modifiers || !validWearableModifiers(item.modifiers)) return false;
     if (params.sort && armorMeasures.has(params.sort)
@@ -177,6 +169,14 @@ export function validWearablePage(
     if (item.type === "armor") return parts.has(item.armor_slot ?? "") && (!params.slot || params.slot === item.armor_slot);
     return item.type === "talisman" && !params.slot && item.armor_slot === null;
   });
+}
+
+export function catalogName(item: WearablePage["items"][number], entry: EntrySummaryItem) {
+  const { id, name, name_en } = item;
+  if (entry.entity_id !== id || entry.entity_type !== item.type || entry.mod_item
+    || entry.name_zh !== name || entry.name_en !== name_en
+    || !(readableEntryText(name, id) || readableEntryText(name_en, id))) throw new Error();
+  return entryLabel(id, name, name_en);
 }
 
 function matchingTraits(host: HTMLElement, modifiers: WearableModifiers, phrase: string, mode?: "pvp" | "pve") {
@@ -227,7 +227,7 @@ function wearableFilters(context: SlotContext | undefined, find: () => void) {
     fromSlot = slot;
     find();
   }, "text-link");
-  fill.title = "按卸下当前装备后的剩余负重填写，实际负重见试装结果";
+  fill.title = "跟随卸下当前装备后的负重余量，手动改写后停止跟随";
   fill.hidden = true;
   cap.append(label, fill);
   row.append(sort, cap);
@@ -238,8 +238,10 @@ function wearableFilters(context: SlotContext | undefined, find: () => void) {
     if (!available || (available.slot && available.slot !== slot) || amount == null || !Number.isFinite(amount)
       || amount < 0 || amount > 999 || amount !== Number(amount.toFixed(1))) {
       fill.hidden = true;
+      if (fromSlot) weight.value = "";
       return;
     }
+    if (fromSlot) weight.value = String(amount);
     fill.hidden = false;
     fill.textContent = "用余量 " + amount;
     return amount;
@@ -267,6 +269,7 @@ export function loadoutCatalog(
   datasets: () => SavedDatasets | undefined, build: string, signal: AbortSignal,
   choose: (item: LoadoutItem, mode?: "pvp" | "pve") => void,
   context?: SlotContext,
+  updateLayout = renderNow,
 ) {
   if (signal.aborted || api?.datasetId !== "eldenring" || !build.trim() || !readable(datasets())) return;
   const client = api.localReader?.();
@@ -296,8 +299,7 @@ export function loadoutCatalog(
   controls.append(type, effect, search);
   const results = element("div", "loadout-catalog__results");
   const footer = element("div", "loadout-catalog__footer");
-  const status = element("span", "muted");
-  status.setAttribute("role", "status");
+  const status = statusElement("span", "muted");
   const previous = button("上一页", () => load(offset - size), "text-link");
   const next = button("下一页", () => load(offset + size), "text-link");
   const jump = element("select");
@@ -333,6 +335,10 @@ export function loadoutCatalog(
   async function load(start: number) {
     if (!active() || !client) return clear();
     if (composing) return;
+    if (footer.contains(document.activeElement) && document.activeElement instanceof HTMLButtonElement) {
+      footer.tabIndex = -1;
+      footer.focus({ preventScroll: true });
+    }
     pause(start !== offset && results.childElementCount > 0);
     const ctrl = request = new AbortController();
     const query = search.value.trim();
@@ -364,6 +370,9 @@ export function loadoutCatalog(
       clear();
       return false;
     };
+    const update = (render: () => HTMLElement | null) => updateLayout(() => {
+      if (current()) finishPicker(footer, render);
+    });
     const slot = armorPart(filter);
     const types = slot ? ["armor"] : filter ? [filter] : key ? ["armor", "talisman"] : [...equipment.keys()];
     const params = { query, types, armor_slots: slot ? [slot] : [], offset: start, limit: size };
@@ -378,11 +387,11 @@ export function loadoutCatalog(
       const valid = useWearables ? validWearablePage(page, build, { ...criteria, slot })
         : validPage(page, build, { ...params, slot });
       if (!valid) throw new Error();
-      if (!page.total) {
+      if (!page.total) return update(() => {
         clear();
         status.textContent = key && maxWeight == null && !query ? "未找到有此常驻加成的装备" : "没找到符合条件的装备";
-        return;
-      }
+        return null;
+      });
       const candidates = page.items.filter(item => !excludedLoadoutArmor(item.id));
       const summaries = await client.entrySummaries(candidates.map(item => item.id), ctrl.signal, build);
       if (!current()) return;
@@ -393,10 +402,7 @@ export function loadoutCatalog(
         const entry = summaries.get(id);
         const bonus = item.modifiers && benefit?.describe(item.modifiers);
         if (!entry || (key && !bonus)) continue;
-        if (entry.entity_id !== id || entry.entity_type !== filterType || entry.mod_item
-          || entry.name_zh !== item.name || entry.name_en !== item.name_en
-          || !(readableEntryText(item.name, id) || readableEntryText(item.name_en, id))) throw new Error();
-        const label = entryLabel(id, item.name, item.name_en);
+        const label = catalogName(item, entry);
         const pick = button("", () => {
           if (!current()) return;
           panel.open = false;
@@ -419,32 +425,38 @@ export function loadoutCatalog(
         pick.append(title);
         rows.push(pick);
       }
-      offset = start;
-      results.replaceChildren(...rows);
-      results.inert = false;
-      jump.disabled = false;
-      previous.hidden = next.hidden = page.total <= size;
-      previous.disabled = !start;
-      next.disabled = start + size >= page.total;
-      const pages = Math.ceil(page.total / size);
-      jump.hidden = pages < 2 || pages > 500;
-      const range = (first: number) => "第 " + (first / size + 1) + " / " + pages + " 页";
-      if (!jump.hidden) {
-        if (jump.dataset.total !== String(page.total)) {
-          jump.replaceChildren();
-          for (let first = 0; first < page.total; first += size) jump.append(new Option(range(first), String(first)));
-          jump.dataset.total = String(page.total);
+      update(() => {
+        offset = start;
+        results.replaceChildren(...rows);
+        results.inert = false;
+        jump.disabled = false;
+        previous.hidden = next.hidden = page.total <= size;
+        previous.disabled = !start;
+        next.disabled = start + size >= page.total;
+        const pages = Math.ceil(page.total / size);
+        jump.hidden = pages < 2 || pages > 500;
+        const range = (first: number) => "第 " + (first / size + 1) + " / " + pages + " 页";
+        if (!jump.hidden) {
+          if (jump.dataset.total !== String(page.total)) {
+            jump.replaceChildren();
+            for (let first = 0; first < page.total; first += size) jump.append(new Option(range(first), String(first)));
+            jump.dataset.total = String(page.total);
+          }
+          jump.value = String(start);
         }
-        jump.value = String(start);
-      }
-      const incomplete = rows.length < candidates.length;
-      status.textContent = incomplete ? "部分装备信息不全" : !rows.length ? "本页没有可装入的装备"
-        : pages > 1 && jump.hidden ? range(start) : "";
-      footer.hidden = pages === 1 && rows.length > 0 && !incomplete;
+        const incomplete = rows.length < candidates.length;
+        status.textContent = incomplete ? "部分装备信息不全" : !rows.length ? "本页没有可装入的装备"
+          : pages > 1 && jump.hidden ? range(start) : "";
+        footer.hidden = pages === 1 && rows.length > 0 && !incomplete;
+        return rows[0] ?? null;
+      });
     } catch {
-      if (!current()) return;
-      clear();
-      status.replaceChildren("装备目录暂时不可用　", button("重试", () => load(start), "text-link"));
+      update(() => {
+        clear();
+        const retry = button("重试", () => load(start), "text-link");
+        status.replaceChildren("装备目录暂时不可用　", retry);
+        return retry;
+      });
     }
   }
   function find() {
@@ -456,13 +468,18 @@ export function loadoutCatalog(
     effect.hidden = !supportsWearables || type.value === "weapon" || type.value === "shield";
     if (effect.hidden) effect.value = "";
   }
-  type.onchange = () => { syncType(); find(); };
+  type.onchange = () => {
+    // The native toggle can arrive after a quick change to the newly opened filter.
+    preview = context?.()?.slot;
+    syncType();
+    find();
+  };
   effect.onchange = find;
-  function schedule(event: Event) {
+  function schedule(event?: Event) {
     if (!active()) return clear();
     pause();
     offset = 0;
-    if (!composing && !(event as InputEvent).isComposing) timer = window.setTimeout(find, 220);
+    if (!composing && !(event as InputEvent | undefined)?.isComposing) timer = window.setTimeout(find, 220);
   }
   search.oninput = wearable.weight.oninput = schedule;
   search.addEventListener("compositionstart", () => { composing = true; pause(); }, { signal });
@@ -488,8 +505,10 @@ export function loadoutCatalog(
   return Object.assign(panel, {
     refreshBudget() {
       if (!panel.open) return;
-      if (active()) wearable.refreshBudget();
-      else clear();
+      if (!active()) return clear();
+      const value = wearable.weight.value;
+      wearable.refreshBudget();
+      if (value !== wearable.weight.value) schedule();
     },
   });
 }

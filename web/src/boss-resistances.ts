@@ -2,14 +2,15 @@ import type { ApiClient } from "./api/client";
 import type { DatasetChoice } from "./api/types";
 import { matrixFields } from "./api/weapon-matrix";
 import {
-  bossForms, bossRows, matchesMinimum, saveForm, searchKey, selectedForm, type BossResistanceResponse,
+  bossForms, bossRows, matchesMinimum, restoreControl, saveForm, searchKey, selectedForm, type BossResistanceResponse,
 } from "./boss-forms";
 import { bossMatchup } from "./boss-matchup";
 import { bossWeaponLookup } from "./boss-weapons";
-import { element, textLink } from "./dom";
+import { element, statusElement, textLink } from "./dom";
 import { DAMAGE_TYPES } from "./entry-detail/entry-summary";
 import { weaponBossReturn } from "./entry-detail/weapon-boss-links";
 import { MECHANIC_LABELS_ZH } from "./i18n";
+import { onSearchInput } from "./search/interaction";
 import "./boss-resistances.css";
 
 export type { BossResistanceResponse, BossResistanceRow } from "./boss-forms";
@@ -72,7 +73,7 @@ export function mountBossResistances(host: HTMLElement, data: BossResistanceResp
   const note = element("p", "boss-resistances__note");
   const table = element("table", "boss-resistances__list");
   const header = table.createTHead().insertRow();
-  const names = element("th", undefined, creatures ? "敌人与记录" : "首领与形态");
+  const names = element("th");
   const field = element("th");
   const lowest = element("th", "boss-low");
   names.scope = field.scope = lowest.scope = "col";
@@ -82,8 +83,7 @@ export function mountBossResistances(host: HTMLElement, data: BossResistanceResp
   field.append(order);
   header.append(names, lowest, field);
   const body = table.createTBody();
-  const empty = element("p", "muted");
-  empty.setAttribute("role", "status");
+  const empty = statusElement("p", "muted");
   const matchup = bossMatchup(rows, data.build_id, query, remember);
   if (matchup) {
     const action = element("th", "boss-matchup__cell", "对照");
@@ -95,6 +95,7 @@ export function mountBossResistances(host: HTMLElement, data: BossResistanceResp
   const results = element("div", "boss-results");
   results.append(filters, note, table, empty);
   view.append(results);
+  let active: { key: string; panel: HTMLElement; record: AbortController } | undefined;
   let close: (() => void) | undefined;
   signal?.addEventListener("abort", () => close?.(), { once: true });
 
@@ -118,7 +119,6 @@ export function mountBossResistances(host: HTMLElement, data: BossResistanceResp
   }
 
   function render() {
-    close?.();
     const key = metric.value;
     const status = matrixFields.status_buildup.some(item => item === key);
     const terms = search.value.trim().split(/\s+/u).map(searchKey);
@@ -137,17 +137,19 @@ export function mountBossResistances(host: HTMLElement, data: BossResistanceResp
     field.setAttribute("aria-sort", descending ? "descending" : "ascending");
     order.textContent = metric.selectedOptions[0]!.text + (descending ? " ↓" : " ↑");
     if (!matches.some(({ row }) => row === expanded)) expanded = undefined;
+    if (!expanded || active?.key !== key) close?.();
     matchup?.filter(matches.map(item => item.row));
     remember();
-    note.textContent = status ? "仅列初始阈值，重复触发与周目影响未核实。"
-      : "基础减免越低，受到的伤害越高。周目与战斗修正未核实。";
+    note.textContent = status ? "仅列初始阈值，不含周目与重复触发的修正。"
+      : "基础减免越低，受到的伤害越高。";
     if (mode.value) {
       const group = status ? "初始异常阈值" : "伤害减免";
-      const scope = mode.value === "common" ? "同词条各已确认形态" : "单条记录";
-      note.textContent = scope + "中该项" + group + "最低，含并列。缺项或全相同的组不计。" + note.textContent;
+      const scope = mode.value === "common" ? "所有已确认形态的" : "";
+      note.textContent = scope + "该项" + group + "须为同类最低，含并列。缺项或全相同的组不计。";
     }
     if (creatures) note.textContent = "仅列有血条记录的其他敌人。" + note.textContent;
-    names.textContent = (creatures ? "敌人与记录" : "首领与形态") + " · " + matches.length;
+    names.textContent = (creatures ? "敌人与记录" : "首领与形态")
+      + (mode.value || search.value.trim() ? " · " + matches.length : "");
     empty.textContent = eligible.length ? "没有找到匹配的记录，请换个名称或清空搜索。" : "该指标暂无符合条件的记录，请换一项抗性或查看全部记录。";
     table.hidden = !matches.length;
     note.hidden = !matches.length && !mode.value;
@@ -163,7 +165,7 @@ export function mountBossResistances(host: HTMLElement, data: BossResistanceResp
       if (row.sub) link.append(" ", element("small", undefined, row.sub));
       const forms = rows.filter(other => other.article === row.article);
       const toggle = element("button", "boss-resistances__toggle",
-        forms.length > 1 ? forms.length + " 条记录" : row.baseOnly ? "看参数" : "看弱点");
+        forms.length > 1 ? (row.common ? "看形态" : "看记录") : row.baseOnly ? "看抗性" : "看弱点");
       toggle.type = "button";
       toggle.setAttribute("aria-label", [toggle.textContent, row.title, row.sub].filter(Boolean).join(" · "));
       const label = element("div", "boss-resistances__label");
@@ -189,15 +191,19 @@ export function mountBossResistances(host: HTMLElement, data: BossResistanceResp
         toggle.setAttribute("aria-expanded", String(open));
         detail.hidden = !open;
         if (open) {
-          const record = new AbortController();
-          const panel = bossForms(forms, row, key);
-          const lookup = !row.baseOnly && !result.disabled && bossWeaponLookup(activeChoice, row, key, api && {
-            api, build: data.build_id, signal: record.signal,
-          });
-          if (lookup) panel.prepend(lookup);
-          cell.replaceChildren(panel);
+          if (!active) {
+            const record = new AbortController();
+            const panel = bossForms(forms, row, key);
+            const lookup = !row.baseOnly && !result.disabled && bossWeaponLookup(activeChoice, row, key, api && {
+              api, build: data.build_id, signal: record.signal,
+            });
+            if (lookup) panel.prepend(lookup);
+            active = { key, panel, record };
+          }
+          cell.replaceChildren(active.panel);
           close = () => {
-            record.abort();
+            active?.record.abort();
+            active = undefined;
             show(false);
             close = undefined;
           };
@@ -208,9 +214,11 @@ export function mountBossResistances(host: HTMLElement, data: BossResistanceResp
       toggle.onclick = () => {
         missingTarget?.remove();
         const open = detail.hidden;
+        const top = open ? toggle.getBoundingClientRect().top : undefined;
         close?.();
         expanded = open ? row : undefined;
         if (open) show(true);
+        if (top != null) restoreControl(toggle, top > window.innerHeight * .7 ? window.innerHeight / 2 : top);
         remember();
       };
       show(row === expanded);
@@ -218,7 +226,7 @@ export function mountBossResistances(host: HTMLElement, data: BossResistanceResp
   }
   metric.addEventListener("change", render);
   mode.addEventListener("change", render);
-  search.addEventListener("input", render);
+  onSearchInput(search, render, signal);
   render();
 
   // One member can be linked from its list row, a sibling's table, and the matchup.
@@ -230,7 +238,7 @@ export function mountBossResistances(host: HTMLElement, data: BossResistanceResp
     const link = event.target.closest<HTMLAnchorElement>("a[href]");
     if (!link || link.target || !table.contains(link) && !matchup?.panel.contains(link)) return;
     const spot = { build: data.build_id, source: location.href, href: link.href, section: sourceOf(link),
-      top: link.getBoundingClientRect().top };
+      top: link.getBoundingClientRect().top, left: link.closest(".boss-forms__scroll")?.scrollLeft };
     history.replaceState({ ...history.state, bossPosition: spot }, "");
   });
   const spot = history.state?.bossPosition;
@@ -244,14 +252,15 @@ export function mountBossResistances(host: HTMLElement, data: BossResistanceResp
     const link = [...view.querySelectorAll<HTMLAnchorElement>("a[href]")].find(item =>
       item.href === spot.href && sourceOf(item) === spot.section && item.offsetHeight);
     if (link) {
-      link.focus({ preventScroll: true });
-      window.scrollBy({ top: link.getBoundingClientRect().top - spot.top, behavior: "instant" });
+      const scroller = link.closest(".boss-forms__scroll");
+      if (scroller && Number.isFinite(spot.left)) scroller.scrollLeft = spot.left;
+      restoreControl(link, spot.top);
       return;
     }
   }
   if (expanded) {
     const target = body.querySelector<HTMLButtonElement>('button[aria-expanded="true"]');
     target?.focus({ preventScroll: true });
-    target?.closest("tr")?.scrollIntoView?.({ block: "start" });
+    target?.closest("tr")?.scrollIntoView?.({ block: "start", behavior: "instant" });
   }
 }

@@ -196,6 +196,25 @@ it("handles keyboard cancellation, IME and disposal without applying a pending c
   expect(library.list(base)).toEqual([blade]);
 });
 
+it("reports the total restored across retries and does not erase a changed bookmark", () => {
+  library.set(base, blade, true);
+  library.set(base, npc, true);
+  library.set(mod, blade, true);
+  mount();
+  selectAll();
+  action("done").click();
+  action("confirm").click();
+  library.set(base, { ...npc, note: "已更新" }, true);
+  vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw new Error("blocked"); });
+  action("undo").click();
+  expect(action("undo").textContent).toBe("重试撤销");
+  expect(node(".saved-changes").textContent).toContain("已恢复 1 条进度");
+  action("undo").click();
+  expect(node(".saved-changes").textContent).toBe("已恢复 2 条进度 · 已变更或移除，跳过 1 条");
+  expect(library.list(base)).toContainEqual({ ...npc, note: "已更新" });
+  expect(library.list(mod)).toEqual([blade]);
+});
+
 it("keeps failed changes untouched, retries undo, and never rewrites an old untyped label on restore", () => {
   const key = "elden-rag:saved:v1:eldenring:entry:" + blade.id;
   localStorage.setItem(key, "旧名");

@@ -174,7 +174,9 @@ export function followAtlasLink(
     ...(route.kind === "topic" && home && !sameScope && home.selection === destination.selection
       && home.ids.includes(home.owner) ? { homeOwner: home.owner } : {}),
     ...(route.kind === "topic" && sameScope && (/^#\/(entry\/|(?:home|search)(?:\?|$))/.test(location.hash)
-        || /^#\/topic\/collections(?:\?|$)/.test(location.hash) && link.hasAttribute("data-topic-key"))
+        || /^#\/topic\/collections(?:\?|$)/.test(location.hash) && link.hasAttribute("data-topic-key")
+        || /^#\/topic\/quest-choices(?:\?|$)/.test(location.hash) && link.closest(".quest-tabs")
+        || /^#\/saved(?:\?|$)/.test(location.hash) && link.matches(".collection-journal__link"))
       ? { topicFrom: location.hash } : {}),
     ...(route.kind === "entry" && sameScope && location.hash.startsWith("#/entry/")
       ? { entryFrom: location.hash, ...(section && ["skill", "skill_links", "mentions", "cookbook", "crafting-links"].includes(section)
@@ -186,7 +188,8 @@ export function followAtlasLink(
     ...(keepOrigin ? { atlasOrigin: origin } : {}),
     ...(route.kind === "entry" ? { p10EntryDataset: destination.owner } : {}),
   };
-  if (promoting || fromLookup) history.replaceState(state, "", target.href);
+  // Returning to a registered reading table must not push a new sheet over the forward entry.
+  if (promoting || (fromLookup && !departure)) history.replaceState(state, "", target.href);
   else history.pushState(state, "", target.href);
   departure?.(state.p10Navigation);
   // Avoid forcing layout of a freshly mounted page when already at the top.

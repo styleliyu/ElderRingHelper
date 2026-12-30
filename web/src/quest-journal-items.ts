@@ -221,6 +221,7 @@ export function showJournalItems(view: Review, groups: Groups) {
   const rows = new Map<JournalStep, HTMLElement>();
   const focus = view.steps.find(step => view.reviewLinks.get(step) === document.activeElement);
   const choosing = previous === document.activeElement;
+  const top = choosing || focus ? document.activeElement?.getBoundingClientRect().top : undefined;
   for (const step of view.steps) {
     const group = groups.get(step);
     const link = group ? view.reviewLink(step) : view.reviewLinks.get(step) ?? view.reviewLink(step);
@@ -233,7 +234,7 @@ export function showJournalItems(view: Review, groups: Groups) {
   function addFilter(key: string, label: string, steps: ReadonlySet<JournalStep>) {
     if (!steps.size) return;
     filters.set(key, steps);
-    filter.add(new Option(label + " " + steps.size, key));
+    filter.add(new Option(label, key));
   }
   const others = new Set(view.steps.filter(step => view.plan.other.has(step.id) || view.plan.unresolved.has(step.id)));
   const itemSteps = new Set(groups.keys());
@@ -256,17 +257,24 @@ export function showJournalItems(view: Review, groups: Groups) {
   if (groups.size) tools.append(element("small", "muted", t(
     "勾选只记进度，物品请在游戏内确认。", "Checks track steps only. Confirm items in game.",
   )));
-  const parts = [];
-  if (view.unchecked.size) parts.push(t(`未勾 ${view.unchecked.size} 步`, `${view.unchecked.size} unchecked`));
-  if (view.decisions.size) parts.push(t(`选择与提醒 ${view.decisions.size} 处`, `${view.decisions.size} decisions and alerts`));
-  if (groups.size) parts.push(t(`物品线索 ${groups.size} 步`, `${groups.size} item steps`));
-  summary.textContent = parts.join(" · ") || "回看步骤";
-  list.replaceChildren(...rows.values());
-  if (existing) oldTools?.replaceWith(tools);
-  else {
+  summary.textContent = t("回看步骤", "Review steps")
+    + (view.unchecked.size ? t(` · 未勾 ${view.unchecked.size} 步`, ` · ${view.unchecked.size} unchecked`) : "");
+  if (existing) {
+    // Moving every existing link through a fragment briefly empties the list and clamps scrollY.
+    view.steps.forEach((step, i) => {
+      if (groups.has(step)) list.children[i]?.replaceWith(rows.get(step)!);
+    });
+    oldTools?.replaceWith(tools);
+  } else {
+    list.append(...rows.values());
     panel.append(summary, tools, list);
     view.body.append(panel);
   }
-  if (choosing) filter.focus({ preventScroll: true });
-  else if (focus) view.reviewLinks.get(focus)?.focus({ preventScroll: true });
+  const target = choosing ? filter : focus && view.reviewLinks.get(focus);
+  if (target) {
+    target.focus({ preventScroll: true });
+    if (top !== undefined && top >= 0 && top < innerHeight) {
+      window.scrollBy({ top: target.getBoundingClientRect().top - top, behavior: "instant" });
+    }
+  }
 }

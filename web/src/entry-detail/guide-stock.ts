@@ -181,6 +181,7 @@ export function guideStock(
   const footer = node("div", "footer");
   const status = node("strong", "total");
   status.setAttribute("role", "status");
+  status.tabIndex = -1;
   const clear = action(t("清空数量", "Clear quantities"), () => 0);
   footer.append(status, clear);
   element.append(footer);
@@ -193,6 +194,7 @@ export function guideStock(
       "请输入 0 或正整数，且不超过限购量。", "Enter whole quantities within the stock limits.",
     );
     preview.textContent = total === 0 ? "" : status.textContent;
+    if (valid && !total && document.activeElement === clear) status.focus({ preventScroll: true });
     clear.disabled = valid && total === 0;
     if (save && valid) {
       const stored = session?.save(controls.map(control => Number(control.input.value)));

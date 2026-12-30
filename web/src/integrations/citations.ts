@@ -66,7 +66,7 @@ export function bindCitationLinks(
         const label = localizedName(summary.name_zh, summary.name_en, "", "");
         link.textContent = [t("打开词条", "Open entry"), label].filter(Boolean).join(" · ") + " ↗";
         link.title = t("在新标签页打开，保留当前对话", "Open in a new tab to keep this conversation");
-        entry.append(link);
+        entry.insertBefore(link, entry.querySelector("p"));
         linked += 1;
       }
       note.textContent = linked

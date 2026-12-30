@@ -8,6 +8,7 @@
 .mod-replacements th:first-child { width: 6rem; }
 .mod-replacements td:first-child { font-size: .88rem; color: var(--color-muted); }
 .mod-replacements :is(th,td):last-child { width: 4.5rem; text-align: center; }
+.mod-replacements__entry:hover { text-decoration: underline; text-underline-offset: .22em; }
 .mod-replacements__entry {
   display: grid;
   grid-template-columns: 2.25rem 1fr;
@@ -29,5 +30,10 @@
   .mod-replacements :is(th, td):first-child { display: none; }
   .mod-replacements :is(th, td):last-child { width: 3.25rem; }
   .mod-replacements__compact-kind { display: block; font-size: .8rem; }
-  .mod-replacements__entry { grid-template-columns: 1.6rem 1fr; gap: .35rem; font-size: .92rem; }
+  .mod-replacements__entry { grid-template-columns: 1.6rem minmax(0, 1fr); gap: .35rem; font-size: .92rem; }
+}
+@container (max-width: 22rem) {
+  .mod-replacements td:not(:last-child) { vertical-align: top; }
+  .mod-replacements__entry { grid-template-columns: 1fr; gap: .15rem; text-wrap: pretty; }
+  .mod-replacements__icon { inline-size: 1.6rem; }
 }

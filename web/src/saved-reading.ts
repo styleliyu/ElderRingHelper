@@ -1,23 +1,21 @@
-import { ApiClientError, type ApiClient } from "./api/client";
+import { type ApiClient } from "./api/client";
 import type { DatasetChoice, EntrySummaryItem } from "./api/types";
 import { datasetIds, datasetShortName } from "./dataset-selection";
-import { button, element } from "./dom";
-import { entryTypeLabel } from "./entry-detail/entry-controls";
+import { readingPicker } from "./reading-picker";
 import {
-  bounded, fetchDetail, readingPairTitle, readingSide, requestHomeReadingPair, sameEdition, type ReadingPair,
+  fetchDetail, readingPairTitle, readingSide, requestHomeReadingPair, sameEdition, type ReadingPair,
 } from "./entry-detail/reading-pairs";
 import { internalGuideText } from "./entry-detail/source-links";
 import {
   detailHash, parseDetailState, serializeDetailState, toDetailRequestQuery, validateDetailState,
 } from "./entry-detail/state";
-import { displayEntryNames, t } from "./i18n";
+import { displayEntryNames } from "./i18n";
 import { resolveRoute, selectionHref } from "./router";
 import type { SavedLibrary } from "./saved";
 import type { SavedDatasets } from "./saved-context";
 import type { SavedRow } from "./saved-row";
 import { ownsEntry } from "./search/multi-icon-source";
 import { playerName } from "./search/player-display";
-import "./saved-reading.css";
 
 interface SavedReadingOptions {
   api?: Partial<Pick<ApiClient, "datasetId">>;
@@ -123,22 +121,7 @@ export function mountSavedReading(heading: HTMLElement, options: SavedReadingOpt
     || signal.aborted) return { summary() {}, refresh() {} };
   const owner = api.datasetId;
   const confirmed = new WeakMap<SavedRow, Article>();
-  const unavailable = new WeakSet<Article>();
   const changedBooks = new Set<string>();
-  const root = element("details", "saved-reading");
-  root.hidden = true;
-  const fields = element("div", "saved-reading__fields");
-  const left = element("select"), right = element("select");
-  left.setAttribute("aria-label", t("左侧收藏词条", "Left saved entry"));
-  right.setAttribute("aria-label", t("右侧收藏词条", "Right saved entry"));
-  const open = button(t("并读所选", "Read together"), undefined, "button button--secondary");
-  open.disabled = true;
-  const hint = t("从两个资料库各选一条，仅本次并读。", "Choose one entry from each of two libraries for this reading.");
-  const status = element("small", "muted", hint);
-  status.setAttribute("role", "status");
-  fields.append(left, right, open);
-  root.append(element("summary", "", t("跨库并读", "Read across libraries")), fields, status);
-  heading.after(root);
 
   function summary(record: SavedRow, item: EntrySummaryItem) {
     confirmed.delete(record);
@@ -164,7 +147,7 @@ export function mountSavedReading(heading: HTMLElement, options: SavedReadingOpt
     const registry = choices();
     return records.flatMap(record => {
       const article = confirmed.get(record);
-      if (!article || unavailable.has(article) || changedBooks.has(article.owner)
+      if (!article || changedBooks.has(article.owner)
         || record.item.kind !== "entry" || record.owner !== article.owner || record.item.id !== article.id
         || !record.available || record.filterType !== article.type || !article.link.isConnected
         || article.link.href !== article.href || !record.row.contains(article.link)
@@ -174,110 +157,24 @@ export function mountSavedReading(heading: HTMLElement, options: SavedReadingOpt
     });
   }
 
-  let rows: Article[] = [];
-  let active: AbortController | undefined;
-  let failed = false;
-  const chosen = (field: HTMLSelectElement) => rows[field.selectedIndex - 1];
-  function controls() {
-    const a = chosen(left), b = chosen(right);
-    for (const [field, other] of [[left, b], [right, a]] as const) {
-      for (const option of field.options) {
-        option.disabled = !!other && rows[option.index - 1]?.owner === other.owner;
-      }
-    }
-    open.disabled = !!active || !a || !b || a.owner === b.owner;
-  }
-  function cancel() {
-    active?.abort();
-    active = undefined;
-    failed = false;
-    status.textContent = hint;
-    controls();
-  }
-  function refresh() {
-    const next = visible();
-    fields.hidden = new Set(next.map(item => item.owner)).size < 2;
-    root.hidden = fields.hidden && !(failed && root.open);
-    if (root.hidden) root.open = false;
-    if (!root.open || fields.hidden) next.length = 0;
-    if (next.length === rows.length && next.every((item, i) => item === rows[i])) return;
-    const a = chosen(left), b = chosen(right);
-    rows = next;
-    const positions = new Map<string, number>();
-    const labels = rows.map(item => {
-      const n = (positions.get(item.owner) ?? 0) + 1;
-      positions.set(item.owner, n);
-      return [item.library, n + ". " + item.title, entryTypeLabel(item.type)].join(" · ");
-    });
-    for (const [field, previous] of [[left, a], [right, b]] as const) {
-      field.replaceChildren(new Option(field.getAttribute("aria-label")!, ""));
-      rows.forEach((item, i) => field.append(new Option(labels[i]!, String(i + 1), false, item === previous)));
-    }
-    if (a !== chosen(left) || b !== chosen(right)) cancel();
-    else controls();
-  }
-
-  open.onclick = async () => {
-    refresh();
-    const a = chosen(left), b = chosen(right);
-    if (active || !root.open || !a || !b || a.owner === b.owner) return;
-    const request = new AbortController();
-    active = request;
-    controls();
-    status.textContent = t("正在检查词条…", "Checking both entries…");
-    const valid = () => {
-      refresh();
-      return active === request && root.open && chosen(left) === a && chosen(right) === b;
-    };
-    const verify = async (): Promise<ReadingPair> => {
-      const registry = await api.datasets(request.signal);
-      if (request.signal.aborted || !valid()) throw new Error("Selection changed");
-      const first = bookFor(registry.datasets, a.owner), second = bookFor(registry.datasets, b.owner);
-      if (!first || edition(first) !== a.edition) changedBooks.add(a.owner);
-      if (!second || edition(second) !== b.edition) changedBooks.add(b.owner);
-      if (!first || !second || changedBooks.has(a.owner) || changedBooks.has(b.owner)) throw new Error("Edition changed");
-      const check = async (book: DatasetChoice, article: Article) => {
-        try { return await verifyArticle(api, book, article, request.signal); }
-        catch (error) {
-          if (!request.signal.aborted && (!(error instanceof ApiClientError) || error.kind === "invalid-response"
-            || [401, 403, 404, 410].includes(error.status ?? 0))) unavailable.add(article);
-          throw error;
-        }
-      };
-      return Promise.all([check(first, a), check(second, b)]);
-    };
-    try {
-      const pair = await bounded(request, verify());
-      if (request.signal.aborted || !valid()) return;
-      const link = element("a");
-      link.hidden = true;
-      link.href = selectionHref(a.owner, ids, detailHash(a.id, parseDetailState(new URLSearchParams(pair[0].query))));
-      remember(a.link);
-      root.append(link);
-      try { handOff(api, library, pair, link); }
-      finally { link.remove(); }
-    } catch {
-      if (active !== request || !root.open || !live()) return;
-      failed = true;
-      left.selectedIndex = right.selectedIndex = 0;
-      status.textContent = t("无法确认这两个词条，请刷新后重选。", "Could not verify both entries. Refresh and choose again.");
-      refresh();
-    } finally {
-      request.abort();
-      if (active === request) {
-        active = undefined;
-        controls();
-      }
-    }
-  };
-  left.onchange = right.onchange = cancel;
-  root.ontoggle = () => {
-    if (!root.open) cancel();
-    refresh();
-  };
+  const { root, update: refresh, reset } = readingPicker<Article>({
+    api, source: "saved", current: live, visible, verify: verifyArticle,
+    label: item => [item.library, item.title],
+    book: (choices, item) => {
+      const book = bookFor(choices, item.owner);
+      if (book && edition(book) === item.edition) return book;
+      changedBooks.add(item.owner);
+    },
+    read: (pair, item, link) => {
+      link.href = selectionHref(item.owner, ids, detailHash(item.id, parseDetailState(new URLSearchParams(pair[0].query))));
+      remember(item.link);
+      handOff(api, library, pair, link);
+    },
+  });
+  heading.after(root);
   window.addEventListener("storage", refresh, { signal });
   signal.addEventListener("abort", () => {
-    cancel();
+    reset();
     root.remove();
   }, { once: true });
   return { summary, refresh };

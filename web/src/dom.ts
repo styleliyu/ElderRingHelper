@@ -14,6 +14,12 @@ export function componentElement(component: string) {
     element(tag, `${component}__${part}`, text);
 }
 
+export function statusElement<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string) {
+  const status = element(tag, className, text);
+  status.setAttribute("role", "status");
+  return status;
+}
+
 export function button(label: string, action?: () => void, className = "button button--quiet") {
   const control = element("button", className, label);
   control.type = "button";
@@ -25,6 +31,30 @@ export function textLink(href: string, text: string, className = "text-link") {
   const link = element("a", className, text);
   link.href = href;
   return link;
+}
+
+export function preserveTriggerPosition(trigger?: HTMLElement, visibleOnly = false) {
+  if (!trigger?.isConnected) return;
+  const before = trigger.getBoundingClientRect();
+  if (!before.height) return;
+  return () => {
+    const after = trigger.getBoundingClientRect();
+    if (!after.height) return;
+    const section = trigger.closest(".detail-section");
+    const minTop = (section && parseFloat(getComputedStyle(section).scrollMarginTop))
+      || trigger.closest(".app-shell")?.querySelector(".site-header")?.getBoundingClientRect().bottom || 0;
+    if (visibleOnly && (before.bottom <= minTop || before.top >= innerHeight)) return;
+    const top = Math.max(minTop, Math.min(before.top, window.innerHeight - after.height));
+    const shift = after.top - top;
+    if (Math.abs(shift) < 1) return;
+    const y = Math.max(0, window.scrollY + shift);
+    window.scrollTo({ top: y, behavior: "instant" });
+    return y - window.scrollY;
+  };
+}
+
+export function renderNow(render: () => void) {
+  render();
 }
 
 /** Touch browsers may hit-test the release coordinates again when they synthesize a click. */
@@ -48,12 +78,20 @@ export function deferWhilePressed(host: HTMLElement, signal: AbortSignal) {
   }, { signal });
   for (const type of ["click", "pointercancel", "blur"]) addEventListener(type, release, { signal });
   signal.addEventListener("abort", release);
+  function run(apply: () => void) {
+    if (signal.aborted) return;
+    if (press) pending.add(apply);
+    else apply();
+  }
   return {
     pressed: () => press?.target,
-    run(apply: () => void) {
-      if (signal.aborted) return;
-      if (press) pending.add(apply);
-      else apply();
-    },
+    run,
+    layout: (render: () => void) => run(() => {
+      const focus = document.activeElement;
+      const restore = focus instanceof HTMLElement && focus.matches("summary") && host.contains(focus)
+        ? preserveTriggerPosition(focus, true) : undefined;
+      render();
+      restore?.();
+    }),
   };
 }

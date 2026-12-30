@@ -1,35 +1,23 @@
+import { button, statusElement } from "./dom";
 import { t } from "./i18n";
 import type { SavedLibrary } from "./saved";
 import { BACKUP_LIMIT, BackupError, RECORD_LIMIT, confirmBackup, exportBackup, previewBackup, type SavedPlan } from "./saved-backup";
 import { savedSource, type SavedDatasets } from "./saved-context";
+import { download, downloadError, exportOption, skippedNotes } from "./saved-checklist";
 import { element } from "./saved-row";
 
 function action(className: string, label: string): HTMLButtonElement {
-  const button = element("button", "button " + className, label);
-  button.type = "button";
-  return button;
-}
-
-function downloadBackup(text: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: "application/json;charset=utf-8" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `elden-ring-saved-${new Date().toISOString().slice(0, 10)}.json`;
-  document.body.append(link);
-  try { link.click(); } finally {
-    link.remove();
-    URL.revokeObjectURL(url);
-  }
+  return button(label, undefined, "button " + className);
 }
 
 function errorText(error: unknown): string {
   if (error instanceof BackupError) {
-    if (error.code === "version") return t("此备份版本暂不支持。请更新应用后重试。", "This backup version is unsupported. Update the app and try again.");
+    if (error.code === "version") return t("备份版本不兼容，请更新后重试。", "Unsupported backup version. Update and retry.");
     if (error.code === "count" || error.code === "size") {
       return t(`每份备份上限约 2 MB，最多 ${RECORD_LIMIT} 条记录。`, `Backups are limited to about 2 MB and ${RECORD_LIMIT} records.`);
     }
   }
-  return t("无法读取此文件。请选择从收藏页导出的备份。", "Could not read this file. Choose a backup exported from Saved.");
+  return t("无法读取文件，请选择收藏页导出的备份。", "Unreadable file. Choose a backup from Saved.");
 }
 
 function previewSources(additions: SavedPlan["additions"], registry?: SavedDatasets) {
@@ -46,28 +34,33 @@ function previewSources(additions: SavedPlan["additions"], registry?: SavedDatas
   if (local.length) list.append(element("p", "", local.join(" · ")));
   if (unavailable.length) {
     const details = element("details", "saved-backup__other-sources");
-    const n = unavailable.length;
     const label = registry
-      ? t(`暂不可用的资料库（${n}），仍可导入收藏`, `Saves from unavailable libraries (${n}) can still be imported`)
-      : t(`查看尚未核对的资料库（${n}）`, `View unverified libraries (${n})`);
+      ? t("暂不可用的资料库，仍可导入收藏", "Saves from unavailable libraries can still be imported")
+      : t("查看尚未核对的资料库", "View unverified libraries");
     details.append(element("summary", "", label), element("p", "", unavailable.join(" · ")));
     list.append(details);
   }
   return list;
 }
 
+function previewCounts(plan: SavedPlan | NonNullable<SavedPlan["presets"]>) {
+  const presets = "conflicts" in plan;
+  const count = (n: number, zh: string, en: string) => n && t(`${zh} ${n} ${presets ? "个" : "条"}`, n + " " + en);
+  return [count(plan.additions.length, "新增", "new"), count(plan.duplicates, "重复", "duplicate"),
+    presets && count(plan.conflicts, "同名冲突", "name conflicts"), count(plan.skipped, "跳过", "skipped")]
+    .filter(Boolean).join(" · ");
+}
+
 function previewPresets(plan: NonNullable<SavedPlan["presets"]>, registry?: SavedDatasets) {
-  const { additions, duplicates, conflicts, skipped } = plan;
+  const { additions, conflicts } = plan;
   const info = element("div", "saved-backup__preset-preview");
-  info.append(element("p", "", t(
-    `常用组合 · 新增 ${additions.length} 个 · 重复 ${duplicates} 个 · 同名冲突 ${conflicts} 个 · 跳过 ${skipped} 个`,
-    `Presets · ${additions.length} new · ${duplicates} duplicate · ${conflicts} name conflicts · ${skipped} skipped`,
-  )));
+  const summary = previewCounts(plan);
+  if (summary) info.append(element("p", "", t("常用组合 · ", "Presets · ") + summary));
   if (plan.blocked) info.append(element("p", "muted", t(
-    "无法完整读取或保存本机组合，本次只导入收藏。", "Local presets are unavailable or damaged. Only saved items can be imported.",
+    "本机组合不可用，本次只导入收藏。", "Local presets unavailable. Only saves can be imported.",
   )));
   if (conflicts) info.append(element("p", "muted", t(
-    "同名组合的资料库或顺序不同时，保留本机版本。", "Existing presets win if the same name has a different list or order.",
+    "同名组合的资料库或顺序不同时，保留本机版本。", "Conflicts in library lists or order keep the local preset.",
   )));
   if (!additions.length) return info;
   const details = element("details", "saved-backup__other-sources");
@@ -95,73 +88,71 @@ export function backupPanel(
   const summary = element("summary", "saved-backup__summary", t("备份与导入", "Backup & import"));
   const body = element("div", "saved-backup__body");
   const help = element("p", "muted", t(
-    "备份含所有资料库的收藏、进度、筛选和搜索词。笔记与常用组合需另选。",
-    "Back up saves, progress and filters from all libraries locally. Search terms are included. Notes and presets are optional.",
+    "备份所有资料库的收藏、进度、筛选和搜索词。",
+    "Includes saves, progress, filters and search terms from all libraries.",
   ));
   const controls = element("div", "saved-backup__controls");
-  const notes = element("label", "saved-backup__notes");
-  const includeNotes = element("input", "saved-backup__include-notes");
-  includeNotes.type = "checkbox";
-  includeNotes.autocomplete = "off";
-  notes.append(includeNotes, t("本次导出笔记", "Include notes this time"));
-  const presets = element("label", "saved-backup__notes saved-backup__presets");
-  const includePresets = element("input", "saved-backup__include-presets");
-  includePresets.type = "checkbox";
-  includePresets.autocomplete = "off";
-  presets.append(includePresets, t("本次导出常用组合及名称", "Include presets and names this time"));
-  panel.addEventListener("toggle", () => {
-    if (!panel.open) includePresets.checked = includeNotes.checked = false;
-  }, { signal });
+  const [notes, includeNotes] = exportOption("backup", t("本次导出笔记", "Include notes this time"));
+  const [presets, includePresets] = exportOption("backup", t("本次导出常用组合及名称", "Include presets and names this time"), "presets");
   const save = action("button--secondary saved-backup__export", t("导出备份", "Export backup"));
   const pick = element("input", "saved-backup__file");
   pick.type = "file";
   pick.accept = ".json,application/json";
   pick.hidden = true;
   const upload = action("button--quiet saved-backup__import", t("选择备份文件", "Choose backup"));
-  const limit = element("small", "muted", t(
-    `支持旧版备份 · 上限约 2 MB，最多 ${RECORD_LIMIT} 条记录`,
-    `Older backups supported · About 2 MB and up to ${RECORD_LIMIT} records per file`,
-  ));
-  controls.append(notes, presets, save, upload, pick, limit);
-  const status = element("p", "saved-backup__status");
-  status.setAttribute("role", "status");
+  controls.append(notes, presets, save, upload, pick);
+  const status = statusElement("p", "saved-backup__status");
   const preview = element("div", "saved-backup__preview");
-  const receipt = element("div", "saved-backup__receipt");
-  receipt.setAttribute("role", "status");
+  const receipt = statusElement("div", "saved-backup__receipt");
   body.append(help, controls, status, preview, receipt);
   panel.append(summary, body);
   let generation = 0;
+  let reading = false;
 
   function reset(): number {
+    reading = false;
     preview.replaceChildren();
     status.textContent = "";
     pick.value = "";
     return ++generation;
   }
 
+  panel.addEventListener("toggle", () => {
+    if (panel.open) return;
+    includeNotes.checked = includePresets.checked = false;
+    reset();
+  }, { signal });
+  panel.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || (!reading && !preview.childElementCount)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    reset();
+    upload.focus();
+  }, { signal });
+
   save.onclick = () => {
     reset();
     try {
-      const { text, count, skipped, omittedNotes, presetCount, omittedPresets, presetsLimited } =
+      const { text, count, skipped, omittedNotes, limited, presetCount, omittedPresets, presetsLimited } =
         exportBackup(library, includeNotes.checked, includePresets.checked);
-      if (count || presetCount) downloadBackup(text);
-      const message = presetCount ? t(`已导出 ${count} 条记录和 ${presetCount} 个组合。`,
-        `Exported ${count} saved items and ${presetCount} presets.`)
-        : count ? t(`已导出 ${count} 条记录。`, `Exported ${count} items.`)
-        : t("暂无可导出的收藏。", "No saved items to export.");
+      if (count || presetCount) download(text, "saved");
+      const totals = [count && t(count + " 条记录", count + " items"),
+        presetCount && t(presetCount + " 个组合", presetCount + " presets")].filter(Boolean).join(t("和", " and "));
+      const message = totals ? t(`已导出 ${totals}。`, `Exported ${totals}.`)
+        : limited ? "" : t("暂无可导出的收藏。", "No saved items to export.");
       status.textContent = message + (skipped
         ? t(`跳过 ${skipped} 条无效或重复记录。`, ` Skipped ${skipped} invalid or duplicate items.`) : "");
-      if (omittedNotes) status.append(t(`${omittedNotes} 条笔记含链接、路径或受限字符，未写入文件。`,
-        ` ${omittedNotes} notes with links, paths or restricted content were omitted.`));
+      if (limited) status.append(t("有收藏无法读取，请重试。", " Some saves could not be read. Retry the export."));
+      if (omittedNotes) status.append(skippedNotes(omittedNotes));
       if (omittedPresets) status.append(t(`跳过 ${omittedPresets} 个无效、重复或含受限内容的组合。`,
         ` Skipped ${omittedPresets} invalid, duplicate or restricted presets.`));
       if (presetsLimited) status.append(t("部分组合无法读取，只导出可用的组合。",
         " Preset storage is unavailable or damaged. Only readable presets were included."));
     } catch (error) {
-      status.textContent = error instanceof BackupError ? errorText(error)
-        : t("导出失败，请检查浏览器是否允许下载。", "Export failed. Check whether your browser allows downloads.");
+      status.textContent = error instanceof BackupError ? errorText(error) : downloadError();
     } finally {
       includeNotes.checked = includePresets.checked = false;
+      status.scrollIntoView?.({ block: "nearest" });
     }
   };
 
@@ -188,14 +179,19 @@ export function backupPanel(
     if (result.changedPresets) report.append(t(`另有 ${result.changedPresets} 个组合已变更，保留本机版本。`,
       ` Kept ${result.changedPresets} presets changed since the preview.`));
     receipt.replaceChildren(report, undo);
+    let removed = 0, edited = 0;
     undo.onclick = () => {
       if (signal.aborted) return;
       reset();
-      const { removed, remaining, changed: edited } = result.undo();
-      if (removed) changed();
+      const attempt = result.undo();
+      const { remaining } = attempt;
+      removed += attempt.removed;
+      edited += attempt.changed;
+      if (attempt.removed || attempt.changed) changed();
       if (remaining) {
-        report.textContent = t(`还有 ${remaining} 条无法撤销，请检查浏览器存储权限后重试。`,
-          `Could not undo ${remaining} additions. Check storage permissions and retry.`);
+        undo.textContent = t("重试撤销", "Retry undo");
+        report.textContent = t(`还有 ${remaining} 条无法撤销，请检查存储权限。`,
+          `Could not undo ${remaining} additions. Check storage permissions.`);
       } else {
         receipt.textContent = t(`已撤销 ${removed} 条新增。`, `Undid ${removed} additions.`)
           + (edited ? t(`另有 ${edited} 条已更改，未撤销。`, ` Left ${edited} changed items untouched.`) : "");
@@ -206,18 +202,20 @@ export function backupPanel(
   }
 
   function review(plan: SavedPlan, step: number): void {
-    const { additions, skipped, duplicates } = plan;
-    status.textContent = t(`新增 ${additions.length} 条 · 重复 ${duplicates} 条 · 跳过 ${skipped} 条`,
-      `${additions.length} new · ${duplicates} duplicate · ${skipped} skipped`);
+    const { additions, skipped } = plan;
+    status.textContent = previewCounts(plan);
     if (skipped) preview.append(element("p", "muted", t(
       "已跳过格式不符或包含无效链接的记录。", "Skipped invalid records or unsupported links.",
     )));
     if (plan.presets) preview.append(previewPresets(plan.presets, datasets()));
     const total = additions.length + (plan.presets?.additions.length ?? 0);
-    if (!total) return;
+    if (!total) {
+      if (!status.textContent && !preview.textContent) status.textContent = t("没有可导入的记录。", "No items to import.");
+      return;
+    }
     const list = previewSources(additions, datasets());
     const note = element("p", "muted", t(
-      "只添加新记录，保留已有收藏、进度、笔记和组合。", "Only new items are added. Current saves, progress, notes and presets are kept.",
+      "只添加新记录，保留已有收藏、进度、笔记和组合。", "Existing saves, progress, notes and presets are kept.",
     ));
     const notesCount = additions.filter(({ item }) => item.note).length;
     if (notesCount) note.append(t(`其中 ${notesCount} 条含笔记。`, ` Includes ${notesCount} notes.`));
@@ -228,6 +226,7 @@ export function backupPanel(
     const buttons = element("div", "saved-backup__controls");
     buttons.append(add, cancel);
     preview.append(list, note, buttons);
+    if (document.activeElement === upload) preview.scrollIntoView?.({ block: "nearest" });
   }
 
   upload.onclick = () => pick.click();
@@ -238,6 +237,7 @@ export function backupPanel(
     try {
       if (file.size > BACKUP_LIMIT) throw new BackupError("size");
       if (!/\.json$/i.test(file.name)) throw new BackupError("format");
+      reading = true;
       status.textContent = t("正在读取备份…", "Reading backup…");
       const bytes = await file.arrayBuffer();
       if (signal.aborted || generation !== step) return;
@@ -245,6 +245,8 @@ export function backupPanel(
       review(previewBackup(text, library), step);
     } catch (error) {
       if (!signal.aborted && generation === step) status.textContent = errorText(error);
+    } finally {
+      if (generation === step) reading = false;
     }
   };
   return panel;

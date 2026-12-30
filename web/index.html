@@ -5,6 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark light" />
     <meta name="theme-color" content="#121210" />
+    <script>
+      try {
+        const theme = JSON.parse(localStorage.getItem("elden-rag:preferences:v1"))?.theme;
+        if (theme === "light" || (theme === "system" && matchMedia("(prefers-color-scheme: light)").matches))
+          document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
@@ -48,7 +55,7 @@
   <body>
     <a class="skip-link" href="#main-content">跳到主要内容</a>
     <div id="app">
-      <main id="main-content" style="max-width:760px;margin:2rem auto;padding:0 1rem;font-family:system-ui,sans-serif;line-height:1.7;">
+      <main id="main-content" class="startup-help" style="max-width:760px;margin:auto;padding:2rem 1rem;font-family:system-ui,sans-serif;line-height:1.7;">
         <h1>交界地手记 · ElderRingHelper</h1>
         <p>若页面迟迟没有打开，请刷新本页或先查阅词条目录。</p>
         <p lang="en">If the page takes too long to open, reload it or browse the directory.</p>

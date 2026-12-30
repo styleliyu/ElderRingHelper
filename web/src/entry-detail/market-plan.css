@@ -7,7 +7,7 @@
   color: var(--color-ink);
   overflow-wrap: anywhere;
 }
-.market-plan [hidden], .market-plan p:empty { display: none; }
+.market-plan p:empty { display: none; }
 .market-plan__bar, .market-plan__toolbar, .market-plan__heading, .market-plan__line {
   display: flex;
   align-items: center;
@@ -45,8 +45,6 @@
 .market-plan__toggle[aria-expanded=true]::after { transform: translateY(.2rem) rotate(-135deg); }
 .market-plan button:enabled:hover { background: var(--color-accent-soft); border-color: var(--color-line-strong); }
 .market-plan button:disabled { color: var(--color-muted); cursor: default; }
-.market-plan :is(button, input, textarea, a) { scroll-margin-block: 4.6rem 1rem; }
-.market-plan :focus-visible { outline: 2px solid var(--color-accent-strong); outline-offset: 2px; }
 .market-plan__body {
   margin-block: .6rem;
   padding-block: .7rem;

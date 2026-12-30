@@ -3,7 +3,6 @@
   gap: .22rem .35rem;
 }
 .dataset-presets__row .dataset-presets__use { min-width: 0; }
-.dataset-presets__panel .dataset-presets__row[hidden] { display: none; }
 .dataset-presets__search:not([hidden]) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

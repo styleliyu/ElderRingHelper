@@ -1,11 +1,11 @@
 import type { ApiClient } from "../api/client";
-import type { DatasetChoice, EntryDetailResponse, EntrySummaryItem } from "../api/types";
+import type { DatasetChoice, EntryDetailResponse } from "../api/types";
 import { datasetRelease, isNameOnlyCatalog } from "../dataset-selection";
-import { element, textLink } from "../dom";
-import { displayEntryNames, t } from "../i18n";
-import { mechanicNoteQuery, modMechanicNote, modMechanicRows, ownsModMechanic, type MechanicPage } from "../mod-mechanics";
+import { button, element, textLink, statusElement } from "../dom";
+import { t } from "../i18n";
+import { mechanicTopic } from "../mod-mechanic-topics";
+import { mechanicDirectory, mechanicEdition, mechanicNoteQuery, modMechanicNote, ownsModMechanic } from "../mod-mechanics";
 import { entryHash } from "../router";
-import { playerName } from "../search/player-display";
 import "./mod-rules.css";
 
 interface Options {
@@ -17,69 +17,40 @@ interface Options {
 }
 
 // A shared topic orders reading suggestions only. The target supplies its own conditions.
-const topics: [RegExp, string, string][] = [
-  [/质变|砥石|词缀/, "质变与词缀", "Affinities"],
-  [/弹反|弹刀|格挡|防御|反击|枪反|处决/, "防御与反击", "Defense and counters"],
-  [/形态|握法|变形|化身|仿身|切换/, "形态切换", "Forms"],
-  [/按键|操作|输入|连击|连段|闪避|滑步|滑铲|翻滚|动作|重击|取消/, "操作与连段", "Controls and combos"],
-  [/首领|头目|Boss|再战|连战|复活/i, "首领挑战", "Boss encounters"],
-  [/法术|施法|触媒|附魔|流派|专注值|回蓝/, "施法与消耗", "Casting and costs"],
-  [/召唤|骨灰|灵体/, "召唤", "Summoning"],
-  [/异常|冻伤|中毒|出血|发狂/, "异常状态", "Status effects"],
-  [/职业|出身|初始|开局|解锁|成长/, "开局与成长", "Starting out"],
-  [/强化|锻造|武器|防具|护符|装备|补正/, "装备与强化", "Equipment and upgrades"],
-  [/商店|商人|交易|购买|兑换|制作|精炼/, "交易与制作", "Trade and crafting"],
-  [/主线|支线|进度|路线|进入|传送|赐福|搜集/, "探索与进度", "Exploration"],
-  [/难度|周目|联机|在线/, "难度与联机", "Difficulty and co-op"],
+const topics = [
+  /质变|砥石|词缀/,
+  /弹反|弹刀|格挡|防御|反击|枪反|处决/,
+  /形态|握法|变形|双持|切换/,
+  /按键|输入|连击|连段|重击|取消/,
+  /闪避|滑步|滑铲|翻滚/,
+  /首领|头目|Boss|再战|连战|复活/i,
+  /附魔/,
+  /法术|施法|触媒|回蓝/,
+  /召唤|骨灰|灵体/,
+  /异常状态|冻伤|中毒|出血|发狂/,
+  /职业|出身|初始|开局/,
+  /强化|锻造|补正/,
+  /商店|商人|交易|购买/,
+  /制作|精炼/,
+  /主线|支线|进度|路线|传送|赐福|搜集/,
+  /难度|周目/,
+  /联机|在线/,
 ];
 
-function group(source: EntrySummaryItem, target: EntrySummaryItem) {
-  if (source.subcategory && !["mod_guide", "unknown"].includes(source.subcategory)
-    && source.subcategory === target.subcategory) {
-    return { priority: 0, label: t("同类机制", "Same category") };
-  }
-  for (const [key, label] of [
-    ["combat", t("战斗机制", "Combat")],
-    ["progression", t("成长与进度", "Progression")],
-    ["world", t("世界与探索", "Exploration")],
-  ] as const) {
-    if (source.subcategory?.split("_").includes(key) && target.subcategory?.split("_").includes(key)) {
-      return { priority: 1, label };
-    }
-  }
-  const topic = topics.find(([pattern]) => pattern.test(source.name_zh ?? "") && pattern.test(target.name_zh ?? ""));
-  if (topic) return { priority: 2, label: t("同主题 · " + topic[1], "Topic · " + topic[2]) };
-  return { priority: 3, label: t("其他机制", "Other mechanics") };
-}
-
-async function mechanismIndex({ api, book, detail, signal }: Options) {
-  const ids = new Set<string>();
-  let total: number | undefined;
-  // The current guides include a mechanics directory larger than the catalogue's 100-row page.
-  for (let offset = 0; offset < 200; offset += 100) {
-    if (signal.aborted || api.datasetId !== book.id) return;
-    const page = await api.catalog<MechanicPage>({ types: ["mechanic"], scope: "all", offset, limit: 100 }, signal);
-    if (page.build_id !== detail.build_id || (page.dataset_id !== undefined && page.dataset_id !== book.id)
-      || page.offset !== offset || !Array.isArray(page.items) || !Number.isSafeInteger(page.total)
-      || page.total < 2 || (total !== undefined && total !== page.total)) return;
-    total = page.total;
-    for (const item of modMechanicRows(page, book.id)) ids.add(item.id);
-    if (offset + 100 >= total) break;
-  }
-  if (!ids.has(detail.entry.entity_id) || signal.aborted || api.datasetId !== book.id) return;
-  return api.entrySummaries([...ids], signal, detail.build_id);
+function priority(owner: string, left: string, right: string) {
+  const topic = topics.find(pattern => pattern.test(left) && pattern.test(right));
+  if (!topic) return;
+  const a = mechanicTopic(owner, left)?.labels, b = mechanicTopic(owner, right)?.labels;
+  if (a && b && !a.some(label => b.includes(label))) return;
+  return Number(!right.includes(left.match(topic)![0]));
 }
 
 function linkedHashes(content: HTMLElement, except?: HTMLElement) {
-  const hashes = new Set<string>();
+  const hashes = new Map<string, HTMLAnchorElement>();
   for (const link of content.querySelectorAll<HTMLAnchorElement>('a[href^="#/entry/"]')) {
-    if (!except?.contains(link)) hashes.add(link.hash.split("?")[0]!);
+    if (!except?.contains(link)) hashes.set(link.hash.split("?")[0]!, link);
   }
   return hashes;
-}
-
-function guideEdition(detail: EntryDetailResponse) {
-  return detail.mod_item?.facts.find(row => row.label_zh === "适用版本")?.value_zh.trim();
 }
 
 export async function mountModRules(options: Options): Promise<void> {
@@ -87,8 +58,9 @@ export async function mountModRules(options: Options): Promise<void> {
   const owner = book.id;
   const id = detail.entry.entity_id;
   const guide = owner.endsWith("-guide");
+  let stale = false;
   const release = datasetRelease(book);
-  const current = () => !signal.aborted && api.datasetId === owner && content.dataset.dataset === owner
+  const current = () => !stale && !signal.aborted && api.datasetId === owner && content.dataset.dataset === owner
     && book.available && book.id === owner && datasetRelease(book) === release && !isNameOnlyCatalog(book)
     && book.capabilities?.catalog !== false && book.capabilities?.detail !== false
     && (!book.release || (book.release.dataset === owner && book.release.game === "eldenring"));
@@ -98,56 +70,89 @@ export async function mountModRules(options: Options): Promise<void> {
     ? '.detail-sections > .guide-profile[data-section-kind="overview"]'
     : '.detail-sections > [data-section-kind="mechanic"]');
   if (!host || host.querySelector(".mod-rules")) return;
-  const entries = await mechanismIndex(options);
-  const source = entries?.get(id);
-  if (!current() || !entries || !source || source.entity_id !== id || source.entity_type !== "mechanic"
-    || source.subcategory !== detail.entry.subcategory || playerName(source.name_zh) !== playerName(detail.entry.name_zh)
-    || (guide && !source.mod_item)) return;
+  const saved = history.state?.reading;
+  const { index, nextPage } = mechanicDirectory({ api, book, signal, current, stale: () => { stale = true; } }, [owner]);
+  if (!await nextPage() || index.build !== detail.build_id || index.total < 2) return;
+  if (index.loaded < index.total && !await nextPage()) return;
+  const source = index.rows.find(item => item.id === id);
+  if (!current() || !source || source.subcategory !== detail.entry.subcategory || source.name !== detail.entry.name_zh) return;
 
-  const existing = linkedHashes(content);
+  const existing = new Set(linkedHashes(content).keys());
+  const edition = mechanicEdition(detail);
   for (const link of detail.guide_links ?? []) existing.add(entryHash(link.entity_id));
   for (const peer of detail.catalog_navigation?.peers ?? []) existing.add(entryHash(peer.id));
-  const candidates = [...entries.values()].filter(item => item.entity_type === "mechanic"
-    && item.entity_id !== id && ownsModMechanic(owner, item.entity_id) && !existing.has(entryHash(item.entity_id))
-    && playerName(item.name_zh) && (!guide || item.mod_item))
-    .map(item => ({ item, ...group(source, item) }))
-    .sort((a, b) => a.priority - b.priority);
-  const best = candidates.filter(candidate => candidate.priority < 3);
-  const choices = (best.length ? best : candidates).slice(0, 3);
-  const rows = await Promise.all(choices.map(async ({ item, label }) => {
-    const other = await api.entryDetail<EntryDetailResponse>(item.entity_id, mechanicNoteQuery(owner), signal)
-      .catch(() => undefined);
-    if (!current() || !other || other.status !== "found" || other.entry?.entity_id !== item.entity_id
-      || other.entry.subcategory !== item.subcategory || playerName(other.entry.name_zh) !== playerName(item.name_zh)
-      || other.build_id !== detail.build_id
-      || other.data_version !== detail.data_version || other.profile !== detail.profile) return;
-    if (guide && guideEdition(detail) !== guideEdition(other)) return;
-    const note = modMechanicNote(other, book, item.mod_item?.source_version);
-    const name = playerName(displayEntryNames(item.name_zh, item.name_en).primary);
-    if (!note || !name) return;
-    const row = element("li");
-    const link = textLink(entryHash(item.entity_id), name);
-    row.append(link, element("small", "muted", label));
-    const context = [guide && item.mod_item?.source_version ? note.source : "", note.condition].filter(Boolean);
-    if (context.length) row.append(element("p", undefined, context.join(" · ")));
-    return { row, hash: entryHash(item.entity_id) };
-  }));
+  const choices = index.rows.flatMap(item => {
+    const hash = entryHash(item.id);
+    if (item.id === id || existing.has(hash)) return [];
+    const preview = item.source?.label_zh === "适用版本" ? item.source.value_zh.trim() : item.edition;
+    if (guide && preview !== edition) return [];
+    const rank = priority(owner, source.name, item.name);
+    return rank === undefined ? [] : [{ item, hash, rank }];
+  }).sort((a, b) => a.rank - b.rank).slice(0, 3);
+  if (!choices.length) return;
   if (!current() || !content.contains(host) || host.querySelector(".mod-rules")) return;
-  const panel = element("div", "mod-rules");
+  const panel = element("details", "mod-rules");
   const list = element("ul");
-  panel.append(element("h3", undefined, t("本库延伸阅读", "Further reading")), list);
+  const summary = element("summary", undefined, t("本库延伸阅读", "Further reading"));
+  const status = statusElement("div", "muted");
+  panel.append(summary, list, status);
+  const rows = new Map<string, HTMLElement | null>();
+  let loading = false;
+  const retry = button(t("读取失败，重试", "Load failed. Retry"), () => {
+    summary.focus({ preventScroll: true });
+    void load();
+  });
   // Mention links may arrive after the article, including on a later page of incoming mentions.
   const refresh = () => {
     if (!current()) return;
     const linked = linkedHashes(content, panel);
-    const links = rows.flatMap(result => result && !linked.has(result.hash) ? [result.row] : []).slice(0, 2);
+    const available = choices.filter(({ hash }) => !linked.has(hash) && rows.get(hash) !== null);
+    const focused = document.activeElement;
+    const active = focused instanceof HTMLAnchorElement && list.contains(focused) ? focused : undefined;
+    panel.hidden = !available.length;
+    const links = available.flatMap(({ hash }) => rows.get(hash) ?? []).slice(0, 2);
+    if (!loading && panel.open && links.length < 2 && available.some(({ hash }) => !rows.has(hash))) {
+      if (!status.contains(retry)) status.replaceChildren(retry);
+    } else if (!loading) retry.remove();
     if (links.length === list.children.length && links.every((row, i) => row === list.children[i])) return;
     list.replaceChildren(...links);
-    panel.hidden = !links.length;
+    if (active) (active.isConnected ? active : linked.get(active.hash) ?? summary).focus();
   };
+  async function load() {
+    if (loading || !current() || !panel.open || panel.hidden) return;
+    const linked = linkedHashes(content, panel);
+    const pending = choices.filter(({ hash }) => !linked.has(hash) && !rows.has(hash));
+    if (!pending.length) return;
+    loading = true;
+    status.textContent = t("正在读取…", "Loading…");
+    await Promise.all(pending.map(async ({ item, hash }) => {
+      const other = await api.entryDetail<EntryDetailResponse>(item.id, mechanicNoteQuery(owner), signal)
+        .catch(() => undefined);
+      if (!current() || !other) return;
+      rows.set(hash, null);
+      if (other.status !== "found" || other.entry?.entity_id !== item.id || other.entry.name_zh !== item.name
+        || other.entry.subcategory !== item.subcategory || other.build_id !== detail.build_id
+        || other.data_version !== detail.data_version || other.profile !== detail.profile) return;
+      if (guide && edition !== mechanicEdition(other)) return;
+      const note = modMechanicNote(other, book, item.source);
+      if (!note) return;
+      const row = element("li");
+      row.append(textLink(hash, item.title));
+      const context = [note.condition, note.guideVersion].filter(Boolean);
+      if (context.length) row.append(element("p", undefined, context.join(" · ")));
+      rows.set(hash, row);
+    }));
+    if (!current() || !host?.contains(panel)) return;
+    loading = false;
+    status.replaceChildren();
+    refresh();
+  }
+  panel.ontoggle = load;
   refresh();
-  if (!list.childElementCount) return;
+  if (panel.hidden) return;
   host.insertBefore(panel, host.querySelector(":scope > .guide-sources"));
+  if (saved?.owner === owner && saved.entity === id && saved.build === detail.build_id
+    && choices.some(({ hash }) => hash === saved.focus)) panel.open = true;
   const observer = new MutationObserver(refresh);
   observer.observe(content, { childList: true, subtree: true });
   signal.addEventListener("abort", () => observer.disconnect(), { once: true });

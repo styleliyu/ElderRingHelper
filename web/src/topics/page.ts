@@ -8,12 +8,12 @@ import { topicTitle } from "../home/topics";
 import { isEn, t } from "../i18n";
 import { resolveRoute, topicHash, type TopicKey } from "../router";
 import { renderCollections } from "./collections";
-import { control, icon, node, paintIcons, showGroup } from "./details";
+import { control, icon, node, paintIcons, showGroup, watchSearch } from "./details";
 import { filterGroups, kindName, scopeName, topicGroups, type Topic } from "./index";
 import { markCurrent, plainClick, revealStart, topicActive, topicPosition } from "./position";
 import { mountQuestItems } from "./quest-items";
 import { readDirectory, type QuestDirectory } from "../api/quest-directory";
-import { directoryGroups, questTabs } from "./quest-directory";
+import { directoryGroups, questTab, questTabs } from "./quest-directory";
 import "./page.css";
 import "./tiles.css";
 
@@ -24,7 +24,7 @@ export interface TopicView {
   focus?: string;
   toolbar?: "language" | "library";
   expanded?: boolean;
-  filter?: { group: string; term: string; scope?: string; kind?: string; method?: string };
+  filter?: { group: string; term: string; scope?: string; kind?: string; method?: string; uncheckedOnly?: boolean };
   top?: number;
   y: number;
   offset: number;
@@ -68,7 +68,7 @@ function renderTopic(root: HTMLElement, data: Topic | QuestDirectory, options: T
   const scope = control("topic-scope", t("全部范围", "All regions"), groups.map(group => group.scope), scopeName, query.get("scope"));
   const kind = directory ? control("topic-kind", "全部步骤", ["warning", "exclusive", "failure"],
     key => key === "warning" ? "有提醒" : kindName(key), query.get("kind"))
-    : control("topic-kind", exchanges ? t("全部奖励类型", "All reward types") : t("全部分支类型", "All branch types"),
+    : control("topic-kind", exchanges ? t("全部奖励", "All reward types") : t("全部分支", "All branch types"),
     groups.flatMap(group => group.options.map(row => row.kind)), kindName, query.get("kind"));
   const clear = button(t("重置", "Reset"));
   filter.append(search, scope, kind, clear);
@@ -103,7 +103,7 @@ function renderTopic(root: HTMLElement, data: Topic | QuestDirectory, options: T
     disposeFeedback?.();
     previous.disabled = position <= 0;
     next.disabled = position + 1 >= rows.length;
-    controls.hidden = directory && rows.length <= 1;
+    controls.hidden = rows.length <= 1;
     sidebar.hidden = !row;
     count.textContent = `${position + 1} / ${rows.length}`;
     picker.selectedIndex = position;
@@ -150,8 +150,7 @@ function renderTopic(root: HTMLElement, data: Topic | QuestDirectory, options: T
   picker.onchange = () => choose();
   previous.onclick = () => choose(picker.selectedIndex - 1);
   next.onclick = () => choose(picker.selectedIndex + 1);
-  search.oninput = event => { if (!(event instanceof InputEvent && event.isComposing)) update(); };
-  search.addEventListener("compositionend", () => update(), { signal });
+  watchSearch(search, update, signal);
   scope.onchange = kind.onchange = () => update();
   clear.onclick = () => {
     scope.value = kind.value = search.value = "";
@@ -161,7 +160,7 @@ function renderTopic(root: HTMLElement, data: Topic | QuestDirectory, options: T
   signal.addEventListener("abort", () => disposeFeedback?.(), { once: true });
   update(query.get("pick") ?? "");
   const view = directory ? "quests" : options.questDirectory && !exchanges ? "choices" : undefined;
-  save = topicPosition(detail, options, data.build_id, signal, { list, picker, search, scope, kind, view });
+  save = topicPosition(root, options, data.build_id, signal, { list, picker, search, scope, kind, view });
   const ids = groups.flatMap(group => [group.article, ...("rewards" in group.data
     ? group.data.rewards.map(reward => reward.entity_id) : [])]);
   void api.entrySummaries(ids, signal, data.build_id).then(result => {
@@ -195,12 +194,14 @@ export function mountTopic(host: HTMLElement, options: TopicOptions): () => void
   let fromDirectory = false;
   if (typeof from === "string" && from.startsWith("#/")) {
     const { route } = resolveRoute(from);
-    if (route.kind === "entry" || route.kind === "search" || route.kind === "home" || route.kind === "topic") {
+    if (route.kind === "entry" || route.kind === "search" || route.kind === "home" || route.kind === "topic" || route.kind === "saved") {
       back.href = from;
       if (route.kind === "topic") {
         fromDirectory = route.topic === "collections" && !route.query.has("set");
         back.textContent = fromDirectory ? t("← 专题目录", "← All topics") : t("← 上一专题", "← Previous topic");
+        if (topic === "quest-choices" && route.topic === topic) back.textContent = "← " + questTab(route.query)[1];
       }
+      if (route.kind === "saved") back.textContent = t("← 返回收藏", "← Back to Saved");
       if (route.kind === "entry") back.textContent = t("← 返回词条", "← Back to entry");
       if (route.kind === "search") back.textContent = t("← 返回搜索", "← Back to search");
       back.onclick = event => {
@@ -272,7 +273,7 @@ export function mountTopic(host: HTMLElement, options: TopicOptions): () => void
     } catch {
       if (!current()) return;
       root.querySelector(".collection-lead")?.remove();
-      if (!status.parentElement) header.append(status);
+      header.append(status);
       status.textContent = t("专题暂时无法打开。", "This edition of the topic could not be loaded.");
       const again = button(t("重试", "Retry"), () => { again.remove(); void load(); }, "button button--secondary");
       root.append(again);

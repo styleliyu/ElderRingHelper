@@ -162,6 +162,16 @@ function findPresets() {
   return { ...view, filter, search, shown, keydown };
 }
 
+it("lets the first preset scroll into view below the editor and filter on short screens", () => {
+  const focus = vi.spyOn(HTMLButtonElement.prototype, "focus");
+  const { button } = mount(many.slice(1));
+  const first = button("presets__use");
+  expect(document.activeElement).toBe(first);
+  const at = focus.mock.contexts.lastIndexOf(first);
+  expect(at).toBeGreaterThanOrEqual(0);
+  expect(focus.mock.calls[at]?.[0]?.preventScroll).not.toBe(true);
+});
+
 it("offers member and preset search only when the expanded list has enough combinations", () => {
   mount();
   expect(host.querySelector<HTMLElement>(".dataset-presets__search")!.hidden).toBe(true);

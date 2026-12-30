@@ -78,7 +78,7 @@ def destination(books: dict[str, dict], source: str, target: str, detail: dict) 
     return links[0]["entity_id"]
 
 
-def citation(source: str, target: str, detail: dict) -> str | None:
+def citation(source: str, target: str, detail: dict) -> tuple[str, str] | None:
     """A Mod comparison can cite the base article without establishing a replacement."""
     if source not in GAMES[1:] or target != BASE:
         return None
@@ -96,7 +96,7 @@ def citation(source: str, target: str, detail: dict) -> str | None:
             or not all(isinstance(data.get(field), str) and data[field].strip()
                        for field in ("paired_name_zh", "paired_name_en"))):
         return None
-    return key
+    return key, data["paired_name_zh"]
 
 
 def no_match_message(book: dict) -> str:
@@ -236,22 +236,27 @@ def switch(p: smoke.Probe, books: dict, detail: dict, source: str, target: str, 
     p.check(sum(n for path, n in p.requests.items() if path.endswith("/detail")) == before, "premature_detail")
     candidate = page.locator(".entry-switch__candidate")
     status = page.locator(".entry-switch__status")
-    requested = match or cited
+    requested = match or (cited[0] if cited else None)
     if requested:
         p.step = "explicit_replacement" if match else "explicit_citation"
         expect(candidate).to_have_count(1)
         if match:
-            expect(status).to_have_text("替换物使用自己的数据，原配置留在原文。")
-            expect(candidate).to_contain_text("替换为" if source == BASE else "原版物品")
+            expect(status).to_have_text("两版存在替换关系。")
+            replacement = next(row for row in detail["replacements"] if row["dataset"] == target)
+            direction = "替换为" if source == BASE else "原版物品"
+            expect(candidate).to_have_text(f"{direction} · {replacement['name']}")
+            expect(page.locator(".entry-switch__reading button")).to_have_text(f"并读「{replacement['name']}」")
         else:
             expect(status).to_have_text("本篇引用了以下原版词条，尚未确认同物。")
-            expect(candidate).to_contain_text("查看原版引用")
+            expect(candidate).to_have_text(f"查看原版引用 · {cited[1]}")
+            expect(page.locator(".entry-switch__reading button")).to_have_text("留在原文并排查阅")
         path = f"{prefix(target)}/v1/entries/{requested}/detail"
         reads = p.requests[path]
         activate(p, candidate)
         p.check_detail(requested, target)
         p.check(p.requests[path] == reads + 1, "replacement_detail_count")
     else:
+        expect(page.locator(".entry-switch__reading button")).to_have_text("留在原文并排查阅")
         expect(status).to_have_text(no_match_message(books[target]))
         expect(candidate).to_have_count(0)
         p.step = "browse_target"

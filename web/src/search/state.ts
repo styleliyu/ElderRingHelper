@@ -96,7 +96,7 @@ export function parseSearchState(params: URLSearchParams): SearchState {
     const values = [...new Set(params.getAll(key).filter(Boolean))].sort();
     if (values.length) catalogFilters[key] = values;
   }
-  if (params.get("effect_match") === "all") catalogFilters.effect_match = "all";
+  if (params.get("effect_match") === "all" && (catalogFilters.effects?.length ?? 0) > 1) catalogFilters.effect_match = "all";
   const modDiff = params.get("mod_diff");
   if (modDiff && ["changed", "added", "modified", "unchanged", "partial"].includes(modDiff)) {
     catalogFilters.mod_diff = modDiff as NonNullable<SearchState["catalogFilters"]>["mod_diff"];
@@ -183,6 +183,10 @@ export function toSearchRequest(state: SearchState, includeFacets?: boolean): Se
     ...(state.ignoredConditions?.length ? { ignored_conditions: state.ignoredConditions } : {}),
     ...(state.catalogFilters ? { catalog_filters: state.catalogFilters } : {}),
   };
+}
+
+export function isInventory(state: SearchState): boolean {
+  return !state.query && !state.entityTypes.length && state.contentScope === "all" && !state.catalogFilters;
 }
 
 export function validateSearchState(state: SearchState): string | null {

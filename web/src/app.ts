@@ -1,11 +1,12 @@
 import { createApiClient, type ApiClient } from "./api/client";
 import type { AnsweringSettingsResponse, DatasetCapabilities, DatasetChoice, DiagnosticsResponse, EntryDetailResponse, HealthResponse } from "./api/types";
 import { createStatePanel, type ViewState } from "./components/state-panel";
-import { deferWhilePressed, element } from "./dom";
+import { button, deferWhilePressed, element, statusElement } from "./dom";
 import { viewStateFixtures } from "./fixtures/view-states";
 import type { EntryDetailPageOptions } from "./entry-detail/page";
+import { configureEntryBack } from "./entry-detail/return-link";
 import type { MountNameLookup } from "./entry-detail/name-lookup";
-import { discardReadingReturn, readingDeparture, readingReturnHref } from "./entry-detail/reading-pairs";
+import { discardReadingReturn, prepareReadingReturn, readingDeparture, readingReturnHref } from "./entry-detail/reading-pairs";
 import { discardTrial, observeTrial } from "./trial-return";
 import { applyRouteRedirect, datasetHref, entryHash, resolveRoute, selectionHref, setEntryAnchor, type Route } from "./router";
 import {
@@ -209,7 +210,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     const suffix = query.size ? `?${query}` : "";
     history.replaceState(history.state, "", `${location.pathname}${suffix}${location.hash}`);
   };
-  const switchLocale = (nextLocale: Locale): void => {
+  const switchLocale = (nextLocale: Locale, restore = document.activeElement?.matches(".lang-toggle")): void => {
     reading?.save();
     const shown = currentDetail?.detail.build_id && currentDetail.detail.build_id === history.state?.reading?.build
       && renderedKey === routeKey() ? currentDetail : undefined;
@@ -228,7 +229,12 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     settingsHost.replaceChildren();
     settings = makeSettings();
     renderedKey = "";
-    render(undefined, shown && { ...shown, height }, translated);
+    const origin = shown && history.state?.reading?.acquisition?.targetTop;
+    render(() => {
+      if (restore && origin == null && document.activeElement === document.body) {
+        root.querySelector<HTMLElement>(".lang-toggle")?.focus({ preventScroll: true });
+      }
+    }, shown && { ...shown, height }, translated);
   };
   const makeSettings = () => mountFloatingSettings(settingsHost, {
     api, preferences,
@@ -243,7 +249,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       render();
     },
     get showApiTab() { return uiAnsweringEnabled; },
-    onLocaleChange: switchLocale,
+    onLocaleChange: locale => switchLocale(locale, true),
   });
   let settings = makeSettings();
   const searchCache = new SearchCache();
@@ -251,7 +257,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   let lastSearchPosition: SearchPosition | null = null;
   let searchSelection = "";
   let searchOwner = "eldenring";
-  let draft: { source: string; text: string } | undefined;
+  let draft: { source: string; text: string; start: number | null; end: number | null } | undefined;
   const searchSource = () => {
     const key = window.navigation?.currentEntry?.key;
     return key ? key + "|" + originQuery(location.search) + location.hash : "";
@@ -278,10 +284,11 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     }
     return state;
   };
-  const push = (hash: string): void => {
+  const push = (hash: string, newPassage = false): void => {
     const pageState = hash.startsWith("#/entry/") ? history.state : undefined;
     const source = history.state?.librarySource;
     const state = { ...pageState, ...navigationState() };
+    if (newPassage) delete state.reading;
     if (pageState?.homeSteps && readingIndex(pageState.indexFrom)?.route.kind === "home") {
       state.homeSteps = pageState.homeSteps + 1;
     }
@@ -301,11 +308,12 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     if (hash.startsWith("#/search")) lastSearchHash = hash;
   };
 
-  function mountRoute<T>(host: HTMLElement, page: Promise<T>, mount: (module: T) => () => void, loading?: HTMLElement): () => void {
+  function mountRoute<T>(
+    host: HTMLElement, page: Promise<T>, mount: (module: T) => () => void, loading?: HTMLElement, entry?: EntryDetailPageOptions,
+  ): () => void {
     const address = location.href;
     host.replaceChildren(loading ?? createStatePanel({
       kind: "loading", title: t("正在加载页面", "Loading page"),
-      message: t("首次打开可能需要几秒钟。", "The first visit may take a few seconds."),
     }));
     let cancelled = false;
     let unmount: (() => void) | undefined;
@@ -322,10 +330,11 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         message: t("请检查网络连接，或刷新后重试。", "Check your connection or refresh to try again."),
         action: { label: t("返回搜索", "Back to search"), href: restoreAddress(origin.selection.split(","), origin) },
       });
-      const reload = element("button", "button button--quiet", t("刷新页面", "Refresh page"));
-      reload.type = "button";
-      reload.onclick = () => { if (!cancelled) location.reload(); };
-      panel.querySelector("div")?.append(reload);
+      const reload = button(t("刷新页面", "Refresh page"), () => { if (!cancelled) location.reload(); });
+      const back = panel.querySelector("a")!;
+      if (entry) configureEntryBack(back, entry);
+      back.before(reload);
+      host.hidden = false;
       host.replaceChildren(panel);
     });
     return () => { cancelled = true; unmount?.(); };
@@ -417,19 +426,18 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       lastSearchPosition = origin.position;
       searchOwner = origin.owner;
     }
-    awaitingGuide = (multiple || dataset.endsWith("-guide") || route.kind === "integrations"
-      || (route.kind === "search" && !!history.state?.atlasSuspended)
-      || route.kind === "home" || route.kind === "map" || route.kind === "topic"
-      || route.kind === "boss-resistances" || route.kind === "mod-changes" || route.kind === "mod-replacements") && !registryLoaded;
-    const mapStatus = route.kind === "map" && dataset === "eldenring" ? mapLoading(root) : undefined;
-    if (awaitingGuide) {
-      root.replaceChildren(mapStatus ?? createStatePanel({
-        kind: "loading", title: t("正在读取资料库", "Loading dataset"),
-        message: t("正在确认收录范围。", "Checking coverage."),
-      }));
-      return;
-    }
+    const directory = route.kind === "map" || route.kind === "topic" || route.kind === "boss-resistances"
+      || route.kind === "mod-changes" || route.kind === "mod-replacements";
+    const guideSelection = multiple || dataset.endsWith("-guide");
+    awaitingGuide = !registryLoaded && (directory || guideSelection || route.kind === "integrations"
+      || (route.kind === "search" && !!history.state?.atlasSuspended) || route.kind === "home");
+    const mapStatus = route.kind === "map" && dataset === "eldenring"
+      ? mapLoading(root.querySelector<HTMLElement>(".content-panel") ?? root) : undefined;
+    const directoryError = registryFailed && (directory || (guideSelection && (route.kind === "search" || route.kind === "home")));
     const activeChoice = datasetChoices.find(choice => choice.id === dataset);
+    const canMap = activeChoice?.available && activeChoice.capabilities?.map_routes && api.datasetId === dataset;
+    const guideMap = route.kind === "map" && (canMap || awaitingGuide)
+      && (dataset === "convergence" || dataset === "the-hollow-throne");
     const guide = isGuideDataset(activeChoice) ? activeChoice : undefined;
     const mayCompare = (choice?: DatasetChoice): boolean => !isGuideDataset(choice) || Boolean(choice?.mod_collection);
     const canCompare = multiple ? selected.some(choice => choice.available && mayCompare(choice)) : mayCompare(activeChoice);
@@ -501,7 +509,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       const button = element("button", "button button--quiet compare-toggle", t("对比", "Compare"));
       button.type = "button";
       button.setAttribute("aria-label", `${t("对比：", "Compare: ")}${label}`);
-      const status = element("small"); status.setAttribute("role", "status");
+      const status = statusElement("small");
       const matches = (item: CompareSlot | null, index: number) => matchingSlot(item, index, owner, id);
       const refresh = (): void => {
         const selected = compareSelections.some(matches);
@@ -638,7 +646,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     const creator = !multiple && modCreator(dataset);
     controls.append(datasetControl, langToggle, themeButton(preferences), menu);
     header.append(brand, nav, controls);
-    disposePicker = renderDatasetPicker(datasetHost, datasetChoices, ids, switchDatasets, route.kind === "entry" ? dataset : undefined);
+    if (!directoryError) mountPicker(datasetHost, ids, route.kind === "entry" ? dataset : undefined);
     shell.addEventListener("click", event => {
       const keyboard = document.documentElement.dataset.focusModality === "keyboard";
       followAtlasLink(event, location, history, searchOrigin(), () => ++navigationId,
@@ -667,9 +675,9 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     if (route.kind === "search") {
       if (returnLink) main.append(returnLink);
       const heading = element("div");
-      renderSearchHeading(heading, selected);
+      renderSearchHeading(heading, selected, registryLoaded && !registryFailed);
       main.append(heading);
-    } else if (route.kind !== "entry" && route.kind !== "home" && route.kind !== "topic"
+    } else if (!guideMap && route.kind !== "entry" && route.kind !== "home" && route.kind !== "topic"
       && route.kind !== "boss-resistances" && route.kind !== "mod-changes" && route.kind !== "mod-replacements") {
       main.append(element("h1", "page-title", routeTitle(route)));
     }
@@ -679,6 +687,35 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     });
     const content = element("section", "content-panel");
     content.setAttribute("aria-label", t("页面内容", "Page content"));
+    const unavailable = (title: string) => content.append(createStatePanel({
+      kind: "restricted", title, action: { label: t("返回首页", "Back home"), href: "#/home" },
+    }));
+    const retryPanel = (title: string, registry: boolean) => {
+      const panel = createStatePanel({
+        kind: "error", title,
+        message: t("请检查服务连接后重试。", "Check your connection and try again."),
+        action: registry && guideSelection
+          ? { label: t("搜索原版", "Search base game"), href: selectionHref("eldenring", ["eldenring"], "#/search") }
+          : { label: t("返回搜索", "Back to search"), href: "#/search" },
+      });
+      const retry = button(t("重试", "Retry"), () => {
+        if (disposed || key !== routeKey() || !panel.isConnected) return;
+        if (registry) refreshRegistry();
+        renderedKey = "";
+        render(startReading);
+      });
+      panel.querySelector("a")?.before(retry);
+      content.replaceChildren(panel);
+    };
+    if (awaitingGuide) {
+      content.append(mapStatus ?? createStatePanel({
+        kind: "loading", title: t("正在读取资料库", "Loading dataset"),
+      }));
+      main.append(content);
+      shell.append(header, main);
+      root.replaceChildren(shell);
+      return;
+    }
     const freshDiagnostics = !diagnosticsCache.has(dataset);
     const diagnosticsRequest = cachedRequest(diagnosticsCache, dataset, () => api.diagnostics(lifecycle.signal));
     const localOriginal = async () => {
@@ -706,11 +743,6 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       const places = navLink("#/map", original ? t("地图", "Map") : t("获取", "Items"), route.kind === "map");
       places.classList.add("nav-places");
       nav.firstElementChild?.after(places);
-      const compact = element("a", "auxiliary-button auxiliary-places",
-        original ? t("地点与获取", "Find by location") : t("获取指引", "Acquisition guide"));
-      compact.href = "#/map";
-      compact.onclick = () => closeHeaderMenu();
-      feedback.before(compact);
     }));
     void diagnosticsRequest.then(diagnostics => {
       if (disposed || root.firstElementChild !== shell || (route.kind === "integrations" && key !== routeKey())) return;
@@ -729,12 +761,18 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
           render();
           return;
         }
+        const openSettings = route.query.get("settings") === "1";
+        if (openSettings) {
+          route.query.delete("settings");
+          replace("#/integrations" + (route.query.size ? "?" + route.query : ""));
+        }
         disposePage = mountRoute(content, import("./integrations/page"), page => {
           content.replaceChildren();
           return page.mountIntegrationsPage(content, {
             api, activeChoice, selected: ids, choices: datasetChoices,
             diagnostics: diagnosticsRequest,
             preferences,
+            onSessionInvalidated: () => { diagnosticsCache.delete(dataset); },
             openSettings: () => settings.open("api"),
             subscribeSettings: (listener) => {
               settingsListeners.add(listener);
@@ -742,7 +780,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
             },
           });
         });
-        if (route.query.get("settings") === "1") settings.open("api");
+        if (openSettings) settings.open("api");
       }
       if (!exploration.isConnected || diagnostics.capabilities.random_entry !== false) return;
       const button = exploration.querySelector("button"); if (button) button.disabled = true;
@@ -750,12 +788,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       if (route.kind === "entry") exploration.hidden = true;
     }, () => {
       if (disposed || root.firstElementChild !== shell || route.kind !== "integrations") return;
-      content.replaceChildren(createStatePanel({
-        kind: "error",
-        title: t("暂时无法确认问答是否可用", "Could not check Q&A availability"),
-        message: t("请检查服务连接后重试。", "Check your connection and try again."),
-        action: { label: t("返回搜索", "Back to search"), href: "#/search" },
-      }));
+      retryPanel(t("暂时无法确认问答是否可用", "Could not check Q&A availability"), false);
     });
     const navigateFromIndex: MapOptions["navigate"] = (hash, jump) => {
       const view = route.kind === "map" && hash.startsWith("#/map") ? history.state?.mapView : null;
@@ -774,25 +807,22 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       }, "", `${location.pathname}${location.search}${hash}`);
       render(top);
     };
-    if (route.kind === "home") {
+    if (directoryError) {
+      retryPanel(t("暂时无法读取资料库列表", "Could not load the library list"), true);
+    } else if (route.kind === "home") {
       disposePage = mountHome(content, api, selected, ids, navigateFromIndex, { entryHref, resultActions, library, iconChoices: () => datasetChoices });
     } else if (route.kind === "boss-resistances" || route.kind === "mod-changes" || route.kind === "mod-replacements") {
       const available = route.kind === "mod-replacements"
         ? localHost && !!api.localReader?.() && hasReplacementDirectory(datasetChoices, ids) && ids.includes(dataset)
         : libraryDirectory(activeChoice) === route.kind;
       if (!available || api.datasetId !== dataset) {
-        content.append(createStatePanel({
-          kind: "restricted", title: t("当前资料库不提供此目录", "Unavailable in this library"),
-          message: t("可从首页按分类浏览。", "Browse the categories on the home page."),
-          action: { label: t("返回首页", "Back home"), href: "#/home" },
-        }));
+        unavailable(t("当前资料库不提供此目录", "Unavailable in this library"));
       } else if (route.kind === "mod-replacements") {
         disposePage = mountRoute(content, import("./mod-replacement-index"), page =>
-          page.mountModReplacementIndex(content, api, datasetChoices, ids, route.query, params => {
+          page.mountModReplacementIndex(content, api, datasetChoices, ids, route.query, (params, record = false) => {
             if (!content.isConnected || resolveRoute(location.hash).route.kind !== route.kind) return;
             const next = "#/mod-replacements" + (params.size ? "?" + params : "");
-            if (location.hash !== next) history.replaceState(history.state, "", next);
-            renderedKey = routeKey();
+            if (location.hash !== next) (record ? push : replace)(next);
           }));
       } else if (route.kind === "boss-resistances") {
         const memberType = route.query.getAll("member_type").length === 1 && route.query.get("member_type") === "creature"
@@ -813,7 +843,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         });
       } else {
         disposePage = mountRoute(content, Promise.all([import("./mod-changes"), diagnosticsRequest]),
-          ([page, info]) => page.mountChanges(content, api, info.detail?.build_id, route.query, ids));
+          ([page, info]) => page.mountChanges(content, api, info.detail?.build_id, route.query, ids, push));
       }
     } else if (route.kind === "topic") {
       const caps = activeChoice?.capabilities;
@@ -834,14 +864,10 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
           },
         }));
       } else {
-        content.append(createStatePanel({
-          kind: "restricted", title: t("当前资料库没有这个专题", "This topic is unavailable in this library"),
-          message: t("可从首页按分类浏览。", "Browse the categories on the home page."),
-          action: { label: t("返回首页", "Back home"), href: "#/home" },
-        }));
+        unavailable(t("当前资料库没有这个专题", "This topic is unavailable in this library"));
       }
     } else if (route.kind === "map") {
-      if (activeChoice?.available && activeChoice.capabilities?.map_routes && api.datasetId === dataset) {
+      if (canMap) {
         disposePage = mountRoute(content, import("./map/page"), page => page.mountMap(content, {
           api, query: route.query, navigate: navigateFromIndex, openItem, library,
           markersAvailable: activeChoice.capabilities?.map_markers === true,
@@ -853,11 +879,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
           },
         }), mapStatus);
       } else {
-        content.append(createStatePanel({
-          kind: "restricted", title: t("这个资料库暂未开放地点查询", "Location lookup is unavailable in this library"),
-          message: t("可从首页按分类浏览词条。", "Browse entries by category from the home page."),
-          action: { label: t("返回首页", "Back to home"), href: "#/home" },
-        }));
+        unavailable(t("这个资料库暂未开放地点查询", "Location lookup is unavailable in this library"));
       }
     } else if (route.kind === "search") {
       const query = !multiple && guide ? guideQuery(route.query, activeChoice) : route.query;
@@ -902,10 +924,15 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       });
       // The draft belongs only to the live form and its original history entry.
       const field = resultsRoot.querySelector<HTMLInputElement>(".search-bar [name=query]")!;
-      if (draft?.source === source) field.value = draft.text;
+      if (draft?.source === source) {
+        field.value = draft.text;
+        field.setSelectionRange(draft.start, draft.end);
+      }
       draft = undefined;
       disposePage = () => {
-        if (!disposed && source && selection === searchSelection) draft = { source, text: field.value };
+        if (!disposed && selection === searchSelection && (source || location.hash === lastSearchHash)) {
+          draft = { source, text: field.value, start: field.selectionStart, end: field.selectionEnd };
+        }
         close();
       };
       disposeSuggestions = attachSuggestions(resultsRoot, api, ids, () => datasetChoices);
@@ -967,10 +994,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         retryEntry() {
           if (disposed || opening.signal.aborted || location.hash !== entryUrl
             || location.search !== entrySearch || api.datasetId !== dataset) return true;
-          if (registryLoaded && !registryFailed) return false;
-          registryLoaded = registryFailed = false;
-          registryRequest = registryRequest.catch(readRegistry);
-          datasetRegistry = observeRegistry(registryRequest);
+          if (!registryFailed) return false;
+          refreshRegistry();
           renderedKey = "";
           render();
           return true;
@@ -982,7 +1007,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
           reading = rememberReading(content, dataset, detail, history, location, intent, !!destination?.height);
         },
         shouldRestoreReading: detail => hasReadingPosition(history, dataset, detail),
-        canReveal: () => !disposed && !intent.signal.aborted && (reading?.canReveal() ?? true),
+        canReveal: restoring => !disposed && !intent.signal.aborted && (restoring || (reading?.canReveal() ?? true)),
         rememberOrigin: trigger => reading?.saveOrigin(trigger),
         onWorkshopPlan(id, build, plan) {
           if (disposed || opening.signal.aborted || dataset !== "eldenring" || dataset !== api.datasetId) return;
@@ -1101,6 +1126,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
           setEntryAnchor(query, anchor);
           if (enemy) for (const [key, value] of Object.entries(enemy)) query.set(key, value);
           entryUrl = `#/entry/${encodeURIComponent(route.entityId)}?${query.toString()}`;
+          if (anchor === "guide-excerpt" && location.hash !== entryUrl) return push(entryUrl, true);
           history.replaceState(history.state, "", `${location.pathname}${location.search}${entryUrl}`);
           renderedKey = routeKey();
         },
@@ -1143,7 +1169,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       const close = mountRoute(content, Promise.all([entryPage ?? import("./entry-detail/page"), read]), ([page]) => {
         entryPage = page;
         return page.mountEntryDetailPage(content, options);
-      }, createStatePanel(entryLoading()));
+      }, createStatePanel(entryLoading()), options);
       disposePage = () => { opening.abort(); intent.abort(); close(); };
     } else if (guide && ((route.kind === "compare" && !canCompare) || route.kind === "dataset-comparisons")) {
       content.append(createStatePanel({
@@ -1152,25 +1178,14 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         action: { label: t("浏览玩法摘录", "Browse guide excerpts"), href: "#/search" },
       }));
     } else if (route.kind === "dataset-comparisons") {
-      const controller = new AbortController();
-      disposePage = () => controller.abort();
-      content.append(createStatePanel({
-        kind: "loading", title: t("正在读取对照资料", "Loading comparison"),
-        message: t("正在核对可用的资料库。", "Checking available datasets."),
-      }));
-      void Promise.all([import("./dataset-comparison/page"), datasetRegistry]).then(([page, registry]) => {
-        if (controller.signal.aborted) return;
+      disposePage = mountRoute(content, Promise.all([import("./dataset-comparison/page"), datasetRegistry]), ([page, registry]) => {
+        const controller = new AbortController();
         page.mountDatasetComparison(content, {
           api, dataset, entityId: route.entityId, query: route.query, datasets: registry?.datasets,
           signal: controller.signal,
         });
-      }).catch(() => {
-        if (controller.signal.aborted) return;
-        content.replaceChildren(createStatePanel({
-          kind: "error", title: t("对照页加载失败", "Could not load the comparison page"),
-          message: t("请刷新页面后重试。", "Refresh the page and try again."),
-        }));
-      });
+        return () => controller.abort();
+      }, createStatePanel({ kind: "loading", title: t("正在读取对照资料", "Loading comparison") }));
     } else if (route.kind === "feedback") {
       const search = route.query.get("search");
       const reference = search?.startsWith("#/search?") && search.length < 1400
@@ -1180,6 +1195,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     } else if (route.kind === "saved") {
       const original = localOriginal().catch(() => undefined);
       const disposeSaved = renderSavedPage(content, library, dataset, mayCompare(activeChoice) ? compareEntry : undefined, api, {
+        replace,
         onSwitchDataset: id => switchDatasets([id]),
         selected: ids,
         workshopBuild: original.then(source => source?.build),
@@ -1202,8 +1218,9 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         datasets: datasetRegistry.then(registry => registry?.datasets ?? null),
       });
       const materials = content.querySelector<HTMLElement>(".crafting-list-host");
-      if (materials) materials.hidden = !ids.some(validGuideId) && !(localHost && dataset === "eldenring");
-      const closeList = materials && !materials.hidden
+      const canCraft = ids.some(validGuideId) || localHost && dataset === "eldenring";
+      if (materials) materials.hidden = !canCraft || route.query.get("section") !== "crafting";
+      const closeList = materials && canCraft
         ? mountRoute(materials, Promise.all([import("./crafting-list"), original]),
           ([page, source]) => page.mountCraftingList(materials, api, ids, datasetChoices,
             source?.crafting && source.book.capabilities?.entry_links === true ? source.build : undefined))
@@ -1243,7 +1260,6 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       content.append(createStatePanel({
         kind: "loading",
         title: t("正在检查问答服务", "Checking Q&A service"),
-        message: t("正在确认当前资料库是否支持问答。", "Checking Q&A availability for this dataset."),
       }));
     } else {
       content.append(createStatePanel(notFoundState(route)));
@@ -1305,7 +1321,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         commit(target, detail) {
           if (source !== routeKey()) return;
           discardReadingReturn(api);
-          reading?.save();
+          reading?.save(undefined, host.querySelector<HTMLElement>(".dataset-picker__trigger") ?? undefined);
           rememberDatasets(ids);
           const hash = detail ? entryHash(detail.entry.entity_id) : "#/search";
           history.pushState({
@@ -1367,9 +1383,36 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   let registryRequest = readRegistry();
   let datasetRegistry = observeRegistry(registryRequest);
 
-  const restoreHistory = () => {
+  function refreshRegistry() {
+    registryLoaded = registryFailed = false;
+    registryRequest = registryRequest.catch(readRegistry);
+    datasetRegistry = observeRegistry(registryRequest);
+  }
+
+  function mountPicker(host: HTMLElement, ids: string[], article?: string) {
+    if (!registryFailed) {
+      disposePicker = renderDatasetPicker(host, datasetChoices, ids, switchDatasets, article);
+      return;
+    }
+    const reload = element("button", "dataset-label", t("重载库列表", "Retry libraries"));
+    reload.type = "button";
+    reload.title = t("暂时无法读取资料库列表", "Could not load the library list");
+    reload.onclick = () => {
+      if (!root.contains(host) || !registryFailed || renderedKey !== routeKey()) return;
+      reading?.save();
+      rememberHome(root);
+      refreshRegistry();
+      renderedKey = "";
+      render();
+    };
+    host.replaceChildren(reload);
+    disposePicker = () => reload.remove();
+  }
+
+  const restoreHistory = (event: Event) => {
     // A manual switch supersedes the language saved in earlier and later entries.
     if (localeChanged) syncLocaleAddress();
+    if (event.type === "popstate") prepareReadingReturn(api);
     render();
   };
   window.addEventListener("hashchange", restoreHistory);
@@ -1388,7 +1431,6 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   if (restoreHome) {
     root.replaceChildren(createStatePanel({
       kind: "loading", title: t("正在读取资料库", "Loading datasets"),
-      message: t("正在恢复上次选择。", "Restoring your last selection."),
     }));
   } else render();
   function observeRegistry(request: ReturnType<typeof readRegistry>) {
@@ -1406,14 +1448,17 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     registryLoaded = true;
     datasetChoices = registry?.datasets ?? [];
     if (restoreHome && ["", "#", "#/"].includes(location.hash)) {
-      const ids = datasetChoices.length ? selectedDatasets(initial, datasetChoices) : ["eldenring"];
+      const ids = datasetChoices.length || registryFailed ? selectedDatasets(initial, datasetChoices) : ["eldenring"];
       history.replaceState(history.state, "", selectionHref(ids[0]!, ids, "#/home"));
       render();
       return;
     }
     if (awaitingGuide) {
-      renderedKey = "";
-      render();
+      updateHeader(() => {
+        if (!awaitingGuide || disposed) return;
+        renderedKey = "";
+        render();
+      });
       return;
     }
     const host = root.querySelector<HTMLElement>(".dataset-selector-host");
@@ -1422,9 +1467,9 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       const context = datasetContext(new URLSearchParams(location.search), datasetChoices);
       disposePicker?.();
       const article = resolveRoute(location.hash).route.kind === "entry";
-      disposePicker = renderDatasetPicker(host, datasetChoices, context.ids, switchDatasets, article ? context.owner : undefined);
+      mountPicker(host, context.ids, article ? context.owner : undefined);
       const heading = root.querySelector<HTMLElement>(".atlas-heading");
-      if (heading) renderSearchHeading(heading, context.selected);
+      if (heading) renderSearchHeading(heading, context.selected, !registryFailed);
     });
   }
 

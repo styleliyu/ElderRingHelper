@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setLocale } from "./i18n";
 import { renderSavedPage, SavedLibrary, savedSearch } from "./saved";
+import { heading } from "./saved-checklist";
 import type { SavedDatasets } from "./saved-context";
 
 const ids = ["eldenring", "convergence"];
@@ -43,8 +44,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function mount(registry: SavedDatasets = datasets) {
-  dispose = renderSavedPage(host, library, "eldenring", undefined, undefined, { selected: ids, datasets: registry });
+function mount(registry: SavedDatasets = datasets, entrySummaries?: () => Promise<Map<string, never>>) {
+  dispose = renderSavedPage(host, library, "eldenring", undefined, entrySummaries && { entrySummaries },
+    { selected: ids, datasets: registry });
   host.querySelector<HTMLElement>(".saved-backup__summary")!.click();
   return {
     save: host.querySelector<HTMLButtonElement>(".saved-checklist__export")!,
@@ -69,6 +71,41 @@ function read(index = 0) {
   });
 }
 
+it.each([[-480, "2027-01-01"], [300, "2026-12-31"]])("uses the player's calendar day at UTC offset %i", (offset, day) => {
+  library.set("eldenring", weapon, true);
+  const { save } = mount();
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2026-12-31T18:30:00.000Z"));
+    vi.spyOn(Date.prototype, "getTimezoneOffset").mockReturnValue(offset);
+    save.click();
+    expect(filename).toBe(`elden-ring-checklist-${day}.md`);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the receipt and note choice through a summary refresh but clears them when switching one match for another", async () => {
+  library.set("eldenring", { ...weapon, note: "盖尔坑道" }, true);
+  library.set("convergence", { ...weapon, note: "另一份笔记" }, true);
+  const { save, consent, status } = mount(datasets, async () => new Map<string, never>());
+  choose("source", "eldenring");
+  save.click();
+  consent.click();
+  await Promise.resolve();
+  expect(status.textContent).toContain("已导出 1 个词条");
+  expect(consent.checked).toBe(true);
+  save.click();
+  expect(await read(1)).toContain("盖尔坑道");
+  expect(consent.checked).toBe(false);
+  consent.click();
+  choose("source", "convergence");
+  expect(consent.checked).toBe(false);
+  expect(status.textContent).toBe("");
+  save.click();
+  expect(await read(2)).not.toContain("另一份笔记");
+});
+
 it("keeps independent cross-library tasks and current releases, never saved searches, service roots or JSON consent", async () => {
   library.set("eldenring", { ...weapon, completed: true, note: "私密笔记" }, true);
   library.set("convergence", weapon, true);
@@ -90,9 +127,24 @@ it("keeps independent cross-library tasks and current releases, never saved sear
   expect(text.match(/er:weapon:9060000/g)).toHaveLength(2);
   expect(text).toContain("待完成 1 · 已完成 1");
   expect(text).toMatch(/`eldenring`.*`1\.16\.1`\n\n- \[x\] 名刀月隐/);
-  expect(text).toMatch(/`convergence`.*`convergence-3\.0\.2\.0\/regulation-11711000`\n\n- \[ \] 名刀月隐/);
+  expect(text).toMatch(/`convergence`.*`3\.0\.2\.0`\n\n- \[ \] 名刀月隐/);
+  expect(text).not.toContain("regulation-");
+  expect(datasets[1]?.release?.release).toBe("convergence-3.0.2.0/regulation-11711000");
   expect(text).not.toMatch(/未选资料库|私人筛选|私密笔记|127\.0\.0\.1|http:|fallback|#\/search/);
   expect(JSON.stringify(localStorage)).toBe(before);
+});
+
+it.each([
+  ["guide-2026-12-26.3", ""],
+  ["erte-notes-2026-12-26.4", ""],
+  ["10-guide-2026-12-26.5", " · 当前版本 `v10`"],
+  ["alpha-guide-2026-12-26.5", " · 当前版本 `Alpha`"],
+])("formats only the game or Mod version in Markdown headings for %s", (version, suffix) => {
+  const source = { id: "erte-guide", label: "测试图鉴", version };
+  const title = heading(source.id, [source]);
+  expect(title).toContain("`erte-guide`" + suffix);
+  expect(title).not.toMatch(/2026|guide-|notes-/);
+  expect(source.version).toBe(version);
 });
 
 it("exports just the active filters in English and offers an empty-state hint even with saved searches present", async () => {

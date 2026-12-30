@@ -15,6 +15,7 @@ import { readCrafting, readEnchantableWeapons, readGrace, readMap, readProvider,
 export interface ReverseContext {
   api: LookupApi;
   article?: HTMLElement;
+  mentionsReady?: Promise<void>;
   providedLimit?: number;
   book: DatasetChoice;
   detail: EntryDetailResponse;
@@ -30,7 +31,13 @@ export interface ReverseRecipe {
   label: string;
   load: () => Promise<{ links: ReverseLink[]; note?: string } | undefined>;
 }
-export interface ReverseRow extends ReverseLink { note?: string; related?: ReverseLink[]; recipe?: ReverseRecipe }
+export interface ReverseRow extends ReverseLink {
+  note?: string;
+  directions?: string;
+  related?: ReverseLink[];
+  recipe?: ReverseRecipe;
+  trial?: ReverseLink;
+}
 export interface ReverseGroup {
   kind?: "mentions" | "provided" | "built_in" | "ash_compatible";
   title: string;
@@ -103,14 +110,20 @@ function readers({ api, book, detail }: Pick<ReverseContext, "api" | "book" | "d
     reads.push(questItems);
     if (vanilla && type === "character") reads.push(readQuestText);
   }
-  if (caps.detail && records.some(isActionableAcquisitionRecord)) reads.push(ctx => readAcquisition(ctx, records));
+  const acquisitions = caps.detail && records.some(isActionableAcquisitionRecord);
+  const quests = item && type !== "ammo" && vanilla && caps.quest_rewards && api.questRewards;
+  if (acquisitions || quests) reads.push(ctx => {
+    const steps = quests && readQuests(ctx);
+    const tasks = steps ? [steps] : [];
+    if (acquisitions) tasks.push(readAcquisition(ctx, records, steps ? steps.catch(() => []) : undefined));
+    return tasks;
+  });
   if ((item || type === "location") && vanilla && caps.map_routes && api.mapPage) reads.push(readMap);
   if (type === "location" && vanilla && caps.map_routes && api.mapPage) reads.push(readGrace);
   if (type === "location" && vanilla && caps.quest_places && api.questPlaces) reads.push(readQuestPlaces);
   if (vanilla && caps.weapon_matrix && api.enchantableWeapons && isEnchantmentMedium(detail)) {
     reads.push(readEnchantableWeapons);
   }
-  if (item && type !== "ammo" && vanilla && caps.quest_rewards && api.questRewards) reads.push(readQuests);
   if (item && (detail.remembrance_rewards?.length || (vanilla && caps.wiki_topics && api.readTopic
     && records.some(row => row.acquisition_type === "remembrance_exchange" && row.acquisition_id)))) {
     reads.push(ctx => readRemembrance(ctx, records));

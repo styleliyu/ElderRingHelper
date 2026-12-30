@@ -2,7 +2,7 @@ import type { ApiClient } from "../api/client";
 import type { DiagnosticsResponse, SearchRequest, PlayerSearchResponse } from "../api/types";
 
 type SearchApi = Pick<ApiClient, "search" | "diagnostics"> & { datasetId?: string };
-interface Cached { response: PlayerSearchResponse; expires: number; bytes: number; firstCursor?: string | null }
+interface Cached<T> { response: T; expires: number; bytes: number; firstCursor?: string | null }
 interface Pending { promise: Promise<PlayerSearchResponse>; controller: AbortController; users: number }
 
 function canonical(value: unknown): unknown {
@@ -23,21 +23,61 @@ function versionKey(value: DiagnosticsResponse): string | null {
 }
 
 /** Page-lifetime only. No text, results or profile state enters browser storage. */
-export class SearchCache {
-  private entries = new Map<string, Cached>();
+export class PageCache<T> {
+  protected entries = new Map<string, Cached<T>>();
   private usedBytes = 0;
+
+  constructor(
+    protected readonly maxEntries = 20,
+    private readonly ttlMs = 300_000,
+    private readonly maxBytes = 5 * 1024 * 1024,
+    private readonly now = () => Date.now(),
+  ) {}
+
+  protected clearPages(): void {
+    this.entries.clear();
+    this.usedBytes = 0;
+  }
+
+  protected remove(key: string): void {
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    this.entries.delete(key);
+    this.usedBytes -= entry.bytes;
+  }
+
+  protected lookup(key: string): Cached<T> | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    if (entry.expires <= this.now()) {
+      this.remove(key);
+      return;
+    }
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return entry;
+  }
+
+  protected store(key: string, response: T, firstCursor?: string | null): void {
+    this.remove(key);
+    const bytes = new TextEncoder().encode(key + (firstCursor ?? "") + JSON.stringify(response)).byteLength;
+    if (bytes > this.maxBytes || this.maxEntries < 1) return;
+    const now = this.now();
+    for (const [id, entry] of this.entries) if (entry.expires <= now) this.remove(id);
+    this.entries.set(key, { response, expires: now + this.ttlMs, bytes, firstCursor });
+    this.usedBytes += bytes;
+    while (this.entries.size > this.maxEntries || this.usedBytes > this.maxBytes) {
+      this.remove(this.entries.keys().next().value!);
+    }
+  }
+}
+
+export class SearchCache extends PageCache<PlayerSearchResponse> {
   private pending = new Map<string, Pending>();
   private version: string | null = null;
   private nextCheck = 0;
   private appliedCheck = 0;
   private clearedThrough = 0;
-
-  constructor(
-    private readonly maxEntries = 20,
-    private readonly ttlMs = 300_000,
-    private readonly maxBytes = 5 * 1024 * 1024,
-    private readonly now = Date.now,
-  ) {}
 
   clear(): void {
     this.clearedThrough = this.nextCheck;
@@ -46,8 +86,7 @@ export class SearchCache {
 
   private invalidate(version: string | null): void {
     this.version = version;
-    this.entries.clear();
-    this.usedBytes = 0;
+    this.clearPages();
     for (const request of this.pending.values()) request.controller.abort();
     this.pending.clear();
   }
@@ -68,38 +107,6 @@ export class SearchCache {
       return;
     }
     return view.response;
-  }
-
-  private remove(key: string): void {
-    const entry = this.entries.get(key);
-    if (!entry) return;
-    this.entries.delete(key);
-    this.usedBytes -= entry.bytes;
-  }
-
-  private lookup(key: string): Cached | undefined {
-    const entry = this.entries.get(key);
-    if (!entry) return;
-    if (entry.expires <= this.now()) {
-      this.remove(key);
-      return;
-    }
-    this.entries.delete(key);
-    this.entries.set(key, entry);
-    return entry;
-  }
-
-  private store(key: string, response: PlayerSearchResponse, firstCursor?: string | null): void {
-    this.remove(key);
-    const bytes = new TextEncoder().encode(key + (firstCursor ?? "") + JSON.stringify(response)).byteLength;
-    if (bytes > this.maxBytes || this.maxEntries < 1) return;
-    const now = this.now();
-    for (const [id, entry] of this.entries) if (entry.expires <= now) this.remove(id);
-    this.entries.set(key, { response, expires: now + this.ttlMs, bytes, firstCursor });
-    this.usedBytes += bytes;
-    while (this.entries.size > this.maxEntries || this.usedBytes > this.maxBytes) {
-      this.remove(this.entries.keys().next().value!);
-    }
   }
 
   async search(
@@ -173,4 +180,9 @@ export class SearchCache {
   }
 }
 
-export interface SearchPosition { hash: string; scrollY: number; focus: string | null }
+export interface SearchPosition {
+  hash: string;
+  scrollY: number;
+  focus: string | null;
+  shared?: { name: string; type?: string; top: number };
+}

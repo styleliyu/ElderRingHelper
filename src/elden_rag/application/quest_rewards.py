@@ -8,6 +8,7 @@ from pydantic import Field
 
 from elden_rag.application.catalog import CatalogService
 from elden_rag.application.facade import KnowledgeFacadeError
+from elden_rag.application.quest_directions import QuestDirections, reviewed_directions
 from elden_rag.application.quest_labels import _basis, _label
 from elden_rag.application.quest_places import (
     QuestDetailReader, QuestPlaceIndex, QuestStepLink, reachable_actors, reachable_step,
@@ -69,6 +70,10 @@ class RewardStep(StrictModel):
     checks: tuple[RewardCheck, ...]
 
 
+class RewardDetail(RewardStep):
+    directions: QuestDirections | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class QuestItemMention(QuestStepLink):
     item_id: str
     relation: Literal["text_mention"] = "text_mention"
@@ -83,7 +88,7 @@ class QuestRewards(StrictModel):
     entity_id: str
     availability: Literal["available", "empty", "no_data", "not_applicable"]
     total: int = 0
-    items: tuple[RewardStep, ...] = ()
+    items: tuple[RewardDetail, ...] = ()
     mentions: tuple[QuestItemMention, ...] = ()
 
 
@@ -94,7 +99,7 @@ class ItemMentionReader:
 
     def read(
         self, catalog: CatalogService, repository: DetailReadOnlyRepository, read_detail: QuestDetailReader,
-        center: str, members: tuple[str, ...], awards: list[RewardStep],
+        center: str, members: tuple[str, ...], awards: list[RewardDetail],
     ) -> tuple[QuestItemMention, ...]:
         proven = {(item.reward_id, item.quest_id, item.stage_id) for item in awards}
         article_members = set(catalog.member_ids.get(center, ()))
@@ -175,6 +180,22 @@ def _step(catalog: CatalogService, center: str, row: RewardBinding) -> RewardSte
     )
 
 
+def _detail(
+    catalog: CatalogService, center: str, row: RewardBinding, read_detail: QuestDetailReader | None,
+) -> RewardDetail | None:
+    step = _step(catalog, center, row)
+    if not step:
+        return None
+    directions = None
+    if callable(read_detail):
+        try:
+            directions = reviewed_directions(row, read_detail, catalog.build_id)
+        except (sqlite3.Error, RepositoryVersionError, KnowledgeFacadeError, KeyError, ValueError):
+            # Failure to confirm the route must not remove the independently verified link.
+            pass
+    return RewardDetail(**step.model_dump(), directions=directions)
+
+
 def read_quest_rewards(
     catalog: CatalogService, repository: DetailReadOnlyRepository, index: QuestRewardIndex, *,
     dataset_id: str, entity_id: str, permitted: bool,
@@ -194,7 +215,7 @@ def read_quest_rewards(
         return result.model_copy(update={"availability": "not_applicable"})
     members = tuple(catalog.member_ids[center]) if center == entity_id else (entity_id,)
     items = sorted(
-        (item for binding in index.lookup(repository, members) if (item := _step(catalog, center, binding))),
+        (item for binding in index.lookup(repository, members) if (item := _detail(catalog, center, binding, read_detail))),
         key=lambda item: (item.quest_id, item.display_order, item.stage_id, item.reward_id),
     )
     mentions = ()

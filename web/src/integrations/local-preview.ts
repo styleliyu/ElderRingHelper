@@ -17,7 +17,7 @@ function library(id: string, choice?: DatasetChoice) {
   section.dataset.dataset = id;
   const name = choice ? datasetShortName(choice) : datasetDisplayLabel(id);
   const version = choice && datasetVersion(choice);
-  const heading = element("h4", undefined, name);
+  const heading = element("h3", undefined, name);
   if (version) heading.append(element("span", undefined, version));
   const body = element("div", "chat-sources__body", t("等待检索", "Queued"));
   section.append(heading, body);
@@ -55,7 +55,7 @@ export function localCatalog(
   panel.append(disclosure);
 
   let current: AbortController | undefined;
-  const lookupLabel = t("查本地资料", "Look up locally");
+  const lookupLabel = t("看摘录", "Preview excerpts");
   const reset = (): void => {
     current?.abort();
     current = undefined;
@@ -84,7 +84,7 @@ export function localCatalog(
     disclosure.open = true;
     let next = 0, done = 0;
     const progress = () => {
-      summary.textContent = t(`资料摘录 · ${done}/${results.length} 库，每库最多两条`, `Source excerpts · ${done}/${results.length} libraries, up to 2 per library`);
+      summary.textContent = t(`摘录 ${done}/${results.length} 库 · 每库最多 2 条`, `Excerpts · ${done}/${results.length} libraries, up to 2 per library`);
     };
     progress();
 

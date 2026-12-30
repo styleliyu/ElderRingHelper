@@ -192,8 +192,8 @@ function checkSize(text: string): void {
 }
 
 export function exportBackup(library: SavedLibrary, includeNotes = false, includePresets = false) {
-  let omittedNotes = 0;
-  const records = library.records().map(portable);
+  let omittedNotes = 0, limited = false;
+  const records = library.records(() => { limited = true; }).map(portable);
   for (const record of records) {
     if (!record.note) continue;
     if (includeNotes && validNote(record.note)) continue;
@@ -209,7 +209,7 @@ export function exportBackup(library: SavedLibrary, includeNotes = false, includ
   const text = JSON.stringify({ format: FORMAT, version, records: additions.map(portable),
     ...(presets.length ? { presets } : {}) }, null, 2);
   checkSize(text);
-  return { text, count: additions.length, skipped: skipped + duplicates, omittedNotes,
+  return { text, count: additions.length, skipped: skipped + duplicates, omittedNotes, limited,
     presetCount: presets.length, presetsLimited: source?.persistent === false,
     omittedPresets: combinations.skipped + combinations.conflicts + combinations.duplicates + (source?.invalid ?? 0) };
 }

@@ -29,11 +29,26 @@
     column-gap: var(--page-gap);
   }
   .mod-fact-group:not(.mod-fact-pair) { grid-column: 1 / -1; }
-  :is(.mod-fact-group:not(.mod-fact-pair), .guide-profile) > .mod-facts:has(> :nth-child(2)) {
+  :is(.mod-fact-group:not(.mod-fact-pair), .guide-profile) > .mod-facts:has(> :nth-child(2)):not(:has(.mod-fact--series)),
+  .mod-fact-group:not(.mod-fact-pair) .mod-fact--series:has(dd + dd) {
     column-count: 2;
     column-gap: var(--page-gap);
-    & > div { break-inside: avoid; }
+    & > :is(div, dd) { break-inside: avoid; }
   }
+}
+
+.mod-facts > .mod-fact--series { display: block; }
+.mod-facts dt { scroll-margin-top: var(--entry-scroll-offset); }
+.mod-fact--series dt { column-span: all; }
+.mod-fact--series dd { padding-block: .48rem; }
+.mod-fact--series dd + dd { border-top: 1px solid var(--color-line); }
+.mod-fact__place {
+  margin: .2rem 0 0;
+  color: var(--color-muted);
+  font-size: .9rem;
+  line-height: 1.65;
+  text-wrap: pretty;
+  word-break: normal;
 }
 
 .mod-fact-group:is([data-group="attack"], [data-group="defense"]) .mod-facts > div {
@@ -56,6 +71,8 @@
 }
 
 @container guide-sheet (max-width: 26rem) {
+  .mod-facts { font-feature-settings: "palt"; }
+  .mod-fact--route dd:has(.mod-fact__target) { text-wrap: balance; word-break: keep-all; }
   .mod-facts .mod-fact--long {
     grid-template-columns: minmax(0, 1fr);
     gap: .15rem;

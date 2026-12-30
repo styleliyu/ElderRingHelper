@@ -41,7 +41,7 @@
 }
 .market-ingredients__note { margin: .45rem 0 .55rem; }
 .market-ingredients__status { flex: 1 1 12rem; margin: 0; }
-.market-ingredients__status:empty, .market-ingredients__actions .button[hidden] { display: none; }
+.market-ingredients__status:empty { display: none; }
 .market-ingredients__actions .button { font-size: .87rem; max-width: 100%; }
 .market-ingredients :focus-visible { outline: 2px solid var(--color-accent-strong); outline-offset: 2px; }
 @container ingredients (max-width: 28rem) {

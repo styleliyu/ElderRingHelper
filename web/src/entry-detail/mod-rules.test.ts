@@ -15,7 +15,8 @@ function library(guide: boolean) {
   }));
   const subcategory = guide ? "mod_guide" : "combat";
   const summaries = rows.map(row => ({
-    entity_id: row.id, entity_type: row.type, subcategory, name_zh: row.name, mod_item: guide ? {} : null,
+    entity_id: row.id, entity_type: row.type, subcategory, name_zh: row.name,
+    mod_item: guide ? { source_version: { label_zh: "适用版本", value_zh: "v1" } } : null,
   }));
   const entries = summaries.map((entry): EntryDetailResponse => ({
     schema_version: "entry-detail-v1", status: "found", profile: "local-full", build_id: "build",
@@ -42,10 +43,19 @@ function library(guide: boolean) {
   return { options, controller, entryDetail, entries };
 }
 
+async function openRules(options: ReturnType<typeof library>["options"]) {
+  await mountModRules(options);
+  const panel = options.content.querySelector<HTMLDetailsElement>("details.mod-rules")!;
+  expect(panel.open).toBe(false);
+  expect(options.api.entryDetail).not.toHaveBeenCalled();
+  panel.open = true;
+  await vi.waitFor(() => expect(panel.querySelectorAll("a")).toHaveLength(2));
+}
+
 it.each([true, false])("reads only the verified note section for related articles and home, guide=%s", async guide => {
   const { options, controller, entryDetail } = library(guide);
   const { content, book, signal, api } = options;
-  await mountModRules(options);
+  await openRules(options);
   const links = [...content.querySelectorAll(".mod-rules a")].map(link => link.textContent);
   expect(links).toEqual(["精准防御", "连击防御"]);
   expect(entryDetail).toHaveBeenCalledTimes(3);
@@ -68,7 +78,7 @@ it.each(["name", "build", "owner", "release", "withdrawn"])("does not offer a ch
   if (fault === "owner") Object.assign(target, { dataset_id: "convergence" });
   if (fault === "release") target.mod_item!.facts[0]!.value_zh = "v2";
   if (fault === "withdrawn") target.entry.availability = "partial";
-  await mountModRules(options);
+  await openRules(options);
   expect([...options.content.querySelectorAll(".mod-rules a")].map(link => link.textContent))
     .toEqual(["连击防御", "回避防御"]);
   controller.abort();

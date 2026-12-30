@@ -1,20 +1,17 @@
-import { ApiClient } from "../api/client";
+import type { ApiClient } from "../api/client";
 import type { EntryDetailResponse, SkillLinkItem, SkillLinkKind } from "../api/types";
 import { datasetReferenceLabel } from "../dataset-selection";
-import { element, textLink } from "../dom";
-import { displayEntryNames, getLocale, t } from "../i18n";
+import { element } from "../dom";
+import { displayEntryNames, t } from "../i18n";
 import { entryHash, selectionHref } from "../router";
 import type { createIconLookup } from "./icon-lookup";
 import { equipmentSkillLinks, readRelationGroup } from "./icon-pair";
-import type { verifiedCropItem } from "./icon-saved";
+import { cropLabel, cropLibrary, entryLink, groupedCrops, mountCropSections, showCropLinks, type CropLookup, type Picked } from "./screenshot-results";
 import type { ReverseGroup, ReverseLink } from "./reverse-links";
-import {
-  canReadShared, checkRelationLibrary, separateSharedAshes, sharedRelations, verifyRelationTarget,
-} from "./shared-relations";
+import { checkRelationLibrary, separateSharedAshes, sharedRelations, verifiedRelationEntry } from "./shared-relations";
 import "./screenshot-skills.css";
 
-type Picked = { crop: string; target: NonNullable<ReturnType<typeof verifiedCropItem>> };
-type Lookup = Pick<ReturnType<typeof createIconLookup>, "canPair" | "choose" | "recipeClient" | "clear">;
+type Lookup = CropLookup & Pick<ReturnType<typeof createIconLookup>, "choose">;
 type Group = { owner: string; equipment: Picked[]; skills: Picked[] };
 type Binding = SkillLinkItem["bindings"][number];
 type Match = { gear: Picked; skill: Picked; binding: Binding };
@@ -24,44 +21,10 @@ function equipmentId(id: string, type: string) {
     || (type === "shield" && /^er:shield:\d+$/.test(id)));
 }
 
-function groups(picks: readonly Picked[]) {
-  const books = new Map<string, Map<string, Picked>>();
-  const conflicts = new Set<string>();
-  for (const pick of picks) {
-    const { owner, build, type, id, name } = pick.target;
-    if (!["eldenring", "convergence", "the-hollow-throne"].includes(owner)) continue;
-    if (type === "skill" && !/^er:skill:\d+$/.test(id)) {
-      conflicts.add(owner);
-      continue;
-    }
-    if (type !== "skill" && !equipmentId(id, type)) continue;
-    const items = books.get(owner) ?? new Map<string, Picked>();
-    const prior = items.get(id)?.target;
-    if (prior && (prior.type !== type || prior.name !== name || prior.build !== build)) conflicts.add(owner);
-    if (!prior) items.set(id, pick);
-    books.set(owner, items);
-  }
-  const result: Group[] = [];
-  for (const [owner, items] of books) {
-    const entries = [...items.values()];
-    const build = entries[0]!.target.build;
-    if (conflicts.has(owner) || entries.some(item => item.target.build !== build)) continue;
-    const equipment = entries.filter(item => item.target.type !== "skill");
-    const skills = entries.filter(item => item.target.type === "skill");
-    if ((equipment.length && skills.length) || skills.length >= 3) result.push({ owner, equipment, skills });
-  }
-  return result;
-}
-
-function reader(lookup: Lookup, owner: string) {
-  try {
-    const client = lookup.recipeClient(owner, "skill");
-    if (client instanceof ApiClient && canReadShared(client, owner)) return client;
-  } catch { return; }
-}
-
-function cropTarget({ target, crop }: Picked) {
-  return { ...target, crop };
+async function revision(api: ApiClient, { target, crop }: Picked, signal: AbortSignal) {
+  const detail = await api.entryDetail<EntryDetailResponse>(target.id, new URLSearchParams(), signal);
+  if (signal.aborted || api.datasetId !== target.owner) throw new Error();
+  return verifiedRelationEntry({ ...target, crop }, detail).revision;
 }
 
 function sameBinding(a: Binding, b: Binding) {
@@ -73,13 +36,11 @@ function sameBinding(a: Binding, b: Binding) {
 async function matches(source: ApiClient, group: Group, signal: AbortSignal, current: () => boolean) {
   const api = source.localReader();
   if (!api || !current()) throw new Error();
-  const targets = [...group.equipment, ...group.skills].map(cropTarget);
-  await checkRelationLibrary(api, targets[0]!, signal);
+  const first = group.skills[0]!;
+  const checkEdition = () => checkRelationLibrary(api, { ...first.target, crop: first.crop }, signal);
+  await checkEdition();
   if (!current()) return;
-  const versions = await Promise.all(targets.map(async target => {
-    const detail = await api.entryDetail<EntryDetailResponse>(target.id, new URLSearchParams(), signal);
-    return verifyRelationTarget(target, detail).revision;
-  }));
+  const versions = await Promise.all([...group.equipment, ...group.skills].map(item => revision(api, item, signal)));
   if (!current() || new Set(versions).size !== 1) throw new Error();
   const results: Match[] = [];
   const incoming = new Map<string, ReturnType<typeof equipmentSkillLinks>>();
@@ -110,8 +71,7 @@ async function matches(source: ApiClient, group: Group, signal: AbortSignal, cur
           && row.bindings.some(other => sameBinding(binding, other)));
         if (owners.length !== 1) continue;
         const article = owners[0]!;
-        if (article.id === gear.target.id
-          && displayEntryNames(article.name, article.name_en).primary !== gear.target.name) throw new Error();
+        if (article.id === gear.target.id && displayEntryNames(article.name, article.name_en).primary !== gear.target.name) throw new Error();
         results.push({ gear, skill, binding });
         break;
       }
@@ -122,25 +82,8 @@ async function matches(source: ApiClient, group: Group, signal: AbortSignal, cur
     await check(gear, "ash_compatible");
   }
   if (!current()) return;
-  await checkRelationLibrary(api, targets[0]!, signal);
+  await checkEdition();
   return results;
-}
-
-function entryLink(href: string, name: string, current: () => boolean) {
-  const a = textLink(href, name);
-  a.target = "_blank";
-  a.rel = "noopener noreferrer";
-  a.onclick = a.onauxclick = (event: Event) => {
-    if (!current() || !a.isConnected || a.origin !== location.origin || a.getAttribute("href") !== href) {
-      event.preventDefault();
-    }
-  };
-  return a;
-}
-
-function label(pick: Picked, others: Picked[]) {
-  const name = pick.target.name;
-  return others.some(other => other !== pick && other.target.name === name) ? name + "（" + pick.crop + "）" : name;
 }
 
 function results(group: Group, rows: Match[], current: () => boolean) {
@@ -152,10 +95,10 @@ function results(group: Group, rows: Match[], current: () => boolean) {
   for (const { gear, skill, binding } of rows) {
     const row = element("li");
     const configuration = binding.weapon_id === gear.target.id ? "" : t(" · 其中一项配置", " · One configuration");
-    row.append(link(binding.weapon_id, label(gear, group.equipment) + configuration, "section-skill"),
+    row.append(link(binding.weapon_id, cropLabel(gear, group.equipment) + configuration, "section-skill"),
       binding.ash_id ? link(binding.ash_id, t("可装对应战灰", "Compatible Ash of War"), "section-skill-links")
         : element("span", "", t("自带", "Default")),
-      link(binding.skill_id, label(skill, group.skills), "section-skill-links"));
+      link(binding.skill_id, cropLabel(skill, group.skills), "section-skill-links"));
     list.append(row);
   }
   return list;
@@ -183,98 +126,55 @@ function weaponResults(group: ReverseGroup, current: () => boolean) {
 }
 
 export function mountScreenshotSkills(host: HTMLElement, lookup: Lookup) {
-  const panel = element("div", "screenshot-skills");
-  panel.hidden = true;
-  host.append(panel);
-  let previous: readonly Picked[] | undefined;
-  const cleanups: (() => void)[] = [];
-  function clear() {
-    previous = undefined;
-    for (const cleanup of cleanups.splice(0)) cleanup();
-    panel.replaceChildren();
-    panel.hidden = true;
-  }
-  function sync(picks: readonly Picked[], valid: () => boolean) {
-    if (previous === picks) return;
-    clear();
-    previous = picks;
-    for (const group of groups(picks)) {
-      const api = reader(lookup, group.owner);
+  return mountCropSections(host, "screenshot-skills", lookup, (picks, add) => {
+    const books = groupedCrops(picks, item => item.type === "skill" || equipmentId(item.id, item.type));
+    for (const [owner, entries] of books) {
+      const skills = entries.filter(item => item.target.type === "skill");
+      if (!skills.length || skills.some(item => !/^er:skill:\d+$/.test(item.target.id))) continue;
+      const equipment = entries.filter(item => item.target.type !== "skill");
+      const api = cropLibrary(lookup, owner, "skill");
       if (!api) continue;
-      if (group.skills.length >= 3) append(group, api, true);
-      if (group.equipment.length) append(group, api, false);
-    }
-
-    function append(group: Group, api: ApiClient, shared: boolean) {
-      const { owner, equipment, skills } = group;
-      const allowed = () => lookup.canPair(owner, "skill")
-        && (shared || equipment.every(item => lookup.choose.accepts(owner, item.target.type)));
-      if (!allowed()) return;
-      const area = element("details");
-      const title = datasetReferenceLabel(owner) + (shared
-        ? t(` · 查 ${skills.length} 项战技的共同武器`, ` · Weapons for all ${skills.length} skills`)
-        : t(` · 查 ${equipment.length} 件装备与 ${skills.length} 项战技`,
-          ` · Check equipment (${equipment.length}) and skills (${skills.length})`));
-      const status = element("div", "muted");
-      status.setAttribute("role", "status");
-      const body = element("div");
-      area.append(element("summary", "", title), status, body);
-      panel.append(area);
-      panel.hidden = false;
-      let request: AbortController | undefined;
-      const stop = () => {
-        request?.abort();
-        request = undefined;
-        status.textContent = "";
-        body.replaceChildren();
-      };
-      cleanups.push(() => { area.ontoggle = null; stop(); });
-      area.ontoggle = () => {
-        stop();
-        if (!area.open || !valid() || !allowed()) return;
-        lookup.clear();
-        const locale = getLocale();
-        const { signal } = request = new AbortController();
-        const current = () => !signal.aborted && area.open && area.isConnected && !panel.hidden
-          && api.datasetId === owner && locale === getLocale() && valid() && allowed();
-        function failed() {
-          if (!current()) return;
-          status.textContent = t("资料不全或版本已变，暂时无法核实装备与战技。", "Could not verify these skills for this edition.");
-          request?.abort();
-        }
-        if (shared) {
-          const names = skills.map(item => label(item, skills)).join(t("、", ", "));
+      const selection = api.selectionSignal;
+      const allowed = () => !selection.aborted && api.datasetId === owner && lookup.canPair(owner, "skill");
+      const unavailable = t("当前版本无法核实装备与战技。", "Cannot verify these skills for this edition.");
+      if (skills.length >= 3) add({
+        title: datasetReferenceLabel(owner) + t(" · 查所选战技的共同武器", " · Weapons for all selected skills"),
+        allowed, unavailable,
+        async read(status, body, signal, current) {
+          const names = skills.map(item => cropLabel(item, skills)).join(t("、", ", "));
           status.textContent = t(`正在核对可装武器 · ${names}`, `Checking compatible weapons · ${names}`);
-          const targets = skills.map(cropTarget);
+          const targets = skills.map(({ target, crop }) => ({ ...target, crop }));
           const href = (id: string) => selectionHref(owner, [owner], entryHash(id));
-          void sharedRelations(targets, api, signal, href).then(result => {
-            if (!current()) return;
-            const count = result.rows.length;
-            if (!count) {
-              status.textContent = t(`已收录的武器中，没有同一配置能分别装上这些战技 · ${names}`,
-                `No recorded weapon configuration accepts each of these skills · ${names}`);
-              return;
-            }
-            status.textContent = t(`共 ${count} 把武器，每把可任选下列一种战灰。点名称另页查看。`,
-              `${count} weapons. Each takes one of the listed Ashes at a time. Links open in a new tab.`);
-            body.append(weaponResults(result, current));
-          }).catch(failed);
-          return;
-        }
-        status.textContent = t("正在核对自带战技与可装战灰…", "Checking default skills and compatible Ashes…");
-        void readRelationGroup(signal, active => matches(api, group, active, current)).then(rows => {
+          const result = await sharedRelations(targets, api, signal, href);
+          if (!current()) return;
+          const count = result.rows.length;
+          if (!count) {
+            status.textContent = t(`已收录的武器中，没有同一配置能分别装上这些战技 · ${names}`,
+              `No recorded weapon configuration accepts each of these skills · ${names}`);
+            return;
+          }
+          status.textContent = t(`共 ${count} 把武器，每把可任选一种战灰。`,
+            `${count} weapons. Choose one Ash per weapon.`);
+          body.append(weaponResults(result, current));
+        },
+      });
+      if (equipment.length) add({
+        title: datasetReferenceLabel(owner) + t(" · 核对装备与战技", " · Check equipment and skills"),
+        allowed: () => allowed() && equipment.every(item => lookup.choose.accepts(owner, item.target.type)),
+        unavailable,
+        async read(status, body, signal, current) {
+          status.textContent = t("正在核对自带战技与可装战灰…", "Checking default skills and compatible Ashes…");
+          const group = { owner, skills, equipment };
+          const rows = await readRelationGroup(signal, active => matches(api, group, active, current));
           if (!current() || !rows) return;
           if (!rows.length) {
             status.textContent = t("暂未核实这些组合，能否安装仍需在游戏内确认。",
               "No verified matches yet. Check compatibility in game.");
             return;
           }
-          status.textContent = t("可装不代表已装，未列出的组合仍待核实。点名称另页查看。",
-            "Only verified configurations are listed. Compatible Ashes may not be equipped. Links open in a new tab.");
-          body.append(results(group, rows, current));
-        }).catch(failed);
-      };
+          showCropLinks(status, body, results(group, rows, current));
+        },
+      });
     }
-  }
-  return { sync, clear };
+  });
 }

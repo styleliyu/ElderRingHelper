@@ -9,7 +9,7 @@
 .mechanics-directory details[open] summary { color: var(--color-accent-strong); }
 .mechanics-directory > summary { font-size: .94rem; font-weight: 600; }
 .mechanics-directory summary::marker { color: var(--color-muted); }
-.mechanics-directory__fields, .mechanics-directory__status {
+.mechanics-directory__fields, .mechanics-directory__status:not([hidden]) {
   display: flex;
   align-items: center;
   flex-wrap: wrap;

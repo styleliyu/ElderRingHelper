@@ -1,12 +1,14 @@
-import { button as makeButton, element as makeElement, textLink } from "../dom";
+import { button as makeButton, element as makeElement, statusElement, textLink } from "../dom";
 import type { ApiClient } from "../api/client";
 import type { EntryDetailResponse, GuideLink } from "../api/types";
 import { hydrateEntryThumbnails } from "../components/entry-image";
+import type { PanelHistory } from "../entry-reading";
 import { displayEntryNames, ENTITY_TYPE_LABELS_EN, isEn, t } from "../i18n";
 import { entryHash, resolveRoute } from "../router";
+import { onSearchInput } from "../search/interaction";
 import { ENTITY_TYPES } from "../search/state";
 import { entryTypeLabel } from "./entry-controls";
-import { guideRecipes } from "./guide-recipes";
+import { guideRecipes, type Citation, type GuideListView, type GuideReading } from "./guide-recipes";
 import { checkedGuideRecipe, hasText, isRecipeLink, verifiedGuideLinks } from "./guide-link-data";
 import "./guide-links.css";
 
@@ -14,6 +16,8 @@ export const GUIDE_EXCERPT_ANCHOR = "guide-excerpt";
 const FILTER_AT = 7;
 const typeNames = new Map<string, string>(ENTITY_TYPES);
 const verifiedTargets = new WeakMap<HTMLElement, { dataset: string; ids: Set<string> }>();
+const visits = new Map<number, { lists: GuideListView[]; citations: boolean[] }>();
+let nextVisit = Date.now();
 
 export function relationLabel(link: GuideLink): string {
   const fromEquipment = link.direction === "outgoing";
@@ -29,9 +33,13 @@ export function relationLabel(link: GuideLink): string {
   }
 }
 
-function cardFor(
-  link: GuideLink, entry: EntryDetailResponse["entry"], showExcerpt: () => void,
-): HTMLElement {
+function appendQualifier(host: HTMLElement, link: GuideLink) {
+  if (link.qualifier_zh && link.qualifier_en) {
+    host.append(makeElement("p", "guide-link__scope", t(link.qualifier_zh, link.qualifier_en)));
+  }
+}
+
+function cardFor(link: GuideLink, cite: Citation): HTMLElement {
   const card = makeElement("article", "guide-link");
   card.dataset.kind = link.kind;
   card.dataset.direction = link.direction;
@@ -46,12 +54,8 @@ function cardFor(
     card.append(fixed);
   }
 
-  const qualifier = link.qualifier_zh && link.qualifier_en && t(link.qualifier_zh, link.qualifier_en);
-  if (qualifier && link.kind !== "related") {
-    const scope = makeElement("p", "guide-link__scope", qualifier);
-    card.append(scope);
-  }
-  card.append(citation(link, entry, showExcerpt));
+  if (link.kind !== "related") appendQualifier(card, link);
+  card.append(cite(link));
   return card;
 }
 
@@ -67,20 +71,14 @@ function citation(link: GuideLink, entry: EntryDetailResponse["entry"], showExce
     const names = link.direction === "outgoing" ? [current, other] : [other, current];
     direction.textContent = t("延伸阅读", "Further reading") + " · " + names.join(" → ");
     evidence.append(direction);
-  }
-
-  const qualifier = link.qualifier_zh && link.qualifier_en && t(link.qualifier_zh, link.qualifier_en);
-  if (qualifier && link.kind === "related") {
-    const scope = makeElement("p", "guide-link__scope", qualifier);
-    evidence.append(scope);
+    appendQualifier(evidence, link);
   }
   const quote = makeElement("blockquote");
   quote.lang = isEn() ? "en" : "zh-CN";
   quote.textContent = t(link.evidence_zh, link.evidence_en);
-  const source = makeElement("a", "text-link guide-link__source");
-  source.href = entryHash(link.evidence_id) + "?anchor=" + GUIDE_EXCERPT_ANCHOR;
   const local = link.evidence_id === entry.entity_id;
-  source.textContent = t("查看原文 · ", "Source entry · ") + (local ? current : other);
+  const source = textLink(entryHash(link.evidence_id) + "?anchor=" + GUIDE_EXCERPT_ANCHOR,
+    t("查看原文 · ", "Source entry · ") + (local ? current : other), "text-link guide-link__source");
   if (local) {
     source.addEventListener("click", event => {
       if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
@@ -96,27 +94,32 @@ function key(text: string): string {
   return text.normalize("NFKC").toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
 }
 
-function relatedCards(rows: GuideLink[], entry: EntryDetailResponse["entry"], showExcerpt: () => void): HTMLElement {
+function relatedCards(rows: GuideLink[], cite: Citation, reading: GuideReading): HTMLElement {
   const list = makeElement("div", "guide-links__cards");
   const limit = rows.length >= FILTER_AT ? 5 : Math.max(5, rows.filter(link => link.kind !== "related").length);
-  const cards = rows.map(link => cardFor(link, entry, showExcerpt));
+  const cards = rows.map(link => cardFor(link, cite));
   list.append(...cards.slice(0, limit));
   if (cards.length <= limit) return list;
   const more = makeElement("details", "guide-links__more");
+  const search = makeElement("input");
+  let previousOpen = false;
+  const saved = reading.list(() => ({ query: search.value, before: previousOpen, open: more.open }));
+  previousOpen = !!saved?.before;
   const summary = makeElement("summary", undefined, t("更多相关词条", "More related entries"));
-  more.append(summary, ...cards.slice(limit));
+  const extraCards = makeElement("div", "guide-links__cards");
+  extraCards.append(...cards.slice(limit));
+  more.append(summary, extraCards);
   list.append(more);
+  more.open = !!saved?.open;
   if (rows.length < FILTER_AT) return list;
 
   const tools = makeElement("div", "guide-links__tools");
-  const search = makeElement("input");
   search.type = "search";
   search.className = "guide-links__filter";
   search.placeholder = t("按名称、类型或说明筛选", "Filter by name, type or note");
   search.setAttribute("aria-label", t("筛选相关词条", "Filter related entries"));
   search.autocomplete = "off";
-  const count = makeElement("small", "guide-links__count");
-  count.setAttribute("role", "status");
+  const count = statusElement("small", "guide-links__count");
   const clear = makeButton(t("清空", "Clear"), undefined, "button button--quiet guide-links__clear");
   clear.setAttribute("aria-label", t("清空相关词条筛选", "Clear related entry filter"));
   tools.append(search, clear, count);
@@ -129,8 +132,8 @@ function relatedCards(rows: GuideLink[], entry: EntryDetailResponse["entry"], sh
     const notes = [link.qualifier_zh || link.evidence_zh, link.qualifier_en || link.evidence_en] as const;
     return { card: cards[i]!, names, fields, notes: notes.map(key), text: t(...notes) };
   });
-  let filtering = false;
-  let previousOpen = false;
+  search.value = saved?.query ?? "";
+  let filtering = !!search.value;
   function refresh() {
     const terms = search.value.trim().split(/\s+/u).map(key).filter(Boolean);
     if (!filtering && terms.length) previousOpen = more.open;
@@ -149,17 +152,18 @@ function relatedCards(rows: GuideLink[], entry: EntryDetailResponse["entry"], sh
         const note = makeElement("p", "guide-link__match", text);
         card.querySelector("h3")!.after(note);
       }
-      if (!hit) more.append(card);
+      if (!hit) extraCards.append(card);
       else if (!remaining.length) matches.push(card);
       else other.push(card);
     }
     // A product's own name takes precedence over incidental mentions in another item's citation.
     matches.push(...other);
     more.before(...matches.slice(0, limit));
-    more.append(...matches.slice(limit));
+    extraCards.append(...matches.slice(limit));
     more.hidden = matches.length <= limit;
     count.hidden = !!matches.length;
     count.textContent = matches.length ? "" : t("没有匹配的词条", "No matches");
+    reading.remember();
   }
   function reset() {
     search.value = "";
@@ -167,8 +171,7 @@ function relatedCards(rows: GuideLink[], entry: EntryDetailResponse["entry"], sh
     search.focus({ preventScroll: true });
   }
   clear.onclick = reset;
-  search.oninput = event => { if (!(event as InputEvent).isComposing) refresh(); };
-  search.addEventListener("compositionend", refresh);
+  onSearchInput(search, refresh);
   search.onkeydown = event => {
     if (event.isComposing || event.key !== "Escape" || !search.value) return;
     event.preventDefault();
@@ -176,19 +179,44 @@ function relatedCards(rows: GuideLink[], entry: EntryDetailResponse["entry"], sh
     reset();
   };
   refresh();
+  more.open = !!saved?.open;
   return list;
 }
 
 export function guideLinks(
   detail: EntryDetailResponse, dataset: string, showExcerpt: () => void,
+  shownSellers?: ReadonlySet<GuideLink>, views?: PanelHistory,
 ): HTMLElement | null {
-  const all = verifiedGuideLinks(detail, dataset);
+  const all = verifiedGuideLinks(detail, dataset).filter(link => !shownSellers?.has(link));
   if (!all.length) return null;
   const rows = all.filter(link => !isRecipeLink(link));
-  const recipes = guideRecipes(detail.entry, all.filter(isRecipeLink), checkedGuideRecipe(detail, dataset, all),
-    link => citation(link, detail.entry, showExcerpt));
-
   const section = makeElement("section", "detail-section guide-links");
+  const saved = visits.get(views?.read("guideLinks") ?? 0);
+  const visit = ++nextVisit;
+  const lists: (() => GuideListView)[] = [];
+  const citations: HTMLDetailsElement[] = [];
+  const reading: GuideReading = {
+    list(read) {
+      const initial = saved?.lists[lists.length];
+      lists.push(read);
+      return initial;
+    },
+    remember() {
+      if (!views || !section.isConnected) return;
+      visits.set(visit, { lists: lists.map(read => read()), citations: citations.map(c => c.open) });
+      if (visits.size > 24) visits.delete(visits.keys().next().value!);
+      views.write("guideLinks", visit);
+    },
+  };
+  section.addEventListener("toggle", reading.remember, true);
+  // The filtered DOM can be reordered. Capture citations in their original evidence order.
+  const cite: Citation = link => {
+    const note = citation(link, detail.entry, showExcerpt);
+    if (saved?.citations[citations.length]) note.open = true;
+    citations.push(note);
+    return note;
+  };
+  const recipes = guideRecipes(detail.entry, all.filter(isRecipeLink), checkedGuideRecipe(detail, dataset, all), cite, reading);
   section.dataset.sectionKind = "guide_links";
   verifiedTargets.set(section, { dataset, ids: new Set(all.map(link => link.entity_id)) });
   const title = makeElement("h2", undefined, recipes?.title ?? t("相关词条", "Related entries"));
@@ -201,7 +229,7 @@ export function guideLinks(
     section.append(other);
   }
   rows.sort((a, b) => Number(a.kind === "related") - Number(b.kind === "related"));
-  section.append(relatedCards(rows, detail.entry, showExcerpt));
+  section.append(relatedCards(rows, cite, reading));
   return section;
 }
 

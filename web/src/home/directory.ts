@@ -1,7 +1,6 @@
 import type { CatalogSummary, DatasetChoice } from "../api/types";
 import { entrySigil } from "../components/sigil";
 import { element } from "../dom";
-import { t } from "../i18n";
 import { CATEGORIES, coveredCategoryLabel } from "../search/categories";
 import "./directory.css";
 
@@ -48,23 +47,10 @@ export function categoryDirectory(books: DatasetChoice[], ids: string[]): HTMLEl
     const name = coveredCategoryLabel(category, types);
     const icon = members.find(type => types?.[type]) ?? members[0] ?? id;
     const row = element("li");
-    const line = element("div", "wiki-directory__line");
     const link = element("a", "wiki-directory__category");
     link.href = "#/search?category=" + id;
     link.append(entrySigil(icon), element("span", "", name));
-    line.append(link);
-    if (count !== undefined) {
-      const amount = element("span", "wiki-directory__count", String(count));
-      const label = selected.length > 1
-        ? t(`${count} 条，同名词条按库分别计数`, `${count} entries, counted separately in each library`)
-        : t(`${count} 条`, `${count} entries`);
-      link.setAttribute("aria-label", name + " · " + label);
-      link.title = name + " · " + label;
-      amount.title = label;
-      amount.setAttribute("aria-hidden", "true");
-      line.append(amount);
-    }
-    row.append(line);
+    row.append(link);
     list.append(row);
   }
   return list;

@@ -132,6 +132,7 @@ export function mountBranchChoices(
           choose(stage, { id, group, remove: control.getAttribute("aria-pressed") === "true" });
         }
       }, "text-link quest-route-pick");
+      control.id = stage.id + "-pick-" + id;
       control.dataset.routeChoice = id;
       option.append(control);
       controls.push((choices, other) => {

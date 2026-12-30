@@ -166,7 +166,6 @@
   color: var(--color-accent-strong);
   background: var(--color-accent-soft);
 }
-.dataset-picker__tools[hidden], .dataset-picker__row[hidden] { display: none; }
 .dataset-picker__filters:not([hidden]) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
@@ -456,13 +455,7 @@
 @media (max-width: 66rem) {
   .app-shell:not(.app-shell--multiple) .dataset-picker__badge { display: none; }
   .dataset-picker__label {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    white-space: normal;
-    text-wrap: balance;
-    overflow-wrap: anywhere;
-    line-height: 1.18;
+    line-height: 1.4;
   }
 }
 @media (max-width: 58rem) {

@@ -115,6 +115,10 @@ it.each(["initial", "scroll", "focus"])("opens the keyboard-linked article unles
   stop = createApp(document.body, { api });
   await vi.dynamicImportSettled();
   await vi.waitFor(() => expect(document.querySelector(".entry-topic-link")).not.toBeNull());
+  const related = get<HTMLDetailsElement>(".entry-topics");
+  expect(related.open).toBe(false);
+  related.querySelector("summary")!.click();
+  expect(related.open).toBe(true);
   const link = get(".entry-topic-link");
   link.focus();
   link.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
@@ -218,8 +222,10 @@ it("keeps the desktop row, narrow picker and history in sync as filters change t
   verify("er:goods:2", "2 / 2");
   filter(".topic-scope", "dlc");
   verify("er:goods:2", "1 / 1");
+  expect(get(".topic-move").hidden).toBe(true);
   filter(".topic-scope", "");
   verify("er:goods:2", "2 / 2");
+  expect(get(".topic-move").hidden).toBe(false);
   filter(".topic-search", "missing");
   verify("", "0 / 0");
   expect(get(".topic-index").hidden).toBe(true);
@@ -311,6 +317,82 @@ it("links all quest stages to the exact member, keeps shared warnings once, and 
   filter(".topic-kind", "exclusive");
   expect(get(".is-match .topic-branch-kind").textContent).toBe("互斥选择 · 攻略记载");
   expect(get(".is-match").textContent).toContain("继续");
+});
+
+it("remembers a quest tab departure along with the open condition and current branch filter", async () => {
+  const group = choices.items[0]!;
+  const data = { ...choices, items: [{ ...group, source: { ...group.source, next_zh: "先取得钥匙" } }] };
+  const { api, mount, settings, write } = setup(data, "view=choices", {
+    questDirectory: true, from: "#/topic/quest-choices?view=quests&q=人物",
+  });
+  vi.spyOn(api, "localReader").mockReturnValue(api);
+  mount();
+  await ready();
+  expect(get(".topic-home").textContent).toBe("← 全部支线");
+  expect(document.activeElement).toBe(document.body);
+  filter(".topic-kind", "exclusive");
+  get<HTMLDetailsElement>(".topic-setup").open = true;
+  const tab = '.quest-tabs a[href*="items=all"]';
+  get(tab).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  const [view, hash] = write.mock.lastCall!;
+  expect(view.expanded).toBe(true);
+  expect(hash).toContain("kind=exclusive");
+  expect(hash).not.toContain("items");
+  stop?.();
+  settings.query = new URLSearchParams(hash.split("?")[1]);
+  settings.read = () => view;
+  mount();
+  await ready();
+  expect(get<HTMLDetailsElement>(".topic-setup").open).toBe(true);
+  expect(get<HTMLSelectElement>(".topic-kind").value).toBe("exclusive");
+  expect(document.activeElement).toBe(get(tab));
+});
+
+it("keeps quest item filters usable after a partial failure and only reloads the missing source", async () => {
+  const { api, mount } = setup(choices, "items=all&edition=v-test", { questDirectory: true });
+  const empty = { ...base, availability: "empty", total: 0, items: [] };
+  vi.spyOn(api, "localReader").mockReturnValue(api);
+  const rewards = vi.spyOn(api, "questItems").mockRejectedValueOnce(new Error()).mockResolvedValue(empty);
+  const text = vi.spyOn(api, "questTextItems").mockResolvedValue(empty);
+  mount();
+  await vi.waitFor(() => expect(document.querySelector(".quest-items__status button")).toBeTruthy());
+  filter(".quest-items__search", "海妲");
+  const retry = get<HTMLButtonElement>(".quest-items__status button");
+  retry.focus();
+  retry.click();
+  expect(document.activeElement).toBe(get(".quest-items__search"));
+  await vi.waitFor(() => expect(get(".quest-items__status").textContent).toContain("未找到"));
+  expect(get<HTMLInputElement>(".quest-items__search").value).toBe("海妲");
+  expect(rewards).toHaveBeenCalledTimes(2);
+  expect(text).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a quest item search and returns to its tab after leaving the items panel", async () => {
+  const { api, mount, write, settings } = setup(choices, "items=all&edition=v-test", {
+    questDirectory: true, from: "#/topic/quest-choices?kind=exclusive",
+  });
+  const empty = { ...base, availability: "empty", total: 0, items: [] };
+  vi.spyOn(api, "localReader").mockReturnValue(api);
+  vi.spyOn(api, "questItems").mockResolvedValue(empty);
+  vi.spyOn(api, "questTextItems").mockResolvedValue(empty);
+  mount();
+  await vi.waitFor(() => expect(document.querySelector(".quest-items:not([aria-busy])")).toBeTruthy());
+  expect(get(".topic-home").textContent).toBe("← 关键选择");
+  filter(".quest-items__search", "米莉森");
+  const tab = '.quest-tabs a[href*="view=quests"]';
+  const scroll = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+  const position = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+  position.mockReturnValue({ top: 210, height: 44 } as DOMRect);
+  get(tab).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  const [view] = write.mock.lastCall!;
+  stop?.();
+  settings.read = () => view;
+  position.mockReturnValue({ top: 252, height: 44 } as DOMRect);
+  mount();
+  await vi.waitFor(() => expect(document.querySelector(".quest-items:not([aria-busy])")).toBeTruthy());
+  expect(get<HTMLInputElement>(".quest-items__search").value).toBe("米莉森");
+  expect(document.activeElement).toBe(get(tab));
+  expect(scroll).toHaveBeenCalledWith({ top: 42, behavior: "instant" });
 });
 
 it("reopens the conditions before restoring a quest branch, without sharing them in the URL", async () => {

@@ -288,6 +288,54 @@ def test_inactive_manifest_never_enables_numeric_reads_at_mount(released, tmp_pa
 
 
 @pytest.mark.private_current
+def test_public_title_filters_never_consult_local_structured_or_detail_rows(current_vanilla, monkeypatch):
+    client = current_vanilla
+    catalog = client.app.state.catalog_service
+    service = client.app.state.search_service
+    structured = service.retrievers["structured"]
+    deny = Mock(side_effect=AssertionError("title filter reached local numbers"))
+    monkeypatch.setattr(structured, "matching_configurations", deny)
+    monkeypatch.setattr(catalog, "_numeric_ids", deny)
+    filters = {"numeric_conditions": [{"field": "weight", "operator": "lt", "value": 10}]}
+
+    def results(endpoint, constraints):
+        body = {"query": "名刀 月隐", "require_all_terms": True}
+        body.update({"catalog_filters": constraints, "stat_context": "shared"} if endpoint == "search" else constraints)
+        response = client.post("/v1/" + endpoint, headers=PROXY, json=body)
+        assert response.status_code == 200
+        return response.json()["total"]
+
+    for endpoint in ("search", "catalog"):
+        assert results(endpoint, filters) == 0
+        assert results(endpoint, {**filters, "weapon_types": ["1"]}) == 0
+        with monkeypatch.context() as changed:
+            changed.setattr(structured, "repository", catalog.repository)
+            assert results(endpoint, filters) == 0
+    deny.assert_not_called()
+
+
+
+def test_released_combined_terms_keep_the_numeric_context_and_visible_owner(public_weight, monkeypatch):
+    state = public_weight.app.state
+    reader = state.search_service.repository
+    assert reader is state.catalog_service.repository and reader.verified_public_release
+    facade = state.knowledge_facade
+    search = Mock(wraps=facade.search)
+    monkeypatch.setattr(facade, "search", search)
+    response = public_weight.post("/v1/search", headers=PROXY, json={
+        "query": "焰星 短刃", "require_all_terms": True, "stat_context": "shared",
+        "catalog_filters": {"numeric_conditions": [{"field": "weight", "operator": "lt", "value": 10}]},
+    })
+    assert response.status_code == 200 and response.json()["total"] == 1
+    # Facets may issue a second search without the numeric predicate.
+    queries = [call.args[0] for call in search.call_args_list]
+    assert sum(bool(query.numeric_conditions) for query in queries) == 1
+    for query in queries:
+        assert not query.allow_local_descriptions and query.stat_context == "shared"
+        assert query.allowed_entity_ids == {WEAPON}
+
+
+@pytest.mark.private_current
 def test_public_game_name_intersection_scope_and_numeric_filters_are_consistent(current_vanilla):
     client = current_vanilla
 

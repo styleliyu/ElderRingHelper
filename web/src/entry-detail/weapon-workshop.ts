@@ -73,6 +73,12 @@ export function weaponWorkshop(section: HTMLElement, options: Options) {
   const toolbar = element("div", "stat-toolbar");
   const panel = element("details", "weapon-workshop");
   const summary = element("summary");
+  const placeStatus = () => {
+    const focus = document.activeElement;
+    const field = focus === document.body ? toolbar.firstElementChild
+      : toolbar.contains(focus) && focus ? focus.closest(".stat-toolbar__field") : null;
+    (panel.open ? field ?? summary : panel).after(refreshStatus);
+  };
   const current = element("strong");
   const enchant = element("span", "workshop-coating");
   const adjust = element("span", "text-link");
@@ -84,6 +90,8 @@ export function weaponWorkshop(section: HTMLElement, options: Options) {
   };
   updateLabel();
   summary.onclick = () => {
+    // A reload can happen before the browser dispatches the queued toggle.
+    options.views?.write("workshop", !panel.open);
     if (panel.open) return;
     requestAnimationFrame(() => {
       const result = section.querySelector(".mechanic-group");
@@ -94,6 +102,7 @@ export function weaponWorkshop(section: HTMLElement, options: Options) {
   };
   panel.ontoggle = () => {
     updateLabel();
+    placeStatus();
     options.views?.write("workshop", panel.open);
   };
   const confirm = (affinity: string, level: number | undefined, stat: DetailStat | undefined) => {
@@ -125,5 +134,5 @@ export function weaponWorkshop(section: HTMLElement, options: Options) {
     if (reference) refreshStatus.after(reference.note);
   }
   if (note) (panel.parentNode ? panel : header)?.append(element("p", "muted stat-toolbar-note", note));
-  return { panel: panel.parentNode ? panel : null, affinitySelect, upgradeSelect, confirm };
+  return { panel: panel.parentNode ? panel : null, affinitySelect, upgradeSelect, confirm, placeStatus };
 }

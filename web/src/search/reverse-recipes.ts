@@ -47,7 +47,7 @@ async function recipeReader(ctx: ReverseContext) {
   if (!client || !ctx.current() || !readable(ctx)) return;
   return {
     notes: (id: string) => readRecipeNotes(client, id, detail.build_id, signal),
-    ingredients: (id: string) => loadVanillaRecipe(client, id, detail.build_id, signal),
+    ingredients: (id: string) => loadVanillaRecipe(client, id, detail.build_id, signal, { throwOnError: true }),
   };
 }
 

@@ -1,4 +1,4 @@
-import { element as node } from "../dom";
+import { element as node, statusElement } from "../dom";
 import type { ApiClient } from "../api/client";
 import type { DatasetChoice, EntryIdentity } from "../api/types";
 import { compareGroupForType } from "../compare-fields";
@@ -10,7 +10,8 @@ import { entryHash, selectionHref } from "../router";
 import type { CatalogResponse } from "../search/catalog";
 import { entryTypeLabel } from "./entry-controls";
 import { mobileSheet } from "./reader";
-import { createWorldReading, nameKey, type ReadingSnapshot } from "./world-reading";
+import { discardReadingReturn } from "./reading-pairs";
+import { createWorldReading, nameKey, returningSheet, type ReadingSnapshot } from "./world-reading";
 import { canCompareArticle, currentSlot, readingLibraryName } from "./world-reading-view";
 
 const PAGE_SIZE = 100;
@@ -116,8 +117,7 @@ export function addNameLookup(
     : t("查找其他资料库中同中文名或英文名的词条。打开或对比时会同时选中两个库。",
         "Find matching Chinese or English names in other datasets. Opening or comparing a match selects both datasets."));
   const list = node("div", "same-name-lookup__list");
-  const summary = node("span", "same-name-lookup__status");
-  summary.setAttribute("role", "status");
+  const summary = statusElement("span", "same-name-lookup__status");
   dialog.append(panel);
   host.append(trigger);
 
@@ -139,7 +139,10 @@ export function addNameLookup(
     if (dialog.open && typeof dialog.close === "function") dialog.close();
     else dialog.removeAttribute("open");
     dialog.remove();
-    if (!lifetime.aborted && trigger.isConnected) trigger.focus({ preventScroll: true });
+    if (!lifetime.aborted && trigger.isConnected) {
+      discardReadingReturn(api);
+      trigger.focus({ preventScroll: true });
+    }
     if (!lifetime.aborted && viewingSheet()) history.back();
   }
   const owner = current.id;
@@ -178,7 +181,9 @@ export function addNameLookup(
       if (viewingSheet()) history.back();
       return;
     }
-    if (window.innerWidth < 960) {
+    const previous = returningSheet(api);
+    if (previous) dialog.id = previous;
+    if (previous || (previous === undefined && window.innerWidth < 960)) {
       sheetHref = location.href;
       if (!viewingSheet()) history.pushState({ ...history.state, lookupFor: { href: sheetHref, id: dialog.id } }, "", sheetHref);
       sheet({ id: dialog.id });
@@ -191,8 +196,7 @@ export function addNameLookup(
     const toggle = node("button", "button button--quiet same-name-lookup__toggle");
     toggle.type = "button";
     tools.append(jumps, toggle);
-    const skipped = node("div", "same-name-lookup__skipped");
-    skipped.setAttribute("role", "status");
+    const skipped = statusElement("div", "same-name-lookup__skipped");
     const failures = node("div", "same-name-lookup__failures");
     const results = node("div", "same-name-lookup__results");
     list.replaceChildren(skipped, failures, results);

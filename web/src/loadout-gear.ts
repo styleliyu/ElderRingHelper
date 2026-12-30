@@ -6,6 +6,7 @@ import type { LoadoutItem } from "./saved-loadout-plans";
 import type { EffectEntry } from "./loadout-effects";
 import type { DefenseSet } from "./loadout-defense";
 import { excludedLoadoutArmor as excluded } from "./loadout-catalog";
+import { GAME_BUILD } from "./loadout-source";
 
 const regulation = "sha256:766521f9508de3a3532df61c45a1c2d93340f1ff7ed8306ab20df761712ca2ab";
 
@@ -14,7 +15,7 @@ export function validWearable(item: WearableItem, stat?: DetailStat, slot?: stri
   const armor = item.entity_type === "armor";
   if (armor && (!slot || item.armor_slot !== slot || stat.projection_version !== "p10-equipment-v1")) return false;
   // Talisman weights in this edition are projected from the regulation archive.
-  const version = armor ? "1.17.1" : "exe 2.7.1.0; Steam build 25080141";
+  const version = armor ? "1.17.1" : GAME_BUILD;
   return stat.game_version === version && stat.source_refs.some(ref => ref?.source_id === "local_regulation"
     && (!ref.kind || ref.kind === "fact") && ref.game_version === version
     && ref.revision === (armor ? item.source_revision : regulation));
@@ -28,7 +29,7 @@ export function loadoutGear(client: ApiClient, build: string, signal: AbortSigna
   const waiting = new Set<string>();
   let curve: number[] | undefined;
   let requested = false;
-  let failure = false;
+  const failed = new Set<string>();
   const active = () => !signal.aborted && client.datasetId === "eldenring";
 
   async function restore(keys: Iterable<string>) {
@@ -45,7 +46,7 @@ export function loadoutGear(client: ApiClient, build: string, signal: AbortSigna
         const label = displayEntryNames(row.name_zh, row.name_en).primary;
         if (label) extra.set(id, {id, label, available: true, filterType: row.entity_type});
       }
-    } catch { failure = true; }
+    } catch { for (const id of ids) failed.add(id); }
     if (!active()) return;
     for (const id of ids) {
       resolving.delete(id);
@@ -63,23 +64,26 @@ export function loadoutGear(client: ApiClient, build: string, signal: AbortSigna
       const batch = await client.wearableBatch(ids, build, signal);
       if (!active()) return;
       curve = batch.curve;
+      failed.delete("");
       for (const id of ids) effects.set(id, batch.items.get(id) ?? null);
     } catch {
-      failure = true;
-      for (const id of ids) effects.set(id, null);
+      if (!ids.length && !curve) failed.add("");
+      for (const id of ids) {
+        failed.add(id);
+        effects.set(id, null);
+      }
     }
     if (!active()) return;
     ids.forEach(id => waiting.delete(id));
     changed();
   }
 
-  return { extra, restore, inspect, resolving, waiting, effects, get curve() { return curve; },
-    get failed() { return failure; },
+  return { extra, restore, inspect, resolving, waiting, effects, failed, get curve() { return curve; },
     retry() {
       missing.clear();
       for (const [id, value] of effects) if (!value) effects.delete(id);
       requested = false;
-      failure = false;
+      failed.clear();
     },
   };
 }

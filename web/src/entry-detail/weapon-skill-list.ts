@@ -1,13 +1,14 @@
 import type { ApiClient } from "../api/client";
 import type {
-  EntryDetailResponse, EntryLinks, EntrySummaryItem, SkillData, SkillLinkItem, SkillRecord, WeaponSkillSlot,
+  EntryDetailResponse, EntryLinks, EntrySummaryItem, SkillLinkItem, SkillRecord, WeaponSkillSlot,
 } from "../api/types";
 import { hydrateEntryThumbnails } from "../components/entry-image";
-import { button, element, textLink } from "../dom";
+import { button, element, statusElement, textLink } from "../dom";
 import type { PanelHistory } from "../entry-reading";
 import { displayEntryNames, t } from "../i18n";
 import { entryHash } from "../router";
 import { bindSkillPreview, bindSkillPreviewAshes } from "./skill-preview";
+import { defaultSkill } from "./weapon-effects-actions";
 import "./weapon-skill-list.css";
 
 const SHORT_LIST = 3;
@@ -38,25 +39,6 @@ interface Choice {
 
 const normalize = (value: string) => value.normalize("NFKC").trim().toLowerCase().replace(/: +/g, ":");
 const nameOf = (item: SkillLinkItem) => displayEntryNames(item.name, item.name_en).primary;
-
-function slotOf(detail: EntryDetailResponse) {
-  const sections = detail.sections.filter(section => section.kind === "skill");
-  const section = sections[0];
-  const data = section?.data as SkillData | undefined;
-  const slot = data?.active_slot;
-  const active = slot?.active_skill;
-  if (sections.length !== 1 || section?.availability !== "available" || slot?.state !== "resolved"
-    || slot.capacity !== 1 || slot.active_source !== "default" || !active || !Array.isArray(slot.compatible_candidates)
-    || typeof slot.is_replaceable !== "boolean" || !/^er:skill:\d+$/.test(active.entity_id)
-    || !Array.isArray(data?.records) || data.records.length !== 1) return;
-  for (const record of [slot.default_skill, active, data.records[0]]) {
-    if (!record || record.entity_id !== active.entity_id || !record.is_default || !record.is_primary
-      || record.slot_role !== "default_active"
-      || record.resolution_status !== "resolved" || record.is_replaceable !== slot.is_replaceable
-      || (record.binding_kind !== "built_in" && record.binding_kind !== "variant")) return;
-  }
-  return slot;
-}
 
 function preview(link: HTMLAnchorElement, result: EntryLinks, item: SkillLinkItem) {
   const peek = button(t("预览", "Preview"), undefined, "weapon-skills__preview");
@@ -209,8 +191,7 @@ function listControls(
   labelFilter(false);
   const draft = body.querySelector("input")?.value;
   filter.value = draft || (typeof saved?.query === "string" ? saved.query : "");
-  const status = element("p", "weapon-skills__status muted");
-  status.setAttribute("role", "status");
+  const status = statusElement("p", "weapon-skills__status muted");
   status.tabIndex = -1;
   const pages = element("div", "weapon-skills__pages");
   const prev = button(t("上一页", "Previous"), () => turn(-1));
@@ -329,7 +310,6 @@ function listControls(
     rows = choices;
     complete = total === rows.length;
     body.removeAttribute("aria-busy");
-    title.textContent = t("可替换战技", "Compatible skills") + " · " + total;
     describe();
     filter.hidden = !complete || (total <= SHORT_LIST && !filter.value);
     if (complete && panel.open && !ashState && typeof api.entrySummariesWithMissing === "function") {
@@ -341,9 +321,11 @@ function listControls(
   function failed(retry: () => void) {
     body.removeAttribute("aria-busy");
     rows = [];
-    title.textContent = t("可替换战技", "Compatible skills");
     hint.textContent = "";
-    status.replaceChildren(t("战技列表不完整。", "The list could not be verified."), button(t("重试", "Retry"), retry));
+    status.replaceChildren(t("战技列表不完整。", "The list could not be verified."), button(t("重试", "Retry"), () => {
+      summary.focus();
+      retry();
+    }));
   }
   return { panel, cards, remember, describe, waiting, show, failed };
 }
@@ -424,7 +406,7 @@ export function mountWeaponSkillList(root: HTMLElement, options: Options): void 
     || (!/^er:weapon:\d+$/.test(id) && !(entry.entity_type === "shield" && /^er:shield:\d+$/.test(id)))) return;
   const sections = root.querySelectorAll<HTMLElement>('[data-section-kind="skill"]');
   const section = sections[0];
-  const slot = slotOf(detail);
+  const slot = defaultSkill(detail)?.slot;
   if (sections.length !== 1 || !section || section.querySelector(".weapon-skills")) return;
   const group = section.querySelector<HTMLElement>(":scope > .skill-candidates");
   if (group && group.dataset.skillOwner !== id) return;

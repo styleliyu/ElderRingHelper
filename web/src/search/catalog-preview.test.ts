@@ -18,6 +18,18 @@ const replacement: ModItemFact = {
 };
 
 describe("matched guide facts", () => {
+  it.each(["zh", "en"] as const)("does not substitute a count for a usable source version (%s)", lang => {
+    setLocale(lang, false);
+    const version = { label_zh: "资料依据", label_en: "Source", value_zh: "资料涵盖 4 个版本", value_en: "4 cited versions" };
+    const row = renderCatalogItem({
+      id: "er:mechanic:age-of-night-guide-scrolls", type: "mechanic", dlc: null, name: "故事卷轴", name_en: "Story scrolls",
+      mod_item: { summary_zh: "先找九卷故事", summary_en: "Find nine scrolls", facts: [version], source_version: version },
+    }, undefined, undefined, "age-of-night-guide");
+    expect(row.querySelector(".catalog-source-version")).toBeNull();
+    expect(row.textContent).not.toContain(lang === "zh" ? version.value_zh : version.value_en);
+    expect(row.textContent).toContain(lang === "zh" ? "先找九卷故事" : "Find nine scrolls");
+  });
+
   it("does not repeat the version badge as the only quick fact", () => {
     const version = { label_zh: "版本", label_en: "Version", value_zh: "Alpha 0.2", value_en: "Alpha 0.2" };
     const row = renderCatalogItem({
@@ -26,6 +38,61 @@ describe("matched guide facts", () => {
     }, undefined, undefined, "demo-guide");
     expect(row.textContent?.match(/Alpha 0\.2/g)).toHaveLength(1);
     expect(row.querySelector(".catalog-summary")).not.toBeNull();
+  });
+
+  it.each(["zh", "en"] as const)("identifies an unversioned reply without presenting its date as a patch (%s)", lang => {
+    setLocale(lang, false);
+    const source = { label_zh: "资料依据", label_en: "Source", value_zh: "2026-12-13 作者回复 · 未标版号",
+      value_en: "Author reply 2026-12-13 · no patch stated" };
+    const version = { ...source, label_zh: "版本", label_en: "Version" };
+    for (const item of [{ source_version: source }, {}, { source_version: source, matched_fact: version }]) {
+      const row = renderCatalogItem({
+        id: "er:mechanic:erte-guide-shield", type: "mechanic", dlc: null, name: "格挡", name_en: "Guard",
+        mod_item: { summary_zh: "按住防御", summary_en: "Hold block", facts: [version], ...item },
+      }, undefined, undefined, "erte-guide");
+      const label = row.querySelectorAll(".catalog-source-version, .catalog-matched-fact dd");
+      expect(label).toHaveLength(1);
+      expect(label[0]?.textContent).toBe(lang === "zh" ? "未注明版本" : "Version not specified");
+      expect(row.outerHTML).not.toContain("2026-12-13");
+    }
+    expect(source.value_zh).toContain("2026-12-13");
+  });
+
+  it.each(["zh", "en"] as const)("combines equivalent log ranges but keeps their uncertainty and conflicts (%s)", lang => {
+    setLocale(lang, false);
+    const version = { label_zh: "版本", label_en: "Version", value_zh: "33.0 → 35.1 · 日志记录，后续未核",
+      value_en: "33.0 → 35.1 · patch notes, later changes unverified" };
+    const source = { label_zh: "资料依据", label_en: "Source", value_zh: "日志 33.0→35.1，后续未核",
+      value_en: "33.0→35.1 notes · later unverified" };
+    const card = (matched: boolean) => renderCatalogItem({
+      id: "er:mechanic:erte-guide-shield", type: "mechanic", dlc: null, name: "格挡", name_en: "Guard",
+      mod_item: { summary_zh: "按住防御", summary_en: "Hold block", facts: [version],
+        source_version: source, matched_fact: matched ? version : undefined },
+    }, undefined, undefined, "erte-guide");
+    for (const matched of [false, true]) {
+      const node = card(matched);
+      expect(node.textContent?.match(/33\.0→35\.1/g)).toHaveLength(1);
+      expect(node.textContent).toContain(lang === "zh" ? "后续未核" : "later unverified");
+    }
+    source.value_zh = "日志 35.2，后续未核";
+    source.value_en = "35.2 notes · later unverified";
+    const conflict = card(true);
+    expect(conflict.querySelector(".catalog-source-version")?.textContent).toContain("35.2");
+    expect(conflict.querySelector(".catalog-matched-fact")?.textContent).toContain("33.0→35.1");
+  });
+
+  it.each([false, true])("keeps a multi-version range once with differing slash spacing, matched %s", matched => {
+    const version = fact("Version", "Alpha 0.1 / 0.2");
+    const source = fact("Version", "Alpha 0.1/0.2");
+    const row = renderCatalogItem({
+      id: "er:mechanic:graceborne-guide-visceral-attack", type: "mechanic", dlc: null,
+      name: "内脏暴击", name_en: "Visceral Attack",
+      mod_item: { summary_zh: "近身处决", summary_en: "", facts: [version], source_version: source,
+        matched_fact: matched ? version : undefined },
+    }, undefined, undefined, "graceborne-guide");
+    expect(row.textContent?.match(/0\.1\s*\/\s*0\.2/g)).toHaveLength(1);
+    expect(!!row.querySelector(".catalog-matched-fact")).toBe(matched);
+    expect(!!row.querySelector(".catalog-source-version")).toBe(!matched);
   });
 
   it("keeps a historical source note beside the type without replacing the matched fact", () => {
@@ -97,6 +164,22 @@ describe("matched guide facts", () => {
     expect(description.title).toBe(value);
     expect(match.getAttribute("title")).toContain(value);
     expect(card.querySelector(".catalog-summary, img")).toBeNull();
+  });
+
+  it.each([
+    ["上位者的智慧", "商店", "向蒙格温王朝庙洞内的商人购买上位者的智慧。", "蒙格温王朝"],
+    ["三首野兽锁链刃", "兑换方式", "用格拉迪乌斯的追忆向恩雅兑换三首野兽锁链刃。", "格拉迪乌斯的追忆"],
+    ["体术", "原配战技", "体术的原配战技为Endure。", "Endure"],
+  ])("keeps the actionable part of a fact on an exact title search for %s", (name, label, value, expected) => {
+    history.replaceState(null, "", "/ui/#/search?q=" + encodeURIComponent(name));
+    const card = document.createElement("div");
+    appendModPreview(card, { summary_zh: "", summary_en: "", facts: [], matched_fact: fact(label, value) }, [name]);
+    expect(card.querySelector("dt")?.textContent).toBe(label);
+    const detail = card.querySelector("dd")!;
+    expect(detail.title).toBe(value);
+    expect(detail.textContent).toBe(name === "体术" ? expected : value);
+    expect(detail.textContent).toContain(expected);
+    expect(detail.querySelector("mark")).toBeNull();
   });
 
   it("does not repeat an alias already shown in the entry title and leaves old previews intact on empty matches", () => {

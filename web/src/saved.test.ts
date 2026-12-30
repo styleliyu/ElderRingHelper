@@ -6,6 +6,65 @@ import type { DatasetChoice } from "./api/types";
 
 afterEach(() => window.localStorage.clear());
 
+it("点击过时的收藏按钮只校准状态，后续明确点击时才改变收藏", () => {
+  const library = new SavedLibrary();
+  const other = new SavedLibrary();
+  const item = { kind: "entry", id: "er:weapon:123", label: "短剑" } as const;
+  const control = savedToggle(library, "eldenring", () => item);
+  const toggle = control.querySelector("button")!;
+  other.set("eldenring", { ...item, completed: true, note: "路线" }, true);
+  toggle.click();
+  expect(other.get("eldenring", item)).toMatchObject({ completed: true, note: "路线" });
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  other.set("eldenring", item, false);
+  toggle.click();
+  expect(other.get("eldenring", item)).toBeNull();
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  toggle.click();
+  expect(other.get("eldenring", item)).toEqual(item);
+  expect(control.querySelector("[role=status]")?.textContent).toBe("");
+});
+
+it("读取失败时按钮不覆盖已收藏的笔记或进度，仍支持临时收藏", () => {
+  const library = new SavedLibrary();
+  const item = { kind: "entry", id: "er:weapon:123", label: "短剑" } as const;
+  library.set("eldenring", { ...item, note: "原路线" }, true);
+  const control = savedToggle(library, "eldenring", () => item);
+  const read = vi.spyOn(Storage.prototype, "getItem");
+  try {
+    read.mockImplementationOnce(() => { throw new DOMException("blocked"); });
+    control.querySelector("button")!.click();
+    expect(library.get("eldenring", item)?.note).toBe("原路线");
+    expect(control.querySelector("button")?.getAttribute("aria-pressed")).toBe("true");
+    read.mockImplementation(() => { throw new DOMException("blocked"); });
+    const alt = savedToggle(library, "mod", () => item);
+    alt.querySelector("button")!.click();
+    expect(alt.querySelector("button")?.getAttribute("aria-pressed")).toBe("true");
+    expect(alt.textContent).toContain("本次使用");
+    expect(library.get("mod", item)).toEqual(item);
+  } finally {
+    read.mockRestore();
+  }
+  expect(new SavedLibrary().get("mod", item)).toBeNull();
+});
+
+it("单条收藏暂时不可读时仍能读取同库其余条目", () => {
+  const library = new SavedLibrary();
+  const items = ["1", "2", "3"].map(id => ({ kind: "entry" as const, id: "er:weapon:" + id, label: id }));
+  for (const item of items) library.set("eldenring", item, true);
+  const original = Storage.prototype.getItem;
+  const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, key) {
+    if (key.endsWith(":2")) throw new DOMException("blocked");
+    return original.call(this, key);
+  });
+  try {
+    expect(library.list("eldenring")).toEqual([items[0], items[2]]);
+  } finally {
+    read.mockRestore();
+  }
+  expect(library.list("eldenring")).toEqual(items);
+});
+
 it("restores saved entries and search filters for their own dataset", () => {
   const library = new SavedLibrary();
   const entry = { kind: "entry", id: "er:weapon:123", label: "短剑" } as const;

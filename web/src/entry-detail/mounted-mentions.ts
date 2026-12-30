@@ -13,15 +13,16 @@ export interface MentionOrigin {
 
 const mounted = new WeakMap<HTMLAnchorElement, {
   origin: MentionOrigin;
+  pair: HTMLElement;
   body: HTMLElement;
   text: string;
   span: ReadingMention;
 }>();
 
 export function rememberMention(
-  link: HTMLAnchorElement, origin: MentionOrigin, body: HTMLElement, text: string, span: ReadingMention,
+  link: HTMLAnchorElement, pair: HTMLElement, origin: MentionOrigin, body: HTMLElement, text: string, span: ReadingMention,
 ) {
-  mounted.set(link, { origin, body, text, span: { ...span, field: span.field && { ...span.field } } });
+  mounted.set(link, { pair, origin, body, text, span: { ...span, field: span.field && { ...span.field } } });
 }
 
 // Consult the actual inline links in reading order. A matching URL or a cloned paragraph is insufficient.
@@ -31,17 +32,18 @@ export function mountedMentions(article: HTMLElement, data: ReadingMentions): Re
   for (const link of article.querySelectorAll<HTMLAnchorElement>("a.reading-mention")) {
     const proof = mounted.get(link);
     if (!proof) continue;
-    const { origin, body, text, span } = proof;
+    const { origin, pair, body, text, span } = proof;
     if (origin.article !== article || origin.signal.aborted || origin.locale !== getLocale()
       || origin.dataset !== data.dataset_id || origin.build !== data.build_id || origin.entityId !== data.entity_id
-      || link.parentElement !== body || body.textContent !== text || link.closest("[hidden]")
+      || pair.parentElement !== body || pair.firstChild !== link || pair.textContent !== span.text
+      || body.textContent !== text || link.closest("[hidden]")
       || link.textContent !== span.text || link.getAttribute("href") !== entryHash(span.id)) continue;
     const match = data.outgoing.find(item => item.id === span.id && item.language === span.language
       && item.text === span.text && item.start === span.start && item.field?.label === span.field?.label
       && item.field?.sha256 === span.field?.sha256);
     if (!match || hits.some(hit => hit.id === match.id)) continue;
     let offset = 0;
-    for (let node = link.previousSibling; node; node = node.previousSibling) offset += node.textContent?.length ?? 0;
+    for (let node = pair.previousSibling; node; node = node.previousSibling) offset += node.textContent?.length ?? 0;
     if (offset === text.length - text.trimStart().length + match.start) hits.push(match);
   }
   return hits;

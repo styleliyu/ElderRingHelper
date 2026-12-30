@@ -1,18 +1,21 @@
-import type { DetailStat, EntryDetailResponse, SkillData, WeaponDetailData } from "../api/types";
+import type { DetailStat, EntryDetailResponse, SkillData } from "../api/types";
 import type { ApiClient } from "../api/client";
-import { button } from "../dom";
+import { button, preserveTriggerPosition, statusElement } from "../dom";
 import { displayEntryNames, isEn, t } from "../i18n";
+import { GAME_BUILD, regulationSource } from "../loadout-source";
 import { entryHash } from "../router";
 import { element } from "./matrix-table";
-import { configLabel, currentConfig, ruleQuery, sharedEquipmentContext, type Config } from "./mechanic-configuration";
+import { configLabel, ruleQuery, type Config } from "./mechanic-configuration";
 import { castingAttributes, castingEstimate, castingPanel, type CastingConditions } from "./workshop-casting";
 import { workshopCatalyst } from "./workshop-catalyst";
-import { sameEdition, type MechanicOptions } from "./mechanic-connections";
+import type { MechanicOptions } from "./mechanic-connections";
+import { confirmedHand } from "../saved-loadout-requirements";
 import { hasItemDescription, renderMechanicBody } from "./registry";
 import type { PanelHistory } from "../entry-reading";
 import { enchantmentGroup, enchantmentCount } from "../api/enchantment-medium";
 import { coatingPicker, projectCoating, spellCost, type EffectLink as Reference } from "./weapon-coating";
 import { weaponAction } from "./weapon-effects-actions";
+import { resetWorkshopHeader } from "./weapon-reference";
 import { weaponMotion } from "./weapon-effects-motions";
 import { compatibleSkills } from "./skill-targets";
 import { workshopPicker } from "./workshop-picker";
@@ -22,7 +25,7 @@ import { estimateStatus, type StatusScaling } from "./workshop-status";
 import type { InvestmentSource } from "./workshop-investment";
 import type { WorkshopSelection } from "./workshop-affinities";
 import type { PlayerStats } from "../player-stats";
-import { planQuery, requestedPlan, type WorkshopPlan } from "./workshop-plans";
+import { planQuery, requestedPlan, validAshId, validAshList, type WorkshopAsh, type WorkshopPlan } from "./workshop-plans";
 import "./weapon-effects.css";
 
 const combat = "er:mechanic:vanilla-two-hand-and-combat";
@@ -45,7 +48,7 @@ interface Conditions extends CastingConditions {
   incantation: boolean;
   same_motion: boolean;
   skill_id: string | null;
-  ashes?: { id: string; skill_id: string }[] | null;
+  ashes?: WorkshopAsh[] | null;
   links: Reference[];
   attack_scaling?: AttackScaling | null;
   two_hand_eligible?: boolean;
@@ -58,29 +61,10 @@ type Options = MechanicOptions & {
   onPlan?: (plan?: WorkshopPlan) => void;
   preview?: (stats: DetailStat[]) => void;
   gains?: (values?: PlayerStats, nextIncrease?: PlayerStats, investment?: InvestmentSource, casting?: number) => void;
-  affinities?: (state?: WorkshopSelection) => void;
+  affinities?: (state?: WorkshopSelection | null) => void;
   bossLinks?: (state?: Pick<WorkshopSelection, "config" | "stat" | "revision">, plan?: WorkshopPlan) => void;
   requirements?: (participating?: (keyof PlayerStats)[], spell?: PlayerStats, grip?: boolean, limit?: number) => void;
 };
-
-function selected(detail: EntryDetailResponse, owner: EntryDetailResponse) {
-  const id = owner.entry.entity_id;
-  if (!sameEdition(detail, owner, id) || !detail.data_version || detail.mod_item
-    || detail.entry.entity_type !== "weapon" || detail.entry.detail_kind !== "weapon"
-    || !["available", "partial"].includes(detail.entry.availability)) return;
-  const sections = detail.sections.filter(item => item.kind === "weapon");
-  const section = sections[0];
-  const data = section?.data as WeaponDetailData | undefined;
-  if (sections.length !== 1 || !section || !["available", "partial"].includes(section.availability)
-    || data?.detail_kind !== "weapon" || data.equipment_type !== "weapon" || data.stats?.length !== 1) return;
-  const stat = data.stats[0];
-  const config = currentConfig(id, stat);
-  const ctx = section.context;
-  if (config && stat?.projection_version === "p10-equipment-v1" && ctx && sharedEquipmentContext(ctx.context, data.available_contexts)
-    && ctx.game_version === stat.game_version && ctx.affinity === config.affinity && ctx.upgrade_level === config.level) {
-    return { config, stat, section };
-  }
-}
 
 function conditions(raw: unknown, build: string, config: Config, stat: DetailStat): Conditions | undefined {
   const data = raw as Record<string, unknown> | null;
@@ -88,9 +72,9 @@ function conditions(raw: unknown, build: string, config: Config, stat: DetailSta
     || data.context !== "shared" || data.affinity !== config.affinity || data.upgrade_level !== config.level
     || data.availability !== "available" || data.game_version !== stat.game_version) return;
   const row = data.conditions as Conditions | null;
-  if (!row || row.member_id !== config.id || !/^sha256:[a-f0-9]{64}$/.test(row.source_revision)
-    || !stat.source_refs?.some(ref => ref.source_id === "local_regulation" && (ref.kind == null || ref.kind === "fact")
-      && ref.game_version === stat.game_version && ref.revision === row.source_revision)
+  const version = stat.game_version;
+  if (!row || row.member_id !== config.id || !version || !Array.isArray(stat.source_refs)
+    || !stat.source_refs.some(ref => regulationSource(ref, version) && ref.revision === row.source_revision)
     || ![row.can_enchant, row.paired, row.two_hand, row.sorcery, row.incantation, row.same_motion]
       .every(value => typeof value === "boolean")
     || (row.skill_id !== null && (typeof row.skill_id !== "string" || !/^er:skill:\d{1,10}$/.test(row.skill_id)))
@@ -114,7 +98,13 @@ function conditions(raw: unknown, build: string, config: Config, stat: DetailSta
   return row;
 }
 
-export { selected as selectedWeapon, conditions as weaponConditions };
+export { conditions as weaponConditions };
+export { fixedWeaponSkill } from "./weapon-effects-actions";
+export { comparisonCasting } from "./workshop-casting";
+
+export function selectedWeapon(detail: EntryDetailResponse, owner?: EntryDetailResponse) {
+  return confirmedHand(detail, "weapon", owner);
+}
 
 export function supportsTwoHanded(row: Conditions): boolean {
   return row.two_hand_eligible === true && row.two_hand && !row.paired
@@ -126,39 +116,36 @@ interface ConditionsResult {
   failed?: boolean;
 }
 
+// Compare's pickers and estimates share a response for one displayed row. Recheck its build, member and source on every read.
+const compared = new WeakMap<DetailStat, unknown>();
+
 async function readConditions(api: ApiClient, build: string, config: Config, stat: DetailStat,
-  signal: AbortSignal): Promise<ConditionsResult> {
+  signal: AbortSignal, reuse?: boolean): Promise<ConditionsResult> {
   if (signal.aborted || api.datasetId !== "eldenring" || !api.weaponEffects) return {};
-  try {
-    const raw = await api.weaponEffects(config.id, config.affinity, config.level, signal);
-    if (!signal.aborted && api.datasetId === "eldenring") return { row: conditions(raw, build, config, stat) };
-    return {};
-  } catch {
-    return { failed: true };
+  if (reuse) {
+    const row = conditions(compared.get(stat), build, config, stat);
+    if (row) return { row };
   }
+  if (reuse !== undefined) compared.delete(stat);
+  const raw = await api.weaponEffects(config.id, config.affinity, config.level, signal);
+  if (signal.aborted || api.datasetId !== "eldenring") return {};
+  const row = conditions(raw, build, config, stat);
+  if (row && reuse !== undefined) compared.set(stat, raw);
+  return { row };
 }
 
-export async function readWorkshopConditions(api: ApiClient, detail: EntryDetailResponse, signal: AbortSignal) {
-  const selection = selected(detail, detail);
-  if (!selection || ("dataset_id" in detail && detail.dataset_id !== "eldenring")) return;
+export async function readWorkshopConditions(api: ApiClient, detail: EntryDetailResponse, signal: AbortSignal, reuse?: boolean) {
+  const selection = selectedWeapon(detail);
+  if (!selection) return;
   const { config, stat } = selection;
-  const { row } = await readConditions(api, detail.build_id, config, stat, signal);
+  const { row } = await readConditions(api, detail.build_id, config, stat, signal, reuse);
   if (row) return { stat, row };
-}
-
-export async function readWorkshopScaling(api: ApiClient, detail: EntryDetailResponse, signal: AbortSignal) {
-  const result = await readWorkshopConditions(api, detail, signal);
-  if (result?.row.attack_scaling) return { ...result, scaling: result.row.attack_scaling };
 }
 
 export function ashChoices(detail: EntryDetailResponse, row: Conditions) {
   const { ashes, skill_id } = row;
-  if (!skill_id || detail.profile !== "local-full" || !Array.isArray(ashes) || ashes.length > 116
-    || !ashes.every(ash => ash && typeof ash.id === "string" && /^er:gem:[1-9]\d{0,9}$/.test(ash.id)
-      && typeof ash.skill_id === "string" && /^er:skill:[1-9]\d{0,9}$/.test(ash.skill_id))) return;
-  const ids = ashes.map(ash => ash.skill_id);
-  if (new Set(ids).size !== ids.length || new Set(ashes.map(ash => ash.id)).size !== ids.length) return;
-  const skills = compatibleSkills(detail, ids, skill_id);
+  if (!skill_id || detail.profile !== "local-full" || !validAshList(ashes)) return;
+  const skills = compatibleSkills(detail, ashes.map(ash => ash.skill_id), skill_id);
   if (!skills) return;
   const data = detail.sections.find(s => s.kind === "skill")!.data as SkillData;
   const active = data.active_slot!.active_skill!;
@@ -195,7 +182,7 @@ function reviewedDescription(detail: EntryDetailResponse) {
   const [overview, duplicate] = detail.sections.filter(item => item.kind === "overview");
   const language = isEn() ? "local_game_en_text" : "local_game_zh_text";
   return !duplicate && overview?.context?.context === "shared"
-    && overview.context.game_version === "exe 2.7.1.0; Steam build 25080141"
+    && overview.context.game_version === GAME_BUILD
     && [language, "local_regulation"].every(id => overview.source_refs?.some(ref =>
       ref.source_id === id && ref.kind === "fact" && ref.game_version === overview.context.game_version
       && /^sha256:[a-f0-9]{64}$/.test(ref.revision ?? "")))
@@ -256,7 +243,7 @@ export function mountWeaponEffects(root: HTMLElement, options: Options) {
   const { api, detail, signal, views } = options;
   const host = root.querySelector<HTMLElement>('[data-section-kind="weapon"]');
   const live = () => !signal.aborted && api.datasetId === "eldenring";
-  const start = selected(detail, detail);
+  const start = selectedWeapon(detail);
   if (!host || !live() || !api.weaponEffects || !options.matrixAvailable || !start) return;
   const plan = requestedPlan(options.query, detail.build_id, start.config);
   let ready: Config | undefined;
@@ -267,14 +254,13 @@ export function mountWeaponEffects(root: HTMLElement, options: Options) {
   let pending: AbortController | undefined;
   let info: HTMLElement | undefined;
   let casting: HTMLElement | undefined;
-  const notice = element("div", undefined, "weapon-effects-notice");
-  notice.setAttribute("role", "status");
+  const notice = statusElement("div", "weapon-effects-notice");
   let latest = detail;
   let latestResult: ConditionsResult | undefined;
   let resetPreview: (() => void) | undefined;
   let points: PlayerStats | null = null;
   let useBothHands = false;
-  const catalysts = new Map<string, { id: string; level: number }>();
+  const catalysts = new Map(Object.entries(views?.read("catalysts") ?? {}));
   let refresh: (() => void) | undefined;
   let medium = views?.read("coating") ?? plan?.coating ?? "";
   let ash = views?.read("ash") ?? plan?.ash ?? "";
@@ -288,14 +274,15 @@ export function mountWeaponEffects(root: HTMLElement, options: Options) {
       views?.write("coating", "");
     }
   };
-  const clearSummary = () => {
-    for (const text of host.querySelectorAll(".workshop-ash, .workshop-coating")) text.textContent = "";
+  const setBusy = (busy: boolean) => {
+    resetWorkshopHeader(host, busy);
+    for (const panel of host.querySelectorAll<HTMLElement>(".workshop-attributes, .workshop-casting")) panel.inert = busy;
+    area.inert = busy;
   };
   const clear = (hold = false) => {
     const keep = hold && area.closest(".weapon-workshop");
     if (keep && !area.inert) {
       area.style.minBlockSize = area.getBoundingClientRect().height + "px";
-      area.inert = true;
       area.setAttribute("aria-busy", "true");
       area.dataset.enchant = "pending";
       for (const picker of area.querySelectorAll("details")) picker.open = false;
@@ -304,29 +291,32 @@ export function mountWeaponEffects(root: HTMLElement, options: Options) {
     refresh = undefined;
     pending?.abort();
     if (live()) {
+      if (notice.contains(document.activeElement)) host.querySelector<HTMLElement>(".weapon-workshop > summary")?.focus();
       if (!keep) resetPreview?.();
       if (pending) options.onPlan?.();
     }
-    if (!keep) resetPreview = undefined;
-    options.gains?.();
-    options.affinities?.();
+    setBusy(!!keep);
+    options.affinities?.(keep ? null : undefined);
     options.bossLinks?.();
-    options.requirements?.();
-    if (!keep) area.remove();
     notice.remove();
     notice.replaceChildren();
     if (keep && info?.isConnected) {
       info.style.minBlockSize = info.getBoundingClientRect().height + "px";
       info.inert = true;
     } else info?.remove();
-    casting?.remove();
-    casting = undefined;
-    if (!keep) clearSummary();
+    if (!keep) {
+      resetPreview = undefined;
+      options.gains?.();
+      options.requirements?.();
+      area.remove();
+      casting?.remove();
+      casting = undefined;
+    }
   };
   signal.addEventListener("abort", () => clear(), { once: true });
 
   const verify = async (next: EntryDetailResponse, restore?: WorkshopPlan, cached?: ConditionsResult) => {
-    const selection = selected(next, detail);
+    const selection = selectedWeapon(next, detail);
     clear(!!selection && live());
     if (next !== latest) {
       for (const note of area.querySelectorAll(".coating-note, .ash-note")) note.replaceChildren();
@@ -348,8 +338,20 @@ export function mountWeaponEffects(root: HTMLElement, options: Options) {
     // Reading history remembers the requested items. Only read() exposes a verified plan.
     if (ash || views?.read("ash") !== undefined) views?.write("ash", ash);
     if (medium || views?.read("coating") !== undefined) views?.write("coating", medium);
-    const result = cached ?? await readConditions(api, detail.build_id, config, stat, request.signal);
+    const workshop = host.querySelector(".weapon-workshop .stat-toolbar");
+    if (workshop && !area.parentElement) {
+      resetWorkshopHeader(host, true);
+      area.setAttribute("aria-busy", "true");
+      area.replaceChildren(element("span", t("正在核对武器配置…", "Checking setup…"), "muted"));
+      workshop.append(area);
+    }
+    const result: ConditionsResult = cached ?? await readConditions(api, detail.build_id, config, stat, request.signal)
+      .catch(() => ({ failed: true }));
     if (!active()) return;
+    const focus = host.querySelector<HTMLElement>(".workshop-more :focus");
+    const top = focus?.getBoundingClientRect().top ?? -1;
+    const restoreFocus = focus && top >= 0 && top < innerHeight && preserveTriggerPosition(focus);
+    if (restoreFocus) queueMicrotask(restoreFocus);
     latestResult = result;
     const { row } = result;
     const participating = attackAttributes(stat, row?.attack_scaling);
@@ -358,13 +360,11 @@ export function mountWeaponEffects(root: HTMLElement, options: Options) {
     const limit = strengthLimit(stat, row?.attack_scaling, !!eligible);
     const attributes = [...new Set([...(participating ?? []), ...castingAttributes(stat, row)])];
     if (row?.status_scaling && !attributes.includes("arcane")) attributes.push("arcane");
-    const workshop = host.querySelector(".weapon-workshop .stat-toolbar");
     const summary = host.querySelector(".workshop-coating");
     const stats = () => host.querySelector(":scope > .mechanic-list");
     info?.remove();
-    area.inert = false;
+    setBusy(false);
     area.removeAttribute("aria-busy");
-    clearSummary();
     area.style.minBlockSize = "";
     area.replaceChildren();
     area.setAttribute("aria-label", configLabel(config));
@@ -383,7 +383,7 @@ export function mountWeaponEffects(root: HTMLElement, options: Options) {
     };
     const available = row && workshop && stat.game_version === "1.17.1" ? ashChoices(detail, row) : undefined;
     // A checked empty array excludes all ashes. A missing list or omitted medium can mean missing evidence.
-    const removedAsh = !!ash && (typeof ash !== "string" || !/^er:gem:[1-9]\d{0,9}$/.test(ash)
+    const removedAsh = !!ash && (!validAshId(ash)
       || (Array.isArray(row?.ashes) && row.ashes.length === 0)
       || (!!available && !available.choices.some(choice => choice.id === ash)));
     const removedMedium = !!medium && (!enchantmentGroup(medium) || row?.can_enchant === false);
@@ -520,6 +520,7 @@ export function mountWeaponEffects(root: HTMLElement, options: Options) {
         ingredients = new AbortController();
         catalyst = workshopCatalyst(api, next, stat, item, ingredients.signal, needs => {
           if (!active() || coating !== item) return;
+          views?.write("catalysts", Object.fromEntries(catalysts));
           catalystNeeds = needs;
           refresh?.();
         }, catalysts);

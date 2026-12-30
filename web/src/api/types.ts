@@ -750,6 +750,7 @@ export interface RewardBranch {
 }
 
 export interface RewardStep {
+  directions?: { zh: string; en: string } | null;
   reward_id: string;
   relation?: "guide_item" | "reward";
   checks?: {

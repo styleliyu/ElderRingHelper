@@ -105,7 +105,7 @@ function location(row: RecordData) {
   return formatRegionAndLocation(localizedName(region_zh, region, "", ""), place);
 }
 
-export async function readAcquisition(ctx: ReverseContext, records: RecordData[]): Promise<ReverseGroup[]> {
+export async function readAcquisition(ctx: ReverseContext, records: RecordData[], quests?: Promise<ReverseGroup[]>): Promise<ReverseGroup[]> {
   const { detail, api, book, signal, href } = ctx;
   const id = detail.entry.entity_id;
   const chapter = href(id, "section-acquisition");
@@ -134,6 +134,7 @@ export async function readAcquisition(ctx: ReverseContext, records: RecordData[]
       const step = numbered && stage && ["character", "npc"].includes(actor.entity_type);
       label = displayEntryNames(actor.name_zh, actor.name_en).primary;
       link = href(source, step ? questStageAnchor(stage!) : undefined);
+      if (step && guide && (await quests)?.some(group => group.rows.some(item => item.href === link && item.directions))) continue;
       note = [method, step && !guide ? t(`第 ${numbered} 阶段`, `Stage ${numbered}`) : "", place].filter(Boolean).join(" · ");
     } else if (!place && row.acquisition_type === "unknown") continue;
     else if (!guide && book.capabilities?.map_routes && api.mapPage) note = "";

@@ -2,7 +2,7 @@ import type { ApiClient } from "../api/client";
 import { enchantmentGroup } from "../api/enchantment-medium";
 import type { DetailStat, EntryDetailResponse } from "../api/types";
 import { attributes, matchesMatrix, type MatrixRow } from "../api/weapon-matrix";
-import { button, element, textLink } from "../dom";
+import { button, element, statusElement, textLink } from "../dom";
 import { displayEntryNames } from "../i18n";
 import type { PlayerStats } from "../player-stats";
 import type { CatalogResponse } from "../search/catalog";
@@ -124,8 +124,7 @@ export function workshopCatalyst(
   const level = element("select");
   level.setAttribute("aria-label", "触媒强化等级");
   level.hidden = true;
-  const result = element("div", "workshop-catalyst__result muted");
-  result.setAttribute("role", "status");
+  const result = statusElement("div", "workshop-catalyst__result muted");
   panel.append(element("span", "stat-toolbar__label", "触媒"), tool, level, result);
   let points: PlayerStats | null = null;
   let twoHanded = false;
@@ -155,7 +154,7 @@ export function workshopCatalyst(
     const request = pending = new AbortController();
     const live = () => active() && !request.signal.aborted;
     current = undefined;
-    memory?.delete(school);
+    if (prior == null) memory?.delete(school);
     result.replaceChildren();
     onRequirements?.();
     if (reload) {
@@ -191,7 +190,10 @@ export function workshopCatalyst(
       onRequirements?.(needs);
       render();
     } catch {
-      if (live()) result.replaceChildren("暂时无法读取这件触媒", button("重试", () => void choose(!rows.length), "text-link"));
+      if (live()) result.replaceChildren("暂时无法读取这件触媒", button("重试", () => {
+        (level.hidden || level.disabled ? tool : level).focus();
+        void choose(!rows.length, prior);
+      }, "text-link"));
     }
   };
 
@@ -218,7 +220,10 @@ export function workshopCatalyst(
     } catch {
       if (!active()) return;
       tool.replaceChildren(new Option("暂无可选触媒", ""));
-      result.append(button("重新读取", () => void load(), "text-link"));
+      result.append(button("重新读取", () => {
+        panel.parentElement?.querySelector<HTMLElement>(".coating-picker > summary")?.focus();
+        void load();
+      }, "text-link"));
     }
   };
   tool.onchange = () => void choose(true);

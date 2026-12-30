@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ApiClient } from "../api/client";
 import { fixtureEntryDetail } from "../api/fixtures";
 import type { DatasetChoice, EntryImage, EntrySummaryResponse } from "../api/types";
@@ -94,7 +94,34 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+beforeAll(async () => { await import("./multi-icon-dialog"); });
+
 describe("finding similar icons from an open entry", () => {
+  it("uses the picture beside the entry tools and never borrows one from another heading", async () => {
+    const f = fixture();
+    const { trigger, figure } = f.mount();
+    const heading = document.createElement("header");
+    const other = document.createElement("header");
+    heading.className = other.className = "entry-heading";
+    const tools = document.createElement("div");
+    tools.className = "entry-tools";
+    tools.append(trigger);
+    heading.append(tools, figure);
+    document.body.append(heading, other);
+
+    trigger.click();
+    await vi.waitFor(() => expect(f.group(guide)?.dataset.status).toBe("ready"));
+    expect(f.calls[1]!.body).toMatchObject({ entity_id: identity(guide) });
+    f.dialog().dispatchEvent(new Event("cancel"));
+    expect(document.activeElement).toBe(trigger);
+    const requests = f.calls.length;
+    other.append(figure);
+    trigger.click();
+    await tick();
+    expect(tools.querySelector("[role=alert]")?.textContent).toContain("无法确认当前图标");
+    expect(f.calls).toHaveLength(requests);
+  });
+
   it.each([true, false])("uses only the versioned single-library alternate if supported (supported=%s)", async supported => {
     const f = fixture(base);
     f.detail.image!.alternatives = [{ label: "另一款", ...image(base, "10003", 2048) }];
@@ -317,7 +344,10 @@ describe("finding similar icons from an open entry", () => {
     expect(f.drawImage).not.toHaveBeenCalled();
     if (mismatch === "build") {
       f.summary.build_id = f.detail.build_id;
-      f.dialog().querySelector<HTMLButtonElement>(".multi-icon-current button")!.click();
+      const retry = f.dialog().querySelector<HTMLButtonElement>(".multi-icon-current button")!;
+      retry.focus();
+      retry.click();
+      expect(document.activeElement).toBe(f.dialog().querySelector(".multi-icon-current [role=status]"));
       await vi.waitFor(() => expect(f.group(guide)?.dataset.status).toBe("ready"));
       expect(f.calls).toHaveLength(5);
     }

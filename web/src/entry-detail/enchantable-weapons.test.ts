@@ -84,6 +84,7 @@ describe("enchantable weapon entries", () => {
     expect(list()).toHaveLength(3);
     expect(area().querySelector("h2")?.textContent).toBe("可附魔武器");
     expect(area().querySelector(".skill-links__head strong")).toBeNull();
+    expect(area().querySelectorAll("select.text-select")).toHaveLength(2);
     expect(area().textContent).not.toContain("17 把");
     expect(area().textContent).toContain("1.17.1");
     expect(area().textContent).toContain("未指定用哪只手");
@@ -212,14 +213,36 @@ describe("enchantable weapon entries", () => {
     mount();
     await settle();
     read.mockRejectedValueOnce({ status: 503 });
+    select(0).focus();
     change(0, "heavy");
     await settle();
+    expect(document.activeElement?.textContent).toBe("重试");
     expect(select(0).value).toBe("");
     expect(area().querySelector('a[data-affinity="standard"]')).not.toBeNull();
     click("重试");
     await settle();
     expect(select(0).value).toBe("heavy");
+    expect(document.activeElement).toBe(select(0));
     expect(area().querySelector('a[data-affinity="standard"]')).toBeNull();
+  });
+
+  it("applies a late next page without moving the reader back to its heading", async () => {
+    const { mount } = fixture();
+    mount();
+    await settle();
+    click("查看全部");
+    await settle();
+    const move = area().scrollIntoView = vi.fn();
+    const top = vi.spyOn(window, "scrollY", "get").mockReturnValue(1240);
+    const next = [...area().querySelectorAll("button")].find(b => b.textContent === "下一页")!;
+    next.focus();
+    expect(document.activeElement).toBe(next);
+    next.click();
+    top.mockReturnValue(480);
+    await settle();
+    expect(area().textContent).toContain("2 / 2");
+    expect(document.activeElement).not.toBe(area().querySelector("h2"));
+    expect(move).not.toHaveBeenCalled();
   });
 
   it("retries a slow initial index only once and never retries a navigation abort", async () => {

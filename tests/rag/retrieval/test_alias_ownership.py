@@ -6,6 +6,7 @@ from elden_rag.retrieval import SearchRequest
 from elden_rag.retrieval.exact import ExactRetriever
 from elden_rag.retrieval.fuzzy import FuzzyAliasIndex
 from elden_rag.retrieval.mention import MentionResolver
+from elden_rag.retrieval.name_terms import current_alias
 
 
 class Aliases:
@@ -36,6 +37,41 @@ class Aliases:
 
     def chunks_for_entity(self, key, **kwargs):
         return self.chunks
+
+
+@pytest.mark.parametrize("suffix", ["（幽影之地·第1处）", "（啜泣半岛）", "（Crossing）"])
+def test_local_place_title_matches_the_same_display_name_in_mentions_and_exact_search(suffix):
+    repo = Aliases()
+    eid, name = "er:place:6800800", "星光的渡口"
+    repo.entity.update(entity_id=eid, entity_type="location", name_zh=name + suffix, name_en="Crossing")
+    repo.alias.update(entity_id=eid, alias=name, entity_type="location")
+    compact = {key: repo.entity[key] for key in ("entity_id", "name_zh", "name_en")}
+    repo.find_alias_mentions = lambda text: [{"entity_id": eid, "alias": name, "alias_type": "name_zh", "entity": compact}]
+    repo.non_primary_form_entities = lambda: ()
+    assert MentionResolver(repo).resolve(name).entity_anchor_ids == (eid,)
+    assert ExactRetriever(repo).retrieve(name, allow_fuzzy=False)
+
+
+@pytest.mark.parametrize(("entity", "posting"), [
+    ({"name_zh": "星光的渡口（井底）"}, {}),
+    ({"name_zh": "星光的渡口（未知区域·第1处）"}, {}),
+    ({"name_zh": "另一座渡口（幽影之地·第1处）"}, {}),
+    ({"name_zh": "星光的渡口（Crossing）", "name_en": "Another"}, {}),
+    ({"entity_type": "weapon"}, {}),
+    ({"entity_id": "er:weapon:1"}, {"entity_id": "er:weapon:1"}),
+    ({"build_id": "old"}, {}),
+    ({}, {"withdrawn": True}),
+    ({}, {"member_id": "other"}),
+    ({}, {"alias": "星光"}),
+    ({}, {"alias_type": "name_en"}),
+])
+def test_place_display_alias_must_not_hide_a_changed_name_or_invalid_owner(entity, posting):
+    repo = Aliases()
+    eid = "er:place:6800800"
+    row = {**repo.entity, "entity_id": eid, "entity_type": "location", "name_zh": "星光的渡口（幽影之地·第1处）",
+           "name_en": "Crossing", **entity}
+    match = {"entity_id": eid, "alias": "星光的渡口", "alias_type": "name_zh", "entity": row, **posting}
+    assert not current_alias(repo, match)
 
 
 @pytest.mark.parametrize("change", [

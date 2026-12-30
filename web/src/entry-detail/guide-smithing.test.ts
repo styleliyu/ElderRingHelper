@@ -85,7 +85,11 @@ describe("Reforged upgrade budget", () => {
     expect(budget.textContent).toContain("完成对应阶强化");
     expect(budget.textContent).toContain("击败艾尔登之兽后才能无限购买");
     expect(budget.textContent).toContain("折扣或额外费用");
-    expect(budget.querySelector(`a[href="${source}"]`)?.textContent).toContain("r13856");
+    const citation = budget.querySelector(`a[href="${source}"]`);
+    expect(citation?.textContent).toContain("r13856");
+    expect(citation?.closest("details")?.open).toBe(false);
+    expect(citation?.closest("details")?.querySelector("summary")?.textContent).toBe("来源");
+    expect(budget.querySelectorAll("p.guide-smithing__note")[1]?.textContent).toBe("按修古原价估算，不含折扣或额外费用。");
     select("track", "somber");
     expect(field("target").value).toBe("10");
     expect(total()).toContain("197,000 卢恩");
@@ -204,7 +208,10 @@ describe("Reforged upgrade budget", () => {
     const reload = mount(guide, sheet(), version);
     expect(reload.quantity(0).value).toBe("2");
     expect(reload.hint()).toContain("已恢复本标签页的强化预算");
-    reload.budget.querySelector<HTMLButtonElement>(".guide-smithing__clear")!.click();
+    const clear = reload.budget.querySelector<HTMLButtonElement>(".guide-smithing__clear")!;
+    clear.focus();
+    clear.click();
+    expect(document.activeElement).toBe(reload.quantity(0));
     expect(sessionStorage.length).toBe(0);
     const unknown = mount(guide, sheet(), { build_id: "" });
     unknown.own(0, 2);

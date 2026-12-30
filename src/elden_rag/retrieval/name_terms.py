@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from elden_rag.domain.alias_keys import alias_lookup_key
+from elden_rag.domain.location_names import clean_location_name
 from elden_rag.retrieval.acquisition_language import region_names
 from elden_rag.retrieval.base import SearchRequest, content_scope_allows, current_reader, current_record, normalize_query
 
@@ -26,8 +27,18 @@ def current_alias(repository: Any, match: Mapping[str, Any]) -> bool:
     field = match.get("alias_type")
     if field in ("name_zh", "name_en") and field in entity:
         title, alias = entity[field], match.get("alias")
-        return bool(isinstance(title, str) and isinstance(alias, str) and title and alias
-                    and (alias == title or alias_lookup_key(alias) == alias_lookup_key(title)))
+        if not isinstance(title, str) or not isinstance(alias, str) or not title or not alias:
+            return False
+        if alias == title or alias_lookup_key(alias) == alias_lookup_key(title):
+            return True
+        # Older indexes append a region or ordinal to duplicate place names.
+        # Compact mention rows carry the place ID but omit the entity type.
+        if (field != "name_zh" or not isinstance(eid, str) or not re.fullmatch(r"er:place:[1-9][0-9]{0,19}", eid)
+                or entity.get("entity_type", "location") != "location" or getattr(repository, "is_mod_guide", False)):
+            return False
+        english = entity.get("name_en")
+        display = clean_location_name(title, english if isinstance(english, str) else None)
+        return bool(display and alias == display)
     return True
 
 

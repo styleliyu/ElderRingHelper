@@ -15,6 +15,7 @@
 }
 .loadout-outfits__form {
   display: flex;
+  overflow-wrap: anywhere;
   flex-wrap: wrap;
   align-items: center;
   gap: .4rem .75rem;

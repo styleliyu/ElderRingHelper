@@ -1,7 +1,8 @@
-import { element } from "../dom";
+import { button, element } from "../dom";
 import { entryTypeLabel } from "../entry-detail/entry-controls";
 import { t } from "../i18n";
 import { catalogTextKey } from "./catalog-view";
+import { onSearchInput } from "./interaction";
 import type { VisualEntry } from "./visual";
 
 function matchesName(names: string[], value: string): boolean {
@@ -32,7 +33,7 @@ export function sharedEntries(entries: VisualEntry[], icon: HTMLElement,
   }
   const name = element("input");
   name.type = "search";
-  name.placeholder = t("筛选同图名称", "Filter by name");
+  name.placeholder = t("筛选名称", "Filter by name");
   name.setAttribute("aria-label", t("按名称筛选同图词条", "Filter shared entries by name"));
   name.autocomplete = "off";
   name.spellcheck = false;
@@ -48,6 +49,12 @@ export function sharedEntries(entries: VisualEntry[], icon: HTMLElement,
   });
   details.append(summary, filters, list);
 
+  function reset() {
+    name.value = type.value = "";
+    filter();
+    name.focus({ preventScroll: true });
+  }
+  const clear = button(t("清除同图筛选", "Clear shared filters"), reset);
   const picked = new MutationObserver(filter);
   function filter() {
     picked.disconnect();
@@ -68,24 +75,22 @@ export function sharedEntries(entries: VisualEntry[], icon: HTMLElement,
       if (item.row.hidden !== hide) item.row.hidden = hide;
     }
     const total = rows.length;
+    if (matches) clear.remove();
+    else if (!clear.parentElement) list.before(clear);
     const title = term || type.value
       ? t(`同图候选 · ${matches}/${total}`, `Shared entries · ${matches}/${total}`)
       : t(`同图候选 · ${total} 项`, `Shared entries · ${total}`);
     count.textContent = retained ? t(`${title} · 保留已选项`, `${title} + picked`) : title;
   }
   type.onchange = filter;
-  name.oninput = event => {
-    if (!(event instanceof InputEvent && event.isComposing)) filter();
-  };
-  name.addEventListener("compositionend", filter);
+  onSearchInput(name, filter);
   name.onkeydown = event => {
     if (event.isComposing) return;
     if (event.key === "Enter") event.preventDefault();
     if (event.key === "Escape" && (name.value || type.value)) {
       event.preventDefault();
       event.stopPropagation();
-      name.value = type.value = "";
-      filter();
+      reset();
     }
   };
   filter();

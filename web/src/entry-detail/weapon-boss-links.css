@@ -10,16 +10,12 @@
 .weapon-boss-links > select {
   width: auto;
   max-width: 100%;
-  min-height: 2.5rem;
-}
-
-.weapon-boss-links > select[hidden] {
-  display: none;
+  min-height: 2.75rem;
 }
 
 .weapon-boss-links > a,
 .weapon-boss-return {
-  min-height: 2.5rem;
+  min-height: 2.75rem;
   overflow-wrap: anywhere;
 }
 

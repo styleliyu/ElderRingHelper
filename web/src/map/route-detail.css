@@ -20,8 +20,7 @@
   justify-items: start;
   gap: .45rem;
   margin: .25rem 0 .45rem;
-  padding: .5rem .8rem;
-  border-inline-start: 2px solid var(--color-line-strong);
+  padding: .65rem .8rem;
   color: var(--color-muted);
   background: var(--color-surface);
 }
@@ -37,8 +36,6 @@
 }
 .map-route-detail .acquisition-card > strong { font-size: .9rem; }
 .map-route-detail .acquisition-conditions { padding-inline-start: 1.25rem; list-style: revert; }
-.map-route-detail .acquisition-references[open] { display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
-.map-route-detail .acquisition-references > summary { flex-basis: 100%; }
 .map-route-detail .acquisition-card .detail-tag { justify-self: start; }
 
 @media (max-width: 38rem) {

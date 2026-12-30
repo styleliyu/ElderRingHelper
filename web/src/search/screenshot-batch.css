@@ -5,8 +5,6 @@
   text-align: start;
   overflow-wrap: anywhere;
 }
-.icon-dialog .screenshot-batch[hidden],
-.icon-dialog .screenshot-batch [hidden],
 .icon-dialog .screenshot-batch p:empty { display: none; }
 .screenshot-batch summary {
   cursor: pointer;
@@ -46,7 +44,6 @@
 }
 .screenshot-batch__list label:has(:disabled),
 .screenshot-batch__view:disabled { cursor: default; }
-.screenshot-batch__list input { flex: none; accent-color: var(--color-accent); margin: 0; }
 .screenshot-batch__list small { display: block; color: var(--color-muted); }
 .icon-dialog .screenshot-batch__list canvas:not([hidden]) {
   width: 3rem;

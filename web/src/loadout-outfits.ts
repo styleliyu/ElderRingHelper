@@ -1,4 +1,4 @@
-import { button, element } from "./dom";
+import { button, element, statusElement } from "./dom";
 import { equipmentId, readHandPlanKey } from "./saved-loadout-plans";
 import "./loadout-outfits.css";
 
@@ -15,6 +15,7 @@ export interface LoadoutOutfitOptions {
   check(gear: Gear): boolean | string | undefined;
   preview(gear: Gear | undefined): void;
   apply(gear: Map<string, string>): void;
+  emptied(receipt: string): void;
 }
 
 const nameLimit = 32;
@@ -56,7 +57,7 @@ function readOutfits(raw: string | null, build: string): Outfit[] {
   return outfits;
 }
 
-export function loadoutOutfits(options: LoadoutOutfitOptions) {
+export function loadoutOutfits(options: LoadoutOutfitOptions, restore?: Outfit) {
   const { build, signal, names } = options;
   const key = "elden-rag:outfits:v1:eldenring:" + encodeURIComponent(build);
   const active = () => !signal.aborted && !!build.trim() && options.active();
@@ -69,6 +70,7 @@ export function loadoutOutfits(options: LoadoutOutfitOptions) {
   const edit = element("form", "loadout-outfits__form");
   const remove = button("删除", undefined, "text-link");
   const confirm = element("div", "loadout-outfits__form");
+  const prompt = element("span");
   const erase = button("确认删除");
   const keep = button("取消", undefined, "text-link");
   const target = element("div", "loadout-outfits__target");
@@ -82,10 +84,8 @@ export function loadoutOutfits(options: LoadoutOutfitOptions) {
   const rows = table.createTBody();
   const actions = element("div", "loadout-outfits__form");
   const use = button("换用这套");
-  const hint = element("small", "muted");
-  hint.setAttribute("role", "status");
-  const status = element("div", "loadout-outfits__status");
-  status.setAttribute("role", "status");
+  const hint = statusElement("small", "muted");
+  const status = statusElement("div", "loadout-outfits__status");
   function formInput(form: HTMLFormElement, placeholder: string, title: string) {
     const input = element("input");
     input.placeholder = placeholder;
@@ -100,7 +100,7 @@ export function loadoutOutfits(options: LoadoutOutfitOptions) {
   const save = formInput(create, "配装名称", "保存当前搭配");
   const rename = formInput(edit, "新名称", "改名");
   edit.append(remove);
-  confirm.append(element("span", "", "删除这套配装？"), erase, keep);
+  confirm.append(prompt, erase, keep);
   manage.append(element("summary", "", "改名或删除"), edit, confirm);
   actions.append(use, hint);
   target.append(table, actions, manage);
@@ -134,7 +134,6 @@ export function loadoutOutfits(options: LoadoutOutfitOptions) {
     if (!active()) { panel.hidden = true; return; }
     const current = options.current();
     panel.hidden = !current.size && !outfits.length && !blocked;
-    summary.textContent = "本机配装" + (outfits.length ? " · " + outfits.length + " 套" : "");
     create.hidden = blocked || !!selected || !current.size;
     selector.hidden = blocked || !outfits.length;
     target.hidden = !selected;
@@ -190,6 +189,7 @@ export function loadoutOutfits(options: LoadoutOutfitOptions) {
   function load() {
     try {
       const raw = localStorage.getItem(key);
+      if (raw === loaded && !blocked) return draw();
       outfits = readOutfits(raw, build);
       loaded = raw;
       blocked = false;
@@ -197,9 +197,20 @@ export function loadoutOutfits(options: LoadoutOutfitOptions) {
       outfits = [];
       blocked = true;
     }
+    const previous = selected ?? restore;
+    restore = undefined;
+    const kept = previous && outfits.find(item => item.name === previous.name && same(item.gear, previous.gear));
+    if (kept && selected) selected = kept;
     list();
+    if (kept) return selected ? draw() : choose(kept);
+    const focus = target.contains(document.activeElement);
     choose();
     if (blocked) status.textContent = "暂时无法读取本机配装。";
+    else if (previous) status.textContent = "本机配装已更新，请重新选择。";
+    if (focus && !panel.hidden) {
+      (blocked ? summary : selector.hidden ? save.input : selector).focus();
+      status.scrollIntoView?.({ block: "nearest" });
+    }
   }
 
   function refresh() {
@@ -278,31 +289,45 @@ export function loadoutOutfits(options: LoadoutOutfitOptions) {
     manage.open = false;
     status.textContent = "";
     draw();
-    selector.focus({ preventScroll: true });
+    selector.focus();
   };
   manage.ontoggle = () => {
-    if (manage.open) return;
+    if (manage.open) return edit.scrollIntoView?.({ block: "nearest" });
+    if (selected) status.textContent = "";
     edit.hidden = false;
     confirm.hidden = true;
     rename.input.value = selected?.name ?? "";
   };
   remove.onclick = () => {
     if (!selected || !currentList()) return;
+    status.textContent = "";
+    prompt.textContent = "删除「" + selected.name + "」？";
     edit.hidden = true;
     confirm.hidden = false;
-    keep.focus({ preventScroll: true });
+    keep.focus();
   };
   keep.onclick = () => {
     edit.hidden = false;
     confirm.hidden = true;
-    remove.focus({ preventScroll: true });
+    remove.focus();
+  };
+  manage.onkeydown = event => {
+    if (event.key !== "Escape" || event.isComposing || !manage.open) return;
+    event.preventDefault();
+    if (!confirm.hidden) keep.click();
+    else {
+      manage.open = false;
+      manage.querySelector("summary")!.focus();
+    }
   };
   erase.onclick = () => {
     if (confirm.hidden || !manage.open || !selected || !currentList()) return;
     if (!write(outfits.filter(item => item !== selected))) return;
     choose();
-    status.textContent = "已删除配装";
-    (selector.hidden ? save.input : selector).focus({ preventScroll: true });
+    const receipt = "已删除配装";
+    if (panel.hidden) return options.emptied(receipt);
+    status.textContent = receipt;
+    (selector.hidden ? save.input : selector).focus();
   };
   use.onclick = () => {
     if (!selected || !currentList()) return;
@@ -317,15 +342,17 @@ export function loadoutOutfits(options: LoadoutOutfitOptions) {
     }
     choose();
     status.textContent = "已换用「" + next.name + "」";
-    selector.focus({ preventScroll: true });
+    selector.focus();
   };
 
   function cancel() {
     if (selected) choose();
   }
   panel.ontoggle = () => {
-    if (!panel.open) cancel();
-    else if (active()) load();
+    if (!panel.open) {
+      cancel();
+      status.textContent = "";
+    } else if (active()) load();
   };
   window.addEventListener("storage", event => {
     if (event.key !== key && event.key !== null) return;
@@ -333,5 +360,5 @@ export function loadoutOutfits(options: LoadoutOutfitOptions) {
     blocked = false;
     if (active()) load();
   }, { signal });
-  return { panel, refresh, cancel };
+  return { panel, selector, refresh, cancel, get preview() { return panel.open ? selected : undefined; } };
 }

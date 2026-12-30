@@ -17,8 +17,8 @@
 .weapon-workshop > summary .text-link { margin-inline-start: auto; font-size: .875rem; }
 .weapon-workshop > summary:hover .text-link { text-decoration: underline; }
 .weapon-workshop > summary > :empty { display: none; }
+.weapon-workshop [inert], .workshop-casting[inert] { opacity: .58; transition: opacity .1s .2s; }
 #section-weapon.is-updating > .mechanic-list { transition-delay: .2s; }
-.weapon-workshop[hidden], .weapon-workshop [hidden], .weapon-workshop .text-link[hidden] { display: none; }
 .weapon-workshop button.text-link, .weapon-effects-notice button.text-link {
   background: transparent;
   border: none;
@@ -29,6 +29,12 @@
 .weapon-workshop button.text-link:disabled { opacity: .55; cursor: default; }
 .workshop-coating, .workshop-ash { color: var(--color-muted); font-size: .875rem; overflow-wrap: anywhere; }
 .weapon-workshop[open] { border-bottom: 1px solid var(--color-line); }
+.weapon-workshop > .stat-refresh-status {
+  position: sticky;
+  top: var(--entry-sticky-top);
+  z-index: 5;
+  background: var(--color-canvas-deep);
+}
 .weapon-workshop .stat-toolbar {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -43,6 +49,7 @@
 }
 .weapon-workshop .stat-toolbar__field:lang(en) { grid-template-columns: 6.25rem minmax(0, 1fr); }
 .weapon-workshop .stat-toolbar__label { font-size: .875rem; line-height: 2.75rem; }
+.weapon-workshop .stat-toolbar-note { margin-block: .35rem; line-height: 1.6; }
 .weapon-affinity-selector[role] { display: flex; flex-wrap: wrap; }
 .weapon-affinity-selector label {
   position: relative;
@@ -54,12 +61,15 @@
   color: var(--color-muted);
   cursor: pointer;
 }
-@container workshop (min-width: 20.5rem) and (max-width: 38.74rem) {
+@container workshop (max-width: 38.74rem) {
   .weapon-affinity-selector[role]:lang(zh):has(> :nth-child(13):last-child) {
     display: grid;
-    grid-template-columns: repeat(7, minmax(0, 1fr));
+    grid-template-columns: repeat(var(--affinity-columns, 7), minmax(0, 1fr));
     & label { min-width: 0; padding-inline: .15rem; }
   }
+}
+@container workshop (width < 20.5rem) {
+  .weapon-affinity-selector { --affinity-columns: 5; }
 }
 .weapon-affinity-selector input {
   position: absolute;
@@ -214,7 +224,6 @@
   font-size: .87rem;
   cursor: pointer;
 }
-.workshop-grip[hidden] { display: none; }
 .workshop-grip input[type="checkbox"] {
   width: 1.05rem;
   height: 1.05rem;
@@ -227,7 +236,6 @@
 .workshop-attributes > summary { flex-wrap: wrap; gap: .15rem .55rem; }
 .workshop-attributes > summary .muted { min-width: 0; font-weight: 400; }
 .workshop-investment { font-size: .9rem; max-width: 38rem; }
-.workshop-investment [hidden], .workshop-investment[hidden] { display: none; }
 .workshop-investment > .text-link { display: inline-block; padding-block: .55rem; }
 .workshop-investment > summary.text-link { display: list-item; cursor: pointer; }
 .workshop-investment__controls {

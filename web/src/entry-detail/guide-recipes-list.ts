@@ -1,12 +1,30 @@
-import { element, textLink } from "../dom";
+import { button, element, statusElement, textLink } from "../dom";
 import { matchesRecipe, readList, setProduct, setStock, stockFor, writeList, type CheckedRecipe } from "../crafting-list-store";
 import { t } from "../i18n";
 import { batchTotals } from "./guide-recipes-math";
+
+const choices = new Set<string>();
+
+export function rememberRecipeChoice(recipe: CheckedRecipe, control: HTMLInputElement | HTMLDetailsElement) {
+  const visit = window.navigation?.currentEntry?.key ?? history.state?.p10Navigation;
+  if (visit == null) return;
+  const panel = control instanceof HTMLDetailsElement;
+  const key = JSON.stringify([visit, recipe.dataset, recipe.build_id, recipe.entry.entity_id, "recipeId" in recipe && recipe.recipeId, panel]);
+  if (panel) control.open = choices.has(key);
+  else control.checked = choices.has(key);
+  control.addEventListener(panel ? "toggle" : "change", () => {
+    if (!control.isConnected) return;
+    if (panel ? control.open : control.checked) choices.add(key);
+    else choices.delete(key);
+    if (choices.size > 24) choices.delete(choices.values().next().value!);
+  });
+}
 
 export function recipeListButton(
   recipe: CheckedRecipe, target: HTMLInputElement, toggle: HTMLInputElement, amounts: HTMLInputElement[],
 ) {
   const { dataset, build_id: build, entry, rows } = recipe;
+  rememberRecipeChoice(recipe, toggle);
   let list = readList(dataset);
   const current = () => list?.products.find(item => item.entity_id === entry.entity_id);
   const saved = current();
@@ -15,12 +33,9 @@ export function recipeListButton(
   amounts.forEach((input, index) => { input.value = String(owned(index) || ""); });
 
   const host = element("div", "guide-recipe__list");
-  const add = document.createElement("button");
-  add.type = "button";
-  add.className = "button button--secondary guide-recipe__add";
+  const add = button("", undefined, "button button--secondary guide-recipe__add");
   const view = textLink("#/saved?section=crafting", t("查看清单", "View list"));
-  const status = element("small");
-  status.setAttribute("role", "status");
+  const status = statusElement("small");
   host.append(add, view, status);
 
   const update = (invalid: boolean) => {
@@ -53,7 +68,7 @@ export function recipeListButton(
     list = next;
     update(false);
     status.textContent = t("已保存至本机。", "Saved on this device.");
-    view.focus({ preventScroll: true });
+    view.focus();
   };
   return { host, update };
 }

@@ -68,6 +68,41 @@ describe("entry section navigation", () => {
     expect(document.activeElement).toBe(links);
   });
 
+  it("keeps keyboard focus when a late chapter or a font change overflows the row", () => {
+    let measure!: () => void;
+    const observe = vi.fn(), disconnect = vi.fn();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { measure = callback; }
+      observe = observe;
+      disconnect = disconnect;
+    });
+    const controller = new AbortController();
+    try {
+      const view = entryDirectory(vi.fn());
+      document.body.append(view.nav);
+      view.add(document.createElement("section"), "skill", "战技");
+      view.add(document.createElement("section"), "description", "物品说明");
+      view.observe(controller.signal);
+      const links = view.nav.querySelector<HTMLElement>(".detail-directory__links")!;
+      let width = 230;
+      Object.defineProperties(links, { clientWidth: { get: () => width }, scrollWidth: { value: 230 } });
+      const focus = links.querySelector("button")!;
+      focus.focus();
+      measure();
+      expect(document.activeElement).toBe(focus);
+      view.add(document.createElement("section"), "equipment", "关联装备");
+      expect(observe).toHaveBeenCalledWith(links.lastElementChild);
+      width = 218;
+      measure();
+      expect(document.activeElement).toBe(view.nav.querySelector("select"));
+      width = 360;
+      measure();
+      expect(document.activeElement).toBe(focus);
+      controller.abort();
+      expect(disconnect).toHaveBeenCalledOnce();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("only mounts a directory for multiple targets and keeps late crafting links reachable", () => {
     const onJump = vi.fn();
     const view = entryDirectory(onJump);

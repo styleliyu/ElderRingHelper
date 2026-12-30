@@ -1,6 +1,7 @@
 import type { ApiClient } from "../api/client";
 import type { DetailStat } from "../api/types";
 import { button, element as el } from "../dom";
+import type { PanelHistory } from "../entry-reading";
 import { smithingPreview } from "./smithing-preview";
 
 export interface Smithing {
@@ -21,7 +22,7 @@ export interface Smithing {
 }
 
 export function smithingPlanner(panel: HTMLElement, api: ApiClient, id: string, build: string, levels: number[],
-    initial: DetailStat, signal: AbortSignal) {
+    initial: DetailStat, signal: AbortSignal, views?: PanelHistory) {
   const max = Math.max(...levels);
   const preview = smithingPreview(api, id, build);
   const area = el("details", "workshop-extra smithing");
@@ -47,7 +48,11 @@ export function smithingPlanner(panel: HTMLElement, api: ApiClient, id: string, 
   let current: DetailStat;
   async function refresh() {
     pending?.abort();
-    if (!area.open || signal.aborted || api.datasetId !== "eldenring") return;
+    if (signal.aborted || api.datasetId !== "eldenring") return;
+    if (area.open || views?.read("workshopGuard")) {
+      views?.write("workshopGuard", { level: current.upgrade_level ?? 0, open: area.open, from: from.value, to: to.value });
+    }
+    if (!area.open) return;
     const start = from.valueAsNumber, end = to.valueAsNumber;
     if (!levels.includes(start) || !levels.includes(end) || end <= start) {
       result.textContent = end <= start ? "目标等级要高于起始等级。" : "可选等级为 +0 至 +" + max;
@@ -60,7 +65,10 @@ export function smithingPlanner(panel: HTMLElement, api: ApiClient, id: string, 
       const content = await preview(current, start, end, controller.signal);
       if (active()) result.replaceChildren(content ?? "暂无这段等级的格挡数据。");
     } catch {
-      if (active()) result.replaceChildren("读取失败。", button("重试", refresh, "text-link"));
+      if (active()) result.replaceChildren("读取失败。", button("重试", () => {
+        to.focus();
+        void refresh();
+      }, "text-link"));
     }
   }
   function update(stat: DetailStat) {
@@ -72,7 +80,13 @@ export function smithingPlanner(panel: HTMLElement, api: ApiClient, id: string, 
     current = stat;
     void refresh();
   }
-  update(initial);
+  const prior = views?.read("workshopGuard");
+  if (prior && prior.level === initial.upgrade_level) {
+    current = initial;
+    from.value = prior.from;
+    to.value = prior.to;
+    area.open = prior.open === true;
+  } else update(initial);
   area.ontoggle = refresh;
   signal.addEventListener("abort", () => pending?.abort(), { once: true });
   return update;

@@ -28,7 +28,7 @@
   gap: .5rem;
   margin-bottom: 1rem;
 }
-.mod-list form select:only-of-type { grid-column: span 2; }
+.mod-list form:has(select:only-of-type) { grid-template-columns: 1fr 2fr auto; }
 .mod-list nav select { width: auto; max-width: 100%; }
 .mod-list :is(thead, .mod-changes__columns) {
   position: sticky;
@@ -39,9 +39,7 @@
   color: var(--color-muted);
 }
 .mod-list :is(tr, li):is(:hover, :focus-within) { background: var(--color-surface-raised); }
-.mod-list :is(tr, li) { scroll-margin-top: calc(var(--atlas-header-height) + 3rem); }
-.mod-replacements__entry:hover { text-decoration: underline; text-underline-offset: .22em; }
-
+.mod-list :is(tr, li, td :focus-visible, li :focus-visible) { scroll-margin-top: calc(var(--atlas-header-height) + 3.5rem); }
 .mod-changes ul { padding: 0; margin: 0; list-style: none; }
 .mod-changes ul:not(:empty) { border-top: 1px solid var(--color-line); }
 .mod-changes li { border-bottom: 1px solid var(--color-line); }
@@ -55,11 +53,11 @@
 }
 .mod-changes__row { color: var(--color-ink); text-decoration: none; }
 .mod-changes__entry { display: flex; align-items: baseline; flex-wrap: wrap; gap: .12rem .65rem; }
-.mod-changes__entry small + small { flex-basis: 100%; }
+.mod-changes__entry small + small { flex-basis: 100%; text-wrap: pretty; }
 .mod-changes__fields { display: grid; gap: .25rem; color: var(--color-muted); }
 .mod-changes__example {
   display: grid;
-  grid-template-columns: 1.25fr 1fr 1.5rem 1fr;
+  grid-template-columns: minmax(8rem, 1fr) 1fr 1.5rem 1fr;
   gap: .25rem;
 }
 .mod-changes__example > :nth-child(2) { text-align: end; }
@@ -75,9 +73,11 @@
     column-gap: var(--page-gap);
   }
 }
-.mod-changes__columns:empty + ul .mod-changes__row {
-  grid-template-columns: 1.5fr 1fr;
-  height: 100%;
+@container (min-width: 28rem) {
+  .mod-changes__columns:empty + ul .mod-changes__row {
+    grid-template-columns: 1.5fr 1fr;
+    height: 100%;
+  }
 }
 @container (max-width: 42rem) {
   .mod-list header { margin-bottom: .5rem; }
@@ -89,5 +89,8 @@
   .mod-changes__columns { display: none; }
   .mod-changes__row { grid-template-columns: 1fr; gap: .35rem; padding-inline: 0; }
   .mod-changes__fields { font-size: .92rem; }
-  .mod-changes__example { grid-template-columns: 1.2fr 1fr 1rem 1fr; }
+  .mod-changes__example { grid-template-columns: 1.9fr 1fr 1rem 1fr; }
+}
+@container (max-width: 22rem) {
+  .mod-list h1 { font-size: 1.3rem; }
 }

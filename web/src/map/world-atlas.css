@@ -8,7 +8,6 @@
   color: var(--color-ink);
   font-variant-numeric: tabular-nums;
 }
-.world-atlas [hidden] { display: none; }
 .world-heading, .world-tools, .world-layer, .world-region {
   display: flex;
   align-items: center;
@@ -49,7 +48,7 @@
 .world-atlas:not(.world-directory-only) .world-heading { order: 1; }
 .world-atlas:not(.world-directory-only) .world-heading h3 { display: none; }
 .world-atlas .world-heading { gap: .45rem; }
-.world-atlas .world-legend { flex: 1 1 12rem; margin: 0; color: var(--color-muted); font-size: .8rem; }
+.world-atlas .world-legend { flex: 1 1 12rem; margin: 0; color: var(--color-muted); font-size: .8rem; text-wrap: balance; }
 .world-layers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-bottom: 1px solid var(--color-line); }
 .world-atlas .world-layer {
   justify-content: center;
@@ -251,7 +250,7 @@
 .world-card span, .world-panel small { color: var(--color-muted); font-size: .8rem; }
 .world-card small { display: block; font-weight: 400; }
 .world-card a { color: var(--color-accent-strong); padding-block: .38rem; font-weight: 650; text-wrap: balance; }
-.world-card a:last-child { font-weight: 500; font-size: .9rem; }
+.world-card a ~ a { font-weight: 500; font-size: .9rem; }
 .world-card a:hover { text-decoration: underline; }
 .world-preview li {
   display: flex;
@@ -308,7 +307,9 @@ body:has(.world-full) { overflow: hidden; }
 .world-tools .world-fit { padding-inline: .6rem; white-space: normal; }
 .world-step[aria-disabled=true] { opacity: .45; cursor: default; }
 .world-browse:enabled:hover { text-decoration: underline; }
-.world-search-visible:not([hidden]) + .world-show-pins::before { content: "· "; color: var(--color-muted); }
+@container world-atlas (width > calc(16rem + 48px)) {
+  .world-search-visible:not([hidden]) + .world-show-pins::before { content: "· "; color: var(--color-muted); }
+}
 .world-guide { margin-inline: auto; color: var(--color-muted); text-align: center; font-size: .75rem; }
 .world-tools .world-expand { padding: 0 .25rem; }
 .world-directory {
@@ -354,7 +355,9 @@ body:has(.world-full) { overflow: hidden; }
   }
 }
 @container world-atlas (max-width: 47rem) {
-  .world-guide { font-size: 0; }
+  .world-guide { display: none; }
+  .world-tools { flex-wrap: wrap; justify-content: space-between; }
+  .world-tools > * { flex-shrink: 0; }
   .world-split .world-body { grid-template-columns: minmax(0, 1fr); }
   .world-split .world-directory { max-height: 17rem; border: 0; border-top: 1px solid var(--color-line); }
 }
@@ -367,18 +370,20 @@ body:has(.world-full) { overflow: hidden; }
   .world-heading h3 { font-size: 1.1rem; }
   .world-atlas .world-toggle { font-size: .9rem; padding-inline: .2rem; }
 }
+@container world-atlas (max-width: 17.25rem) {
+  .world-search-visible:not([hidden]) + .world-show-pins:not([hidden]) ~ .world-kind { flex-basis: 55%; }
+}
+@container world-atlas (max-width: calc(16rem + 48px)) {
+  .world-search-visible:not([hidden]) + .world-show-pins:not([hidden]) ~ .world-kind:lang(en) { flex-basis: 55%; }
+}
 @container world-map (max-width: 28rem) {
   .world-controls > div { grid-area: 2 / 1 / 3 / 2; bottom: .2rem; }
-  .world-card { grid-template-columns: 1fr auto; gap: 0 .5rem; }
+  .world-card { gap: 0 .35rem; }
+  .world-card:lang(en) { grid-template-columns: 1fr auto; }
   .world-card:has(.save-control) { grid-template-columns: 1fr auto auto; }
-  .world-card a:first-of-type { grid-column: 1 / -1; grid-row: 1; line-height: 1.25; }
-  .world-card a:last-child { text-align: right; }
-}
-@container world-map (max-width: 22rem) {
-  .world-tools:has(.world-kind) { display: grid; grid-template-columns: auto 1fr 1fr; }
-  .world-guide { display: none; }
-  .world-kind { grid-area: 2 / 1 / 3 / 3; }
-  .world-kind + .world-expand { grid-area: 2 / 3; }
+  .world-card a:first-of-type { line-height: 1.25; }
+  .world-card:is(:lang(en), :has(.save-control)) a:first-of-type { grid-column: 1 / -1; grid-row: 1; }
+  .world-card a ~ a { text-align: right; }
 }
 @container world-map (17.5rem <= width <= 22rem) {
   .world-tools:lang(zh):has(.world-kind) {

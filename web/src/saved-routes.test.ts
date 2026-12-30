@@ -55,7 +55,7 @@ afterEach(() => {
 it("preserves ten identical IDs, their owners and releases in portable links without private paths", async () => {
   const libraries = [...ids, ...Array.from({ length: 8 }, (_, index) => "test-library-" + index)];
   const registry = choices(libraries).map((choice, index) => ({ ...choice,
-    release: { game: "eldenring", dataset: choice.id, release: `3.0.2.0/regulation-${1100 + index}` } }));
+    release: { game: "eldenring", dataset: choice.id, release: `3.0.2.${index}/regulation-${1100 + index}` } }));
   const api = apiReply(owner => ({ ...detail, dataset_id: owner, sections: [reach] }));
   const result = await routeDocument(libraries.map(target), registry, api, new AbortController().signal, () => {});
   expect(result).toMatchObject({ verified: 10, unavailable: 0 });
@@ -72,8 +72,49 @@ it("preserves ten identical IDs, their owners and releases in portable links wit
     expect(url.searchParams.get("dataset")).toBe(libraries[index]);
     expect(url.searchParams.get("datasets")).toBe(libraries.join(","));
     expect(resolveRoute(url.hash).route).toMatchObject({ kind: "entry", entityId: entry.id });
-    expect(result.text).toContain("3.0.2.0/regulation-" + (1100 + index));
+    expect(result.text).toContain("`" + libraries[index] + "` · 当前版本 `3.0.2." + index + "`");
+    expect(registry[index]?.release.release).toBe(`3.0.2.${index}/regulation-${1100 + index}`);
   }
+  expect(result.text).not.toContain("regulation-");
+});
+
+it("uses the same merchant, price and unresolved-condition rules as the item detail", async () => {
+  const shop = {
+    acquisition_type: "merchant", game_version: "1.16.1",
+    requirements: [{ currency: "runes", quantity: 3000, summary_zh: "3000 卢恩" }],
+    prerequisites: [{ mapping_status: "ambiguous", summary_zh: "未确认条件" }],
+  };
+  const records = [
+    { ...shop, acquisition_id: "er-ap:7770373:100607:er:weapon:9060000",
+      location: "Weeping :: Moonveil - from Nomadic Merchant", region_zh: "啜泣半岛" },
+    { ...shop, acquisition_id: "p10-shop:100607:er:weapon:9060000" },
+    { ...shop, acquisition_id: "p10-shop:100608:er:weapon:9060000",
+      requirements: [{ currency: "runes", quantity: 4000, summary_zh: "4000 卢恩" }] },
+  ];
+  const { text } = await routes(["eldenring"], apiReply(() => ({ ...detail, sections: [{ ...reach, data: { records } }] })));
+  expect(text).toContain("啜泣半岛 · 流浪商人 · 3000 卢恩");
+  expect(text.match(/3000 卢恩/g)).toHaveLength(1);
+  expect(text).toContain("4000 卢恩");
+  expect(text).not.toMatch(/::|未确认条件/);
+});
+
+it("distinguishes a tracker clue from an exact location and links directly to a validated quest step", async () => {
+  const records = [{
+    acquisition_type: "quest_reward", acquisition_id: "er:quest-acquisition:alexander.s8.00",
+    earliest_stage: "er:quest:alexander:stage:s8", source_entity_id: "er:npc:122000", region: "逐渐崩毁的法姆·亚兹拉",
+    source_refs: ["er_quest_tracker", "p9_full_mapping"].map(source_id => ({ kind: "fact", source_id })),
+  }];
+  const api = apiReply(() => ({ ...detail, sections: [{ ...reach, data: { records } }] }));
+  const { text } = await routes(["eldenring"], api);
+  expect(text).toContain("支线获取线索 · 攻略关联地区 · 逐渐崩毁的法姆·亚兹拉");
+  const link = /\[查看支线第 8 步\]\((.*?)\)/.exec(text)?.[1];
+  const url = new URL(link!, "http://127.0.0.1:9876");
+  const { route } = resolveRoute(url.hash);
+  expect(route).toMatchObject({ kind: "entry", entityId: "er:npc:122000" });
+  expect(route.query.get("anchor")).toBe("quest-stage-er:quest:alexander:stage:s8");
+  expect(url.searchParams.get("dataset")).toBe("eldenring");
+  records[0]!.earliest_stage = "er:quest:alexander?token=secret:stage:s8";
+  expect((await routes(["eldenring"], api)).text).not.toMatch(/anchor=|secret|查看支线第/);
 });
 
 it("keeps paired Mod evidence and public references while stripping private addresses and credentials", async () => {
@@ -156,6 +197,29 @@ it("requests only the click-time filtered entries, excludes notes even with chec
   });
   expect(text).toContain("dataset=convergence");
   expect(text).not.toMatch(/private|eldenring|datasets=/);
+  const receipt = host.querySelector(".saved-routes__status")!;
+  expect(receipt.textContent).toContain("有获取说明 1");
+  expect(receipt.textContent).not.toMatch(/未确认 0|暂不可用 0/);
+  source.dispatchEvent(new Event("change"));
+  expect(receipt.textContent).toContain("有获取说明 1");
+  source.value = "convergence";
+  source.dispatchEvent(new Event("change"));
+  expect(receipt.textContent).toBe("");
+});
+
+it("keeps unconfirmed and unavailable counts separate when neither library can give a verified route", async () => {
+  vi.stubGlobal("URL", class extends URL {
+    static override createObjectURL = () => "blob:route";
+    static override revokeObjectURL = vi.fn();
+  });
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const button = mount(apiReply(owner => {
+    if (owner === "convergence") throw new Error("offline");
+    return detail;
+  }));
+  button.click();
+  await vi.waitFor(() => expect(host.querySelector(".saved-routes__status")?.textContent)
+    .toBe("已导出路线 · 未确认 1 · 暂不可用 1"));
 });
 
 it.each(["cancel", "dispose"])("bounds in-flight work and stops a pending export on %s", async mode => {

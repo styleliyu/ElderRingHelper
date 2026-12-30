@@ -5,12 +5,14 @@ import type { EntryDetailResponse, SkillData } from "./api/types";
 import { hasWeaponEvidence, matchesSettings } from "./compare-basis";
 import type { CompareDatasetChoice } from "./compare-fields";
 import { compareSlotsHash, validSetup, type CompareSlot } from "./compare-state";
-import { element, textLink } from "./dom";
+import { button, element, textLink } from "./dom";
 import type { EffectLink } from "./entry-detail/weapon-coating";
-import { planQuery } from "./entry-detail/workshop-plans";
+import { restorePicker } from "./entry-detail/workshop-picker";
+import { loadShieldTools, loadWeaponTools, planQuery } from "./entry-detail/workshop-plans";
 import { displayEntryNames, t } from "./i18n";
+import { equipmentAvailable } from "./loadout-source";
 import { selectionHref } from "./router";
-import { handRequirements } from "./saved-loadout-requirements";
+import { confirmedHand } from "./saved-loadout-requirements";
 
 // Both sides can share one detail response while using different workshop selections.
 type SetupLabels = { ash: string; coating: string; hasAshSummary: boolean };
@@ -21,39 +23,20 @@ export function comparisonSetup(slot: CompareSlot, detail: EntryDetailResponse) 
     ? labels.get(detail)?.get(compareSlotsHash([slot, null]))?.() : undefined;
 }
 
-export function comparisonSetupLabel(slot: CompareSlot, detail: EntryDetailResponse) {
-  const names = comparisonSetup(slot, detail);
-  if (!names) return;
-  return [names.ash, names.coating].filter(Boolean).join(" · ") + t("（基础表不含附加效果）", " (base stats only)");
-}
-
 export function handConfig(slot: CompareSlot, detail: EntryDetailResponse, book?: CompareDatasetChoice) {
-  if (slot.dataset !== "eldenring" || !book?.available || book.id !== slot.dataset || book.mod_collection
-    || book.scope === "overlay" || book.capabilities?.entry_links !== true || book.capabilities.weapon_matrix !== true
-    || book.capabilities.detail !== true || book.capabilities.catalog_names_only
-    || (book.release && (book.release.dataset !== slot.dataset || book.release.game !== "eldenring"))
-    || (book.release?.release ?? book.version) !== "1.17.1" || (book.version && book.version !== "1.17.1")
+  if (slot.dataset !== "eldenring" || !equipmentAvailable(book)
     || slot.phase != null || (slot.type && slot.type !== detail.entry.entity_type)
-    || detail.entry.entity_id !== slot.id || detail.profile !== "local-full" || detail.status !== "found"
-    || detail.schema_version !== "entry-detail-v1" || !detail.build_id?.trim() || !detail.data_version?.trim()
-    || !["available", "partial"].includes(detail.entry.availability)
-    || ("dataset_id" in detail && detail.dataset_id !== slot.dataset) || !hasWeaponEvidence(detail, false)) return;
-  const [section, other] = detail.sections.filter(row => row.kind === "weapon");
-  if (!section || other || !["available", "partial"].includes(section.availability)) return;
-  const hand = handRequirements(detail, section);
-  if (hand?.stat && matchesSettings(slot, hand.stat)) return hand.config;
+    || detail.entry.entity_id !== slot.id) return;
+  const hand = confirmedHand(detail);
+  if (hand?.stat && hasWeaponEvidence(detail, false) && matchesSettings(slot, hand.stat)) return hand.config;
 }
 
 interface WeaponOptions {
   ashes: ReturnType<typeof import("./entry-detail/weapon-effects").ashChoices>;
-  fixed: boolean;
+  fixed?: string;
   canEnchant: boolean;
   coatings: EffectLink[];
 }
-
-// A freshly checked slot can populate its picker without requesting the same
-// effects again. Applying a change always rechecks the resulting setup.
-const verifiedOptions = new WeakMap<EntryDetailResponse, WeaponOptions>();
 
 export async function comparisonWeaponOptions(
   slot: CompareSlot, detail: EntryDetailResponse, book: CompareDatasetChoice | undefined,
@@ -63,19 +46,16 @@ export async function comparisonWeaponOptions(
   if (!hand || detail.entry.entity_type !== "weapon" || (slot.context && slot.context !== "shared")
     || signal.aborted || api.datasetId !== "eldenring" || !api.weaponEffects) return;
   const active = () => !signal.aborted && api.datasetId === "eldenring" && !!handConfig(slot, detail, book);
-  const cached = verifiedOptions.get(detail);
-  if (reuse && cached) return cached;
-  const { readWorkshopConditions, ashChoices } = await import("./entry-detail/weapon-effects");
+  const { readWorkshopConditions, ashChoices, fixedWeaponSkill } = await loadWeaponTools();
   if (!active()) return;
-  const result = await readWorkshopConditions(api, detail, signal);
+  const result = await readWorkshopConditions(api, detail, signal, reuse);
   if (!active() || !result || result.stat.affinity !== hand.affinity || result.stat.upgrade_level !== hand.level) return;
   const { row } = result;
-  const options = {
-    ashes: ashChoices(detail, row), fixed: Array.isArray(row.ashes) && !row.ashes.length, canEnchant: row.can_enchant,
+  return {
+    ashes: ashChoices(detail, row), canEnchant: row.can_enchant,
+    fixed: row.ashes === null || (Array.isArray(row.ashes) && !row.ashes.length) ? fixedWeaponSkill(detail, row.skill_id) : undefined,
     coatings: row.can_enchant ? row.links.filter(link => enchantmentGroup(link.id)) : [],
   };
-  verifiedOptions.set(detail, options);
-  return options;
 }
 
 export function comparisonHandTrial(
@@ -97,44 +77,68 @@ export function comparisonHandTrial(
   return link;
 }
 
-export async function shieldAshField(
+export function shieldAshField(
   side: 0 | 1, slot: CompareSlot, detail: EntryDetailResponse, book: CompareDatasetChoice | undefined,
-  api: ApiClient, signal: AbortSignal, update: (key: string) => void,
+  api: ApiClient, signal: AbortSignal, update: (key: string) => void, focus?: string,
 ) {
   const config = handConfig(slot, detail, book);
   const skill = detail.sections.find(item => item.kind === "skill")?.data as SkillData | undefined;
   if (!config || !skill?.active_slot?.is_replaceable || slot.type !== "shield"
     || (slot.context && slot.context !== "shared") || signal.aborted) return;
-  const { shieldAshChoices } = await import("./entry-detail/shield-ashes");
   const key = compareSlotsHash([slot, null]);
-  const active = () => !signal.aborted && api.datasetId === "eldenring" && key === compareSlotsHash([slot, null])
-    && !!handConfig(slot, detail, book);
-  if (!active()) return;
-  const choices = await shieldAshChoices(api, detail, detail, signal);
-  const current = slot.setup?.ash ?? "";
-  if (!active() || !choices?.list.length || (current && !choices.list.some(option => option.id === current))) return;
-  const field = element("label", "field", side ? "右侧战灰" : "左侧战灰");
+  const field = element("label", "field compare-shield", side ? "右侧战灰" : "左侧战灰");
   const input = element("select");
   const control = side ? "right-ash" : "left-ash";
-  input.dataset.compareControl = control;
-  input.append(new Option("自带 · " + choices.name, "", false, !current));
-  for (const choice of choices.list) {
-    if (choice.title) input.append(new Option(choice.title, choice.id, false, choice.id === current));
-  }
-  if (input.options.length < 2 || input.value !== current) return;
-  input.onchange = () => {
-    if (!active() || !input.isConnected || input.value === current) return;
-    if (input.value) {
-      const ash = choices.list.find(option => option.id === input.value);
-      if (!ash) return;
-      slot.upgrade = config.level;
-      slot.affinity = config.affinity;
-      slot.context = "shared";
-      slot.setup = { build: detail.build_id, ash: ash.id, coating: "" };
-    } else delete slot.setup;
-    update(control);
+  const active = () => !signal.aborted && field.isConnected && api.datasetId === "eldenring"
+    && key === compareSlotsHash([slot, null]) && !!handConfig(slot, detail, book);
+  const restore = (target: HTMLElement) => {
+    if (focus === control) restorePicker(target);
   };
+  input.disabled = true;
+  input.append(new Option("读取中…"));
   field.append(input);
+  const load = async () => {
+    let choices;
+    try {
+      const { shieldAshChoices } = await loadShieldTools();
+      if (!active()) return;
+      choices = await shieldAshChoices(api, detail, detail, signal);
+    } catch {
+      if (!active()) return;
+      const retry = button("读取失败，重试", () => {
+        if (!active() || !retry.isConnected) return;
+        retry.replaceWith(input);
+        focus = control;
+        void load();
+      }, "button button--quiet");
+      input.replaceWith(retry);
+      return restore(retry);
+    }
+    if (!active()) return;
+    if (!choices?.list.length) return field.remove();
+    const current = slot.setup?.ash ?? "";
+    input.replaceChildren(new Option("自带 · " + choices.name, "", false, !current));
+    for (const choice of choices.list) {
+      if (choice.title) input.append(new Option(choice.title, choice.id, false, choice.id === current));
+    }
+    if (input.options.length < 2 || input.value !== current) return field.remove();
+    input.onchange = () => {
+      if (!active() || input.value === current) return;
+      if (input.value) {
+        const ash = choices.list.find(option => option.id === input.value);
+        if (!ash) return;
+        slot.upgrade = config.level;
+        slot.affinity = config.affinity;
+        slot.context = "shared";
+        slot.setup = { build: detail.build_id, ash: ash.id, coating: "" };
+      } else delete slot.setup;
+      update(control);
+    };
+    input.dataset.compareControl = control;
+    input.disabled = false;
+    restore(input);
+  };
+  void load();
   return field;
 }
 
@@ -172,7 +176,7 @@ export async function confirmComparisonSetup(
 
   if (detail.entry.entity_type === "shield") {
     if (setup.coating || !setup.ash) return false;
-    const { confirmShieldAsh } = await import("./entry-detail/shield-ashes");
+    const { confirmShieldAsh } = await loadShieldTools();
     if (!active()) return false;
     let title = "";
     const confirmed = await confirmShieldAsh(local, detail, { ...hand, ash: setup.ash, coating: "" }, signal,

@@ -1,5 +1,4 @@
-import { enchantmentGroup } from "./api/enchantment-medium";
-import { AFFINITY_LABELS_ZH } from "./i18n";
+import { validWorkshopPlan } from "./entry-detail/workshop-plans";
 
 export interface CompareSlot {
   dataset: string;
@@ -29,12 +28,10 @@ export function validSetup(slot: CompareSlot): slot is CompareSlot & {
   return !!setup && slot.dataset === "eldenring" && /^er:weapon:[1-9]\d{0,9}$/.test(slot.id)
     && (slot.type === undefined || slot.type === "weapon" || (slot.type === "shield" && !setup.coating))
     && slot.phase === undefined && slot.context === "shared"
-    && slot.upgrade != null && Number.isSafeInteger(slot.upgrade) && slot.upgrade >= 0 && slot.upgrade <= 25
-    && typeof slot.affinity === "string" && Object.hasOwn(AFFINITY_LABELS_ZH, slot.affinity)
+    && slot.upgrade != null && slot.affinity != null
     && Object.keys(setup).every(key => ["build", "ash", "coating"].includes(key))
     && typeof setup.build === "string" && /^[A-Za-z0-9._-]{1,96}$/.test(setup.build)
-    && typeof setup.ash === "string" && (!setup.ash || /^er:gem:[1-9]\d{0,9}$/.test(setup.ash))
-    && typeof setup.coating === "string" && (!setup.coating || !!enchantmentGroup(setup.coating))
+    && validWorkshopPlan({ ...setup, id: slot.id, affinity: slot.affinity, level: slot.upgrade })
     && Boolean(setup.ash || setup.coating);
 }
 

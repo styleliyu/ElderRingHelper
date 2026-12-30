@@ -9,7 +9,9 @@ import { mechanicLabel, statContext } from "./entry-detail/entry-summary";
 import { fieldName } from "./entry-detail/matrix-table";
 import { fixedBonus, projectCoating, type EffectLink } from "./entry-detail/weapon-coating";
 import { attackAttributes, singleHandAttack, type AttackEstimate } from "./entry-detail/workshop-attack";
+import { loadWeaponTools } from "./entry-detail/workshop-plans";
 import type { PlayerStats } from "./player-stats";
+import { confirmedHand } from "./saved-loadout-requirements";
 import { floorDisplayedStat } from "./stat-display";
 
 function total(estimate: AttackEstimate) {
@@ -73,21 +75,13 @@ export async function readComparisonAttack(
   const eligible = () => !signal.aborted && api.datasetId === "eldenring"
     && details.every((detail, i) => {
       const slot = slots[i]!;
-      const stat = weaponStat(detail);
-      return slot.dataset === "eldenring" && slot.id === detail.entry.entity_id && !detail.mod_item
-        && (!("dataset_id" in detail) || detail.dataset_id === slot.dataset)
-        && detail.profile === "local-full" && detail.status === "found" && detail.schema_version === "entry-detail-v1"
-        && detail.entry.entity_type === "weapon" && detail.entry.detail_kind === "weapon"
-        && detail.build_id?.trim() && detail.data_version?.trim()
-        && stat?.context === "shared" && stat.game_version === "1.17.1" && stat.projection_version === "p10-equipment-v1";
+      return slot.dataset === "eldenring" && slot.id === detail.entry.entity_id && !!confirmedHand(detail, "weapon");
     }) && !comparisonBlocker("weapon", slots, details);
   if (!eligible()) return;
-  const [{ readWorkshopConditions }, { comparisonCasting }] = await Promise.all([
-    import("./entry-detail/weapon-effects"), import("./entry-detail/workshop-casting"),
-  ]);
+  const { readWorkshopConditions, comparisonCasting } = await loadWeaponTools();
   if (!eligible()) return;
   const [left, right] = await Promise.all([
-    readWorkshopConditions(api, details[0], signal), readWorkshopConditions(api, details[1], signal),
+    readWorkshopConditions(api, details[0], signal, true), readWorkshopConditions(api, details[1], signal, true),
   ]);
   if (!eligible() || !left || !right || left.stat !== weaponStat(details[0]) || right.stat !== weaponStat(details[1])) return;
 

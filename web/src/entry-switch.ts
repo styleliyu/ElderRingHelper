@@ -7,7 +7,7 @@ import { fetchDetail } from "./entry-detail/reading-pairs";
 import { verifiedReplacements } from "./entry-detail/replacements";
 import type { MountNameLookup } from "./entry-detail/name-lookup";
 import { displayEntryNames, t } from "./i18n";
-import { button, element } from "./dom";
+import { button, element, statusElement } from "./dom";
 import "./entry-switch.css";
 
 interface Candidate {
@@ -150,8 +150,7 @@ export function beginEntrySwitch({ api, detail, lookup, config, reload, choices,
   const panel = element("aside", "entry-switch");
   panel.setAttribute("aria-label", t("切换资料库", "Switch library"));
   const heading = element("strong");
-  const status = element("div", "entry-switch__status");
-  status.setAttribute("role", "status");
+  const status = statusElement("div", "entry-switch__status");
   const actions = element("div", "entry-switch__actions");
   const close = (focus = false) => {
     controller.abort();
@@ -246,7 +245,8 @@ export function beginEntrySwitch({ api, detail, lookup, config, reload, choices,
       const message = items.some(item => item.kind === "citation")
         ? t("本篇引用了以下原版词条，尚未确认同物。", "This entry cites the base game. Identity is unconfirmed.")
         : items.some(item => item.version)
-        ? t("替换物使用自己的数据，原配置留在原文。", "A replacement uses the destination library’s own data.")
+        ? config ? t("两版存在替换关系，原配置不会带入。", "This is a replacement. Your setup stays with the original.")
+          : t("两版存在替换关系。", "These versions have a verified replacement.")
         : config ? t("原配置未核实可用，将打开目标库的默认档。", "Open the default configuration in this library.")
         : t("请选择要阅读的版本。", "Choose an entry to read.");
       if (incomplete) buttons.push(button(t("重试", "Retry"), () => void check()));

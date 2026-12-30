@@ -72,9 +72,21 @@ export function mountFilterPanel(
     for (const node of background) node.inert = false;
     background.clear();
     placeFilters();
-    if (restoreFocus) toggle.focus({ preventScroll: true });
+    if (restoreFocus) {
+      const message = panel.querySelector(".numeric-message:not([hidden])");
+      if (message) {
+        const alert = primary.querySelector<HTMLElement>(".form-error")!;
+        alert.textContent = message.textContent;
+        alert.hidden = false;
+      }
+      toggle.focus({ preventScroll: true });
+    }
   }
   const invalidStat = () => panel.querySelector<HTMLElement>(".numeric-row [aria-invalid=true]");
+  function focusError(input: HTMLElement) {
+    input.parentElement?.scrollIntoView?.({ block: "center", behavior: "instant" });
+    input.focus({ preventScroll: true });
+  }
   toggle.onclick = () => {
     if (workspace.classList.contains("filters-open")) return;
     previousOverflow = document.body.style.overflow;
@@ -88,21 +100,28 @@ export function mountFilterPanel(
     deactivateBackground();
     panel.scrollTop = 0;
     const invalid = invalidStat();
-    if (invalid) invalid.focus();
+    if (invalid) focusError(invalid);
     else close.focus({ preventScroll: true });
   };
   backdrop.onclick = () => dismiss();
   close.onclick = () => {
     const invalid = invalidStat();
-    if (invalid) invalid.focus();
+    if (invalid) focusError(invalid);
     else dismiss();
   };
   function onSubmit(event: SubmitEvent): void {
-    if (event.target !== form || !invalidStat()) return;
+    const invalid = invalidStat();
+    if (event.target !== form || !invalid) return;
     event.preventDefault();
-    if (toggle.getClientRects().length) toggle.click();
-    invalidStat()?.focus();
+    if (toggle.getClientRects().length && backdrop.hidden) toggle.click();
+    else focusError(invalid);
   }
+  function guardDraft(event: MouseEvent) {
+    if (!(event.target instanceof Element && event.target.closest("button[data-category]")) || !invalidStat()) return;
+    event.stopPropagation();
+    toggle.click();
+  }
+  primary.addEventListener("click", guardDraft, true);
   workspace.addEventListener("submit", onSubmit);
   const onResize = (): void => {
     if (window.matchMedia?.("(min-width: 58rem)").matches) dismiss(false);
@@ -141,6 +160,7 @@ export function mountFilterPanel(
   return () => {
     dismiss(false);
     observer.disconnect();
+    primary.removeEventListener("click", guardDraft, true);
     workspace.removeEventListener("submit", onSubmit);
     window.removeEventListener("resize", onResize);
     document.removeEventListener("keydown", onKeydown);

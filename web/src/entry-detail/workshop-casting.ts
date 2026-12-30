@@ -8,6 +8,7 @@ import { entryHash } from "../router";
 import { floorDisplayedStat } from "../stat-display";
 import { mechanicLabel, statContext } from "./entry-summary";
 import { spellCost, type EffectLink } from "./weapon-coating";
+import { amount, meetsRequirements, validCurve, validScore, weaponRequirements } from "./workshop-attack";
 import "./workshop-casting.css";
 
 export interface CastingConditions {
@@ -24,55 +25,32 @@ interface Catalyst {
 
 const spellFields = ["intelligence", "faith", "arcane"] as const;
 
-function validScore(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 99;
-}
-
 function castingData(stat: DetailStat, row?: CastingConditions) {
   const scaling = row?.spell_scaling;
-  const { requirements, scaling_coefficients: coefficients, not_applicable_fields: omitted } = stat;
+  const coefficients = stat.scaling_coefficients;
   if (!row || typeof row.sorcery !== "boolean" || typeof row.incantation !== "boolean"
-    || (!row.sorcery && !row.incantation) || !scaling || !Array.isArray(scaling.curve)
-    || scaling.curve.length !== 99 || scaling.curve[0] !== 0 || scaling.curve[98] !== 1
+    || (!row.sorcery && !row.incantation) || !scaling || !validCurve(scaling.curve)
+    || scaling.curve[0] !== 0 || scaling.curve[98] !== 1
     || !Array.isArray(scaling.attributes) || !scaling.attributes.length
-    || stat.context !== "shared" || stat.game_version !== "1.17.1" || stat.projection_version !== "p10-equipment-v1"
     || !stat.affinity || !Object.hasOwn(AFFINITY_LABELS_ZH, stat.affinity)
     || stat.upgrade_level == null || !Number.isSafeInteger(stat.upgrade_level)
     || stat.upgrade_level < 0 || stat.upgrade_level > 25
-    || !requirements || Array.isArray(requirements) || !coefficients || Array.isArray(coefficients)
-    || (omitted != null && !Array.isArray(omitted))) return;
+    || !coefficients || Array.isArray(coefficients)) return;
+  const checked = weaponRequirements(stat);
+  if (!checked) return;
   const fields = attributes.filter(key => scaling.attributes.includes(key));
   if (fields.length !== scaling.attributes.length) return;
-  let previous = 0;
-  for (const value of scaling.curve) {
-    if (!Number.isFinite(value) || value < previous) return;
-    previous = value;
-  }
-  const needs: PlayerStats = {};
-  for (const key of attributes) {
-    const need = requirements[key];
-    if ((need !== 0 && !validScore(need)) || omitted?.includes("requirements")
-      || omitted?.includes("requirements." + key)) return;
-    if (need > 0) needs[key] = need;
-    if (!fields.includes(key)) continue;
+  for (const key of fields) {
     const coefficient = coefficients[key];
-    if (!coefficient || !Number.isFinite(coefficient) || coefficient <= 0 || omitted?.includes("scaling_coefficients")
-      || omitted?.includes("scaling_coefficients." + key)) return;
+    if (!amount(coefficient) || !coefficient || checked.omitted("scaling_coefficients", key)) return;
   }
-  return { fields, needs, coefficients, curve: scaling.curve };
+  return { fields, needs: checked.needs, coefficients, curve: scaling.curve };
 }
 
 type CastingData = NonNullable<ReturnType<typeof castingData>>;
 
 export function castingAttributes(stat: DetailStat, row?: CastingConditions): Attribute[] {
   return castingData(stat, row)?.fields ?? [];
-}
-
-function meetsRequirements(needs: PlayerStats, points: PlayerStats) {
-  return attributes.every(key => {
-    const score = points[key];
-    return score === undefined ? !needs[key] : validScore(score) && score >= (needs[key] ?? 0);
-  });
 }
 
 function singleHandCasting(data: CastingData, points: PlayerStats | null) {
@@ -83,7 +61,7 @@ function singleHandCasting(data: CastingData, points: PlayerStats | null) {
     return sum + coefficients[key]! * curve[score - 1]!;
   }, 0));
   const raw = rawAt();
-  if (!Number.isFinite(raw) || raw > Number.MAX_SAFE_INTEGER) return;
+  if (!amount(raw)) return;
   const value = floorDisplayedStat(raw);
   const gains: PlayerStats = {};
   const increases: PlayerStats = {};
@@ -91,7 +69,7 @@ function singleHandCasting(data: CastingData, points: PlayerStats | null) {
     const score = points[key]!;
     for (let next = score + 1; next <= 99; next++) {
       const future = rawAt(key, next);
-      if (!Number.isFinite(future) || future > Number.MAX_SAFE_INTEGER) return;
+      if (!amount(future)) return;
       const gain = floorDisplayedStat(future) - value;
       if (next === score + 1) gains[key] = gain;
       if (gain > 0) {
@@ -176,7 +154,7 @@ function spellList(spells: Spell[], data: CastingData, points: PlayerStats | nul
   const details = element("details", "casting-spells");
   const limited = spells.some(({ bonus }) => bonus.attribute
     && (data.fields.length !== 1 || data.fields[0] !== bonus.attribute));
-  details.append(element("summary", undefined, "给右手武器附魔 · " + spells.length),
+  details.append(element("summary", undefined, "给右手武器附魔"),
     element("small", "muted", limited ? "右手武器须可附魔。仅估算补正属性与法术相符的单属性触媒。"
       : "右手武器须可附魔。仅估算攻击力增量和基础异常累积。"));
   const list = element("ul");

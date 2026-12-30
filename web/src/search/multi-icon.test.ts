@@ -142,6 +142,128 @@ afterEach(() => {
 });
 
 describe("multi-dataset image search", () => {
+  it("lets an empty image search expose inherited filters without automatically resending a crop", async () => {
+    const { dialog, send, vanilla, other } = await savedCrops();
+    const scope = dialog().querySelector<HTMLDetailsElement>(".icon-libraries")!;
+    const summary = scope.querySelector("summary")!;
+    const initial = summary.textContent;
+    const apply = scope.querySelector<HTMLInputElement>(".multi-icon-apply input")!;
+    vanilla.iconSearch.mockResolvedValueOnce(response(base.id, 0));
+    other.iconSearch.mockResolvedValueOnce(response(mod.id, 0));
+    send();
+    await tick();
+    expect(dialog().querySelector(".multi-icon-matches[data-empty]")).not.toBeNull();
+    expect(summary.textContent).toContain("调整筛选");
+    expect(summary.textContent).toContain("原版");
+    expect(scope.open).toBe(false);
+    summary.click();
+    apply.click();
+    expect(summary.textContent).toBe(initial);
+    expect(dialog().hasAttribute("data-review")).toBe(false);
+    for (const client of [vanilla, other]) expect(client.iconSearch).toHaveBeenCalledOnce();
+    send();
+    await tick();
+    expect(dialog().querySelector(".multi-icon-matches[data-empty]")).toBeNull();
+    expect(dialog().querySelectorAll(".visual-grid")).toHaveLength(2);
+    for (const client of [vanilla, other]) expect(client.iconSearch).toHaveBeenCalledTimes(2);
+  });
+
+  it("distinguishes an empty refinement from failed libraries and keeps the query available to clear", async () => {
+    const { dialog, send, vanilla, other, section } = await savedCrops();
+    send();
+    await tick();
+    const root = dialog();
+    const results = root.querySelector<HTMLElement>(".multi-icon-matches")!;
+    const field = results.querySelector<HTMLInputElement>(".icon-refine input")!;
+    const fold = results.querySelector<HTMLDetailsElement>(".icon-refine")!;
+    const summary = fold.querySelector("summary")!;
+    fold.open = true;
+    vanilla.iconSearch.mockResolvedValueOnce(response(base.id, 0));
+    other.iconSearch.mockRejectedValueOnce(new Error()).mockResolvedValueOnce(response(mod.id, 0));
+    field.value = "肉片";
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await tick();
+    expect(results.dataset.empty).toBeUndefined();
+    expect(section(mod.id).dataset.status).toBe("failed");
+    section(mod.id).querySelector<HTMLButtonElement>(".multi-icon-cards button")!.click();
+    await tick();
+    expect(results.dataset.empty).toBe("text");
+    expect(results.querySelector(".multi-icon-progress")?.textContent).toContain("没有同时匹配");
+    expect(document.activeElement).toBe(results.querySelector(".multi-icon-progress"));
+    expect(summary.textContent).not.toContain("肉片");
+    summary.click();
+    await vi.waitFor(() => expect(summary.textContent).toContain("肉片"));
+    summary.click();
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await tick();
+    expect(field.value).toBe("");
+    expect(results.dataset.empty).toBeUndefined();
+    expect(results.querySelectorAll(".visual-grid")).toHaveLength(2);
+    expect(vanilla.iconSearch).toHaveBeenCalledTimes(2);
+    expect(other.iconSearch).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the picked row visible and reopens its saved thumbnail on return", async () => {
+    const { dialog, a, send, section, vanilla, other } = await savedCrops();
+    const toggle = dialog().querySelector<HTMLButtonElement>(".icon-multiple")!;
+    toggle.click();
+    send();
+    expect(document.activeElement).toBe(dialog().querySelector(".multi-icon-progress"));
+    await tick();
+    expect(document.activeElement).toBe(dialog().querySelector(".icon-query"));
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    const pick = section(base.id).querySelector<HTMLButtonElement>(".icon-crop-pick")!;
+    const reveal = pick.scrollIntoView = vi.fn();
+    pick.click();
+    expect(reveal).toHaveBeenCalledWith({ block: "nearest" });
+    dialog().querySelector<HTMLButtonElement>(".icon-crop-review > span button")!.click();
+    expect(dialog().hasAttribute("data-review")).toBe(false);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(a.closest("[hidden]")).toBeNull();
+    expect(document.activeElement).toBe(a);
+    expect(vanilla.iconSearch).toHaveBeenCalledOnce();
+    expect(other.iconSearch).toHaveBeenCalledOnce();
+  });
+
+  it("returns focus after selecting all and requires confirmation when clearing a pending refinement", async () => {
+    const { dialog, checkbox, send, vanilla, other } = await savedCrops();
+    const scope = dialog().querySelector<HTMLDetailsElement>(".icon-libraries")!;
+    scope.open = true;
+    checkbox(base.id).click();
+    checkbox(mod.id).click();
+    expect(dialog().querySelector<HTMLFieldSetElement>(".multi-icon-crop")!.disabled).toBe(true);
+    const all = scope.querySelector<HTMLButtonElement>(".multi-icon-sources > button")!;
+    all.focus();
+    all.click();
+    expect(document.activeElement).toBe(scope.querySelector("summary"));
+    expect(scope.querySelector("summary")?.textContent).toMatch(/^搜图库 · /);
+    expect(scope.querySelector("summary")?.textContent).not.toMatch(/\d+ 库可选/);
+    for (const client of [vanilla, other]) {
+      expect(client.iconSearch).not.toHaveBeenCalled();
+      client.iconSearch.mockReturnValueOnce(new Promise(() => {}));
+    }
+    send();
+    const refine = dialog().querySelector<HTMLDetailsElement>(".icon-refine")!;
+    refine.open = true;
+    const input = refine.querySelector("input")!;
+    input.value = "blade";
+    input.dispatchEvent(new Event("input"));
+    refine.querySelector("button")!.click();
+    expect(document.activeElement).toBe(refine.querySelector("summary"));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    for (const client of [vanilla, other]) {
+      expect(client.iconSearch).toHaveBeenCalledTimes(2);
+      expect(client.iconSearch.mock.calls.every(call => call[1].aborted)).toBe(true);
+    }
+    dialog().querySelector<HTMLButtonElement>(".icon-confirm")!.click();
+    await tick();
+    expect(dialog().querySelector(".icon-confirm")).toBeNull();
+    for (const client of [vanilla, other]) {
+      expect(client.iconSearch).toHaveBeenCalledTimes(3);
+      expect(client.iconSearch.mock.calls[2]![0].query).toBe("");
+    }
+  });
+
   it("offers the other image libraries locally and only searches them after confirmation", async () => {
     const scope = [base];
     const { ready, checkbox, send, dialog, vanilla, other, section } = open("", scope, [base, mod, unsupported, offline]);
@@ -373,7 +495,10 @@ describe("multi-dataset image search", () => {
     await ready();
     expect(crop.opened).toHaveBeenCalledOnce();
     expect(dialog().querySelector(".multi-icon-privacy")?.textContent).toContain("原图留在本机");
-    expect(dialog().querySelector(".multi-icon-skipped")?.textContent).toContain("2 库不参与");
+    expect(dialog().querySelector(".multi-icon-skipped summary")?.textContent).toBe("不参与本次搜图的资料库");
+    expect(dialog().querySelectorAll(".multi-icon-excluded input:disabled")).toHaveLength(2);
+    expect(dialog().querySelector(".multi-icon-excluded")?.textContent).toContain("未启用以图搜图");
+    expect(dialog().querySelector(".multi-icon-excluded")?.textContent).toContain("资料库不可用");
     expect(checkbox(unsupported.id).disabled).toBe(true);
     expect(checkbox(offline.id).disabled).toBe(true);
     expect(checkbox(mod.id).checked).toBe(true);
@@ -479,12 +604,48 @@ describe("multi-dataset image search", () => {
     }
     expect(section(mod.id).querySelector<HTMLButtonElement>(".save")?.dataset.owner).toBe(mod.id);
     const more = section(mod.id).querySelector<HTMLButtonElement>(".multi-icon-more")!;
+    expect(more.textContent).toBe("查看更多相似图标");
+    more.focus();
     more.click();
     expect(more.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement?.closest("article")).toBe(section(mod.id).querySelector("article:nth-child(5)"));
     resolve(response(base.id));
     await tick();
     expect(section(base.id).querySelector(".result-link")?.id).not.toBe(links[0]!.id);
     expect(section(mod.id).querySelector(".result-link")).toBe(links[0]);
+  });
+
+  it("keeps a peer image action in place when the first library finishes during a tap", async () => {
+    const { vanilla, section, dialog, send, ready } = open();
+    let finish!: (data: VisualResponse) => void;
+    vanilla.iconSearch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await ready();
+    send();
+    await tick();
+    const baseStatus = () => section(base.id).dataset.status;
+    const held = section(mod.id).querySelector<HTMLButtonElement>(".save")!;
+    const touch = (type: string) => held.dispatchEvent(new PointerEvent(type, {
+      pointerId: 1, isPrimary: true, pointerType: "touch", bubbles: true,
+    }));
+    const activate = vi.fn();
+    held.onclick = activate;
+    held.focus();
+    const position = vi.spyOn(held, "getBoundingClientRect").mockImplementation(() =>
+      new DOMRect(0, baseStatus() === "pending" ? 200 : 450, 80, 44));
+    dialog().scrollTop = 20;
+    touch("pointerdown");
+    finish(response(base.id));
+    await tick();
+    expect(baseStatus()).toBe("pending");
+    touch("pointerup");
+    expect(baseStatus()).toBe("pending");
+    held.click();
+    await tick();
+    expect(baseStatus()).toBe("ready");
+    expect(activate).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(held);
+    expect(dialog().scrollTop).toBe(270);
+    position.mockRestore();
   });
 
   it("remembers which libraries were unchecked when an image filter disables their checkboxes", async () => {

@@ -9,6 +9,7 @@ export type SavedDatasets = readonly SavedDataset[] | null;
 export type SavedCompare = (id: string, label: string, entryType?: string) => HTMLElement;
 
 export interface SavedPageOptions {
+  replace?: (hash: string) => void;
   workshopBuild?: Promise<string | undefined>;
   openLoadout?: boolean;
   tryOn?: { id: string; build: string; mode?: "pve" | "pvp" };

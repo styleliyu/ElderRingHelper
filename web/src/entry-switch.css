@@ -45,7 +45,6 @@
   background: var(--color-accent-soft);
   border-color: var(--color-accent);
 }
-.world-reading__bar [role="status"] { flex-basis: 100%; }
 .world-reading__bar [role="status"]:empty { display: none; }
 .world-reading__pairs:not(:empty) { margin-block-end: .75rem; border-bottom: 1px solid var(--color-line); }
 .world-reading__direct { flex: none; padding-block: .7rem; }
@@ -60,14 +59,13 @@
   .world-reading__direct { justify-self: start; }
   .same-name-lookup .world-reading__bar { gap: .4rem; }
   .same-name-lookup .world-reading__bar .button {
-    flex: 1 1 0;
+    flex: 1 1 28%;
     min-width: 0;
     min-height: 2.75rem;
-    padding-inline: .25rem;
+    padding-inline: .1rem;
     white-space: normal;
     overflow-wrap: anywhere;
   }
-  .same-name-lookup .world-reading__bar select { flex-basis: 100%; }
 }
 @media (max-width: 48rem) {
   .app-shell:has(.entry-switch) .site-header { backdrop-filter: none; }

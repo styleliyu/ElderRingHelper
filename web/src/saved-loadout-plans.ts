@@ -1,10 +1,13 @@
 import type { ApiClient } from "./api/client";
-import type { EntryDetailResponse } from "./api/types";
+import type { EntryDetailResponse, EntrySummaryItem } from "./api/types";
 import { enchantmentGroup } from "./api/enchantment-medium";
 import { configLabel } from "./entry-detail/mechanic-configuration";
-import { planQuery, requestedPlan, savedPlans, workshopPrefix, type WorkshopPlan } from "./entry-detail/workshop-plans";
+import {
+  loadShieldTools, loadWeaponTools, planQuery, requestedPlan, savedPlans, validWorkshopPlan, workshopPrefix,
+  type SavedPlan, type WorkshopPlan,
+} from "./entry-detail/workshop-plans";
 import { displayEntryNames } from "./i18n";
-import { handRequirements } from "./saved-loadout-requirements";
+import { confirmedHand } from "./saved-loadout-requirements";
 
 export interface HandPlan extends WorkshopPlan {
   build: string;
@@ -18,30 +21,22 @@ export async function confirmHandPlan(
   const current = () => !signal.aborted && api.datasetId === "eldenring"
     && detail.build_id === build && detail.entry?.entity_id === id
     && (!("dataset_id" in detail) || detail.dataset_id === "eldenring");
-  if (!current() || typeof build !== "string" || !build.trim() || detail.schema_version !== "entry-detail-v1"
-      || detail.profile !== "local-full" || detail.status !== "found"
-      || !["available", "partial"].includes(detail.entry.availability) || !Array.isArray(detail.sections)
-      || typeof ash !== "string" || (ash && !/^er:gem:[1-9]\d{0,9}$/.test(ash))
-      || typeof coating !== "string" || (coating && !enchantmentGroup(coating))) return false;
+  if (!current() || !validWorkshopPlan(plan)) return false;
   try {
-    const [section, duplicate] = detail.sections.filter(item => item.kind === "weapon");
-    if (!section || duplicate || !["available", "partial"].includes(section.availability)) return false;
-    const hand = handRequirements(detail, section);
+    const hand = confirmedHand(detail);
     if (!hand || hand.config.affinity !== affinity || hand.config.level !== level) return false;
     if (!ash && !coating) return true;
     if (detail.entry.entity_type === "shield") {
-      const { confirmShieldAsh } = await import("./entry-detail/shield-ashes");
+      const { confirmShieldAsh } = await loadShieldTools();
       return current() && await confirmShieldAsh(api, detail, plan, signal) && current();
     }
 
-    const { selectedWeapon, weaponConditions, ashChoices } = await import("./entry-detail/weapon-effects");
-    const selected = selectedWeapon(detail, detail);
-    if (!current() || !selected || selected.stat !== hand.stat || !api.weaponEffects
-        || selected.config.affinity !== affinity || selected.config.level !== level) return false;
-    const raw = await api.weaponEffects(id, affinity, level, signal);
+    const { readWorkshopConditions, ashChoices } = await loadWeaponTools();
     if (!current()) return false;
-    const row = weaponConditions(raw, build, selected.config, selected.stat);
-    if (!row || (coating && (!row.can_enchant || !row.links.some(item => item.id === coating)))) return false;
+    const result = await readWorkshopConditions(api, detail, signal);
+    if (!current() || !result || result.stat !== hand.stat) return false;
+    const { row } = result;
+    if (coating && (!row.can_enchant || !row.links.some(item => item.id === coating))) return false;
     return !ash || ashChoices(detail, row)?.choices.some(item => item.id === ash) === true;
   } catch {
     return false;
@@ -98,8 +93,8 @@ export function syncHandPlanKeys(
   return changed;
 }
 
-export function handPlans(build: string) {
-  const plans = new Map<string, HandPlan>();
+export function workshopGroups(build: string) {
+  const groups = new Map<string, SavedPlan[]>();
   const prefix = workshopPrefix(build);
   try {
     for (let i = 0; i < localStorage.length; i++) {
@@ -108,15 +103,39 @@ export function handPlans(build: string) {
       const id = key.slice(prefix.length);
       if (!weaponId.test(id)) continue;
       try {
-        // Identical equipment saved with different character stats is one loadout choice.
-        for (const { affinity, level, ash, coating } of savedPlans(build, id)) {
-          const plan = { id, affinity, level, ash, coating, build };
-          plans.set(id + "?" + planQuery(plan, build), plan);
-        }
+        const records = savedPlans(build, id);
+        if (records.length) groups.set(id, records);
       } catch { continue; }
     }
-  } catch { plans.clear(); }
+  } catch { groups.clear(); }
+  return groups;
+}
+
+export function handPlans(build: string) {
+  const plans = new Map<string, HandPlan>();
+  for (const [id, entries] of workshopGroups(build)) {
+    // Identical equipment saved with different character stats is one loadout choice.
+    for (const { affinity, level, ash, coating } of entries) {
+      const plan = { id, affinity, level, ash, coating, build };
+      plans.set(id + "?" + planQuery(plan, build), plan);
+    }
+  }
   return plans;
+}
+
+export function planLabels(plan: WorkshopPlan, names: ReadonlyMap<string, EntrySummaryItem>) {
+  const title = (id: string, kinds: string[]) => {
+    const item = names.get(id);
+    if (!item || item.entity_id !== id || item.mod_item || !kinds.includes(item.entity_type)
+        || !(item.name_zh?.trim() || item.name_en?.trim())) return;
+    return displayEntryNames(item.name_zh, item.name_en).primary;
+  };
+  const label = title(plan.id, ["weapon", "shield"]);
+  const ash = plan.ash && title(plan.ash, ["ash_of_war"]);
+  const kind = enchantmentGroup(plan.coating);
+  const coating = plan.coating && title(plan.coating, [kind === "sorcery" || kind === "incantation" ? kind : "consumable"]);
+  if (!label || (plan.ash && !ash) || (plan.coating && !coating)) return;
+  return { label, setup: [configLabel(plan), ash, coating].filter(Boolean).join(" · ") };
 }
 
 export async function planChoices(
@@ -133,21 +152,12 @@ export async function planChoices(
   if (!ids.size || signal.aborted || api.datasetId !== "eldenring" || !api.entrySummaries) return choices;
   const names = await api.entrySummaries([...ids], signal, build);
   if (signal.aborted || api.datasetId !== "eldenring") return choices;
-  const title = (id: string, kinds: string[]) => {
-    const item = names.get(id);
-    if (!item || item.entity_id !== id || item.mod_item || !kinds.includes(item.entity_type)
-        || !(item.name_zh?.trim() || item.name_en?.trim())) return;
-    return displayEntryNames(item.name_zh, item.name_en).primary;
-  };
   for (const [key, plan] of entries) {
     if (plans.get(key) !== plan) continue;
-    const label = title(plan.id, ["weapon", "shield"]);
-    if (!label) continue;
-    const ash = plan.ash && title(plan.ash, ["ash_of_war"]);
-    const kind = enchantmentGroup(plan.coating);
-    const coating = plan.coating && title(plan.coating, [kind === "sorcery" || kind === "incantation" ? kind : "consumable"]);
-    if ((plan.ash && !ash) || (plan.coating && !coating)) continue;
-    const option = [label, configLabel(plan), ash, coating].filter(Boolean).join(" · ");
+    const title = planLabels(plan, names);
+    if (!title) continue;
+    const { label, setup } = title;
+    const option = label + " · " + setup;
     choices.set(key, { id: plan.id, label, option, plan, available: true, filterType: names.get(plan.id)!.entity_type });
   }
   return choices;

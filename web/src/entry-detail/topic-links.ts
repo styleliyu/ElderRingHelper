@@ -1,4 +1,4 @@
-import { element, textLink } from "../dom";
+import { element, renderNow, textLink } from "../dom";
 import type { ApiClient } from "../api/client";
 import type { EntryDetailResponse } from "../api/types";
 import type { TopicId } from "../api/wiki-topics";
@@ -7,7 +7,7 @@ import { getLocale, t } from "../i18n";
 import { topicHash } from "../router";
 import { catalogOnly, relatedEntry } from "./catalog-reading";
 import { questStageAnchor } from "./quest-text";
-import { prepareTopicGroups, reopenTopic } from "./topic-related";
+import { prepareTopicGroups } from "./topic-related";
 
 function jump(topic: TopicId, pick: string, text: string) {
   return textLink(topicHash(topic, new URLSearchParams({ pick })), text, "text-link entry-topic-link");
@@ -17,6 +17,7 @@ export async function attachTopicLinks(
   root: HTMLElement, api: Pick<ApiClient, "datasetId" | "readTopic" | "wikiCollections" | "entrySummaries">,
   detail: EntryDetailResponse, signal: AbortSignal,
   readingOnly = false,
+  updateLayout = renderNow,
 ) {
   if (signal.aborted || api.datasetId !== "eldenring" || detail.status !== "found") return;
   const article = detail.entry.entity_id;
@@ -35,54 +36,58 @@ export async function attachTopicLinks(
         const chapter = item.chapters.find(ch => ch.entries.includes(article));
         return chapter ? [{ item, chapter }] : [];
       });
+      if (!topics.length) return;
       let groups: Map<string, HTMLDetailsElement> | undefined;
       if (local) {
+        // Keep shared companions with the most relevant passage, even when they occur in several collections.
+        const name = detail.entry.name_zh?.trim();
+        const named = ({ chapter }: typeof topics[number]) => Number(!!name && chapter.label.includes(name));
+        topics.sort((a, b) => named(b) - named(a)
+          || a.chapter.entries.indexOf(article) - b.chapter.entries.indexOf(article));
         try {
           groups = await prepareTopicGroups(api, topics, article, build, signal);
         } catch { /* Keep the verified topic links if summaries are unavailable. */ }
         if (!current()) return;
       }
-      const reading = topics.length && local && intro.matches('[data-section-kind="biography"]')
-        ? element("aside", "biography-topics") : intro;
-      if (reading !== intro) {
-        reading.setAttribute("aria-label", t("相关专题", "Related topics"));
-        intro.append(reading);
-      }
-      let lead: HTMLElement | undefined;
-      let extra: HTMLDetailsElement | undefined;
-      let linked = 0;
+      // Catalog entries can use the chapter itself as their main reading text.
+      const panel = readingOnly && detail.catalog_navigation ? undefined : element("details", "more-topics entry-topics");
+      let host: HTMLElement = panel ?? element("div", "catalog-reading");
+      if (panel) {
+        panel.append(element("summary", undefined, t("相关专题", "Related topics")));
+        // Recommendations can arrive while a reader is about to follow a quest step.
+        const quest = root.querySelector(':scope > [data-section-kind="questline"]');
+        updateLayout(() => {
+          if (quest) quest.after(panel);
+          else intro.append(panel);
+        });
+      } else intro.insertBefore(host, intro.querySelector(":scope > h3, :scope > a"));
       const passages: { text: HTMLElement; slug: string; ids: string[] }[] = [];
-      for (const { item, chapter } of topics) {
+      for (const [index, { item, chapter }] of topics.entries()) {
+        if (index === (panel ? 4 : 2)) {
+          const extra = element("details", "more-topics");
+          extra.append(element("summary", undefined, t("更多相关专题", "More related topics")));
+          host.append(extra);
+          host = extra;
+        }
         const link = textLink(
           collectionHash(item.slug, article),
-          t("专题 · ", "Topic · ") + t(item.title, item.title_en),
+          (panel ? "" : t("专题 · ", "Topic · ")) + t(item.title, item.title_en),
           "text-link entry-topic-link",
         );
-        if (++linked === 3) {
-          extra = element("details", "more-topics");
-          extra.append(element("summary", undefined, t("更多相关专题", "More related topics")));
-          (lead ?? reading).append(extra);
+        if (panel) {
+          const row = element("div");
+          link.dataset.passage = item.slug;
+          link.title = t(chapter.label, chapter.label_en);
+          row.append(link);
+          const group = groups?.get(item.slug);
+          if (group) row.append(group);
+          host.append(row);
+          continue;
         }
-        if (readingOnly && detail.catalog_navigation) {
-          if (!lead) {
-            lead = document.createElement("div");
-            lead.className = "catalog-reading";
-            intro.insertBefore(lead, intro.querySelector(":scope > h3, :scope > a"));
-          }
-          const text = element("p", undefined, t(chapter.blurb, chapter.blurb_en));
-          (extra ?? lead).append(link, text);
-          const ids = chapter.entries.filter(id => id !== article);
-          if (ids.length) passages.push({ text, slug: item.slug, ids });
-        } else {
-          const host = extra ?? reading;
-          host.append(link);
-          if (local) {
-            link.dataset.passage = item.slug;
-            const group = groups?.get(item.slug);
-            if (group) host.append(group);
-            reopenTopic(detail, link, group, extra);
-          }
-        }
+        const text = element("p", undefined, t(chapter.blurb, chapter.blurb_en));
+        host.append(link, text);
+        const ids = chapter.entries.filter(id => id !== article);
+        if (ids.length) passages.push({ text, slug: item.slug, ids });
       }
       if (!passages.length) return;
       const entries = await api.entrySummaries(passages.flatMap(p => p.ids), signal, detail.build_id);
@@ -103,7 +108,7 @@ export async function attachTopicLinks(
         text.after(group);
       }
     }).catch(() => {}).finally(() => {
-      if ((readingOnly || local) && current()) root.dispatchEvent(new Event("entry-topics-ready", { bubbles: true }));
+      if (current()) root.dispatchEvent(new Event("entry-topics-ready", { bubbles: true }));
     });
   }
   if (readingOnly) return;

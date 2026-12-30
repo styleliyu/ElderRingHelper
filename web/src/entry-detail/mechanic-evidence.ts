@@ -21,6 +21,7 @@ export interface Evidence {
   anchor: string;
   note: string;
   material?: string;
+  label?: string;
 }
 
 function overview(note: string): Evidence {

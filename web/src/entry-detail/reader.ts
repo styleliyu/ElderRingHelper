@@ -1,4 +1,4 @@
-import { button as control, element } from "../dom";
+import { button as control, element, preserveTriggerPosition, statusElement } from "../dom";
 import type { ApiClient } from "../api/client";
 import type { EntryDetailResponse } from "../api/types";
 import { entryThumbnail } from "../components/entry-image";
@@ -74,23 +74,6 @@ function linkReason(trigger?: HTMLElement) {
   if (trigger?.closest(".reading-mention, .reading-mention-peek")) return t("文中词条", "In this passage");
   if (trigger?.closest(".entry-catalog .catalog-peers")) return t("同类词条", "Similar entry");
   return trigger?.closest(".mechanic-reading > div")?.querySelector(":scope > small")?.textContent;
-}
-
-// Adding or removing the side column can move a whole section above the source link.
-function preserveTriggerPosition(trigger?: HTMLElement) {
-  if (!trigger?.isConnected) return;
-  const before = trigger.getBoundingClientRect();
-  if (!before.height) return;
-  return () => {
-    const after = trigger.getBoundingClientRect();
-    if (!after.height) return;
-    const section = trigger.closest(".detail-section");
-    const minTop = (section && parseFloat(getComputedStyle(section).scrollMarginTop))
-      || trigger.closest(".app-shell")?.querySelector(".site-header")?.getBoundingClientRect().bottom || 0;
-    const top = Math.max(minTop, Math.min(before.top, window.innerHeight - after.height));
-    const shift = after.top - top;
-    if (Math.abs(shift) >= 1) window.scrollTo({ top: Math.max(0, window.scrollY + shift), behavior: "instant" });
-  };
 }
 
 function excerpt(detail: EntryDetailResponse, full: boolean, dataset: string, libraryName: string,
@@ -224,6 +207,7 @@ export function mountReader(
     if (panel.open && typeof panel.close === "function") panel.close();
     else panel.removeAttribute("open");
     panel.remove();
+    sections.style.marginBlockEnd = "";
     if (focus && target?.isConnected) target.focus({ preventScroll: true });
     restore?.();
     returningFocus = false;
@@ -306,7 +290,12 @@ export function mountReader(
       if (origin?.hasAttribute("data-preview-id")) origin.setAttribute("aria-expanded", "true");
       dismiss.focus({ preventScroll: true });
     } else floatingPosition();
-    restore?.();
+    // A narrower article can end closer to its last preview button. Allow the missing scroll range while pinned.
+    const missing = restore?.();
+    if (missing && missing >= 1) {
+      sections.style.marginBlockEnd = missing + "px";
+      restore?.();
+    }
     fitSide();
   };
   async function open(id: string, pin: boolean, previous?: ReaderStep) {
@@ -332,8 +321,7 @@ export function mountReader(
     request?.abort();
     const active = request = new AbortController();
     current = { id };
-    const status = element("p", "wiki-reader__status");
-    status.setAttribute("role", "status");
+    const status = statusElement("p", "wiki-reader__status");
     status.textContent = t("正在读取词条…", "Loading entry…");
     panel.setAttribute("aria-label", t("词条预览", "Entry preview"));
     paint(status);
@@ -356,6 +344,7 @@ export function mountReader(
       }
     }
   }
+  const covered = () => document.querySelector("dialog[open]:not(.wiki-reader)");
   const hover = (target: EventTarget | null) => {
     if (returningFocus || pinned || narrow() || !(target instanceof Element)) return;
     const link = target.closest<HTMLAnchorElement>("a[href]");
@@ -365,7 +354,7 @@ export function mountReader(
     clearTimeout(timer);
     if (origin === link && current?.id === id) return;
     timer = setTimeout(() => {
-      if (!link.isConnected) return;
+      if (!link.isConnected || covered()) return;
       setOrigin(link);
       void open(id, false);
     }, 320);
@@ -376,11 +365,17 @@ export function mountReader(
     clearTimeout(leave);
     leave = setTimeout(() => { if (!pinned) close(); }, 190);
   };
-  sections.addEventListener("pointerover", e => { if (e.pointerType === "mouse") hover(e.target); }, { signal });
+  // Layout and history restoration also fire pointerover beneath a stationary mouse.
+  let hovered: EventTarget | null = null;
+  sections.addEventListener("pointermove", e => {
+    if (e.pointerType !== "mouse" || e.target === hovered) return;
+    hovered = e.target;
+    hover(hovered);
+  }, { signal });
   sections.addEventListener("focusin", e => {
     if (e.target && !restoringReadingFocus.has(e.target)) hover(e.target);
   }, { signal });
-  sections.addEventListener("pointerout", hideSoon, { signal });
+  sections.addEventListener("pointerout", () => { hovered = null; hideSoon(); }, { signal });
   sections.addEventListener("focusout", hideSoon, { signal });
   sections.addEventListener("click", e => {
     const trigger = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-preview-id]") : null;
@@ -390,7 +385,7 @@ export function mountReader(
     void open(trigger.dataset.previewId, true);
   }, { signal });
   sections.addEventListener("keydown", e => {
-    if (e.key !== "Enter" || !e.altKey || !(e.target instanceof HTMLAnchorElement)) return;
+    if (e.key !== "Enter" || !e.altKey || !(e.target instanceof HTMLAnchorElement) || covered()) return;
     const id = targetId(e.target);
     if (!id || id === source.entry?.entity_id) return;
     e.preventDefault();
@@ -451,7 +446,7 @@ export function mountReader(
     void open(id, true);
   };
   document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && panel.open && !event.defaultPrevented) {
+    if (event.key === "Escape" && panel.open && !event.defaultPrevented && !covered()) {
       event.preventDefault();
       close(true);
     }

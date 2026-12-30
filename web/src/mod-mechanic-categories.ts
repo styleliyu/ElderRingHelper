@@ -1,22 +1,22 @@
-import type { EntryDetailResponse, EntrySummaryItem, ModItemPreview } from "./api/types";
+import type { EntryDetailResponse, EntrySummaryItem, ModItemFact, ModItemPreview } from "./api/types";
 import { internalGuideText } from "./entry-detail/source-links";
 import { t } from "./i18n";
 import { playerName, playerText, showCardFact } from "./search/player-display";
 
-function visible(value: unknown) {
+export function visible(value: unknown) {
   const text = typeof value === "string" ? playerText(value) : "";
   return internalGuideText(text) ? "" : text;
 }
 
+export function guideFact(fact?: ModItemFact) {
+  if (!fact || !showCardFact(fact) || !visible(fact.label_zh) || internalGuideText(fact.label_en)) return "";
+  const label = visible(t(fact.label_zh, fact.label_en));
+  const value = visible(t(fact.value_zh, fact.value_en));
+  return label && value ? label + " · " + value : "";
+}
+
 function guideFacts(card: ModItemPreview) {
-  const lines: string[] = [];
-  for (const fact of Array.isArray(card.facts) ? card.facts : []) {
-    if (!fact || !showCardFact(fact) || !visible(fact.label_zh) || internalGuideText(fact.label_en)) continue;
-    const label = visible(t(fact.label_zh, fact.label_en));
-    const value = visible(t(fact.value_zh, fact.value_en));
-    if (label && value) lines.push(label + " · " + value);
-  }
-  return lines;
+  return Array.isArray(card.facts) ? card.facts.map(guideFact) : [];
 }
 
 export function mechanicPreview(item: EntrySummaryItem): string[] {

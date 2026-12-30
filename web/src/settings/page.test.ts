@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { ApiClient } from "../api/client";
+import { ApiClient, ApiClientError } from "../api/client";
 import type { AnsweringSettingsResponse, DiagnosticsResponse } from "../api/types";
 import { mountSettingsPage } from "./page";
 
@@ -61,9 +61,11 @@ describe("answering settings page", () => {
     const container = document.createElement("section");
     const dispose = mountSettingsPage(container, { api, onChange });
     await vi.waitFor(() => expect(container.querySelector('input[type="password"]')).not.toBeNull());
+    container.querySelector<HTMLInputElement>(".settings-consent input")!.click();
     container.querySelector<HTMLInputElement>('input[type="password"]')!.value = "test-local-value";
     container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     expect(configure).toHaveBeenCalledOnce();
+    expect(container.querySelectorAll(".settings-form input:disabled, .settings-form select:disabled")).toHaveLength(3);
     dispose();
     expect(configure.mock.calls[0]![1]?.aborted).toBe(true);
     complete(settings(true));
@@ -104,6 +106,11 @@ describe("answering settings page", () => {
     expect(container.querySelector(".settings-consent")?.textContent).toContain("问题及相关本地资料片段发给 DeepSeek");
     const input = container.querySelector<HTMLInputElement>('input[type="password"]');
     if (input) input.value = "test-session-value";
+    const consent = container.querySelector<HTMLInputElement>(".settings-consent input")!;
+    expect(consent.checked).toBe(false);
+    container.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    consent.click();
     container.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
 
     await vi.waitFor(() => expect(container.textContent).toContain("DeepSeek 已启用"));
@@ -116,6 +123,69 @@ describe("answering settings page", () => {
       ?.click();
     await vi.waitFor(() => expect(container.textContent).toContain("DeepSeek 连接测试通过"));
     dispose();
+  });
+
+  it("rechecks access when retrying a failed request and clears the form when authorization ends", async () => {
+    const api = new ApiClient({ mode: "fixture" });
+    const check = vi.spyOn(api, "diagnostics").mockResolvedValue(diagnostics("local-full"));
+    const load = vi.spyOn(api, "answeringSettings").mockRejectedValueOnce(new Error("offline")).mockResolvedValue(settings(true));
+    vi.spyOn(api, "clearAnsweringSettings").mockResolvedValue(settings());
+    const container = document.createElement("section");
+    const onChange = vi.fn();
+    const dispose = mountSettingsPage(container, { api, onChange });
+    await vi.waitFor(() => expect(container.textContent).toContain("无法读取问答设置"));
+    container.querySelector("button")!.click();
+    await vi.waitFor(() => expect(container.querySelector(".settings-form")).not.toBeNull());
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenCalledTimes(2);
+    const input = container.querySelector<HTMLInputElement>("[name=credential]")!;
+    const consent = container.querySelector<HTMLInputElement>(".settings-consent input")!;
+    expect(consent.checked).toBe(true);
+    input.value = "new-draft";
+    [...container.querySelectorAll("button")].find(button => button.textContent === "清除本次密钥")!.click();
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith(settings()));
+    expect(input.value).toBe("");
+    expect(consent.checked).toBe(false);
+    dispose();
+  });
+
+  it("does not request session data if access is withdrawn between opening the tab and reading settings", async () => {
+    const api = new ApiClient({ mode: "fixture" });
+    vi.spyOn(api, "diagnostics").mockResolvedValue({ ...diagnostics("local-full"), answering: { ui_enabled: false } });
+    const load = vi.spyOn(api, "answeringSettings");
+    const container = document.createElement("section");
+    const dispose = mountSettingsPage(container, { api });
+    await vi.waitFor(() => expect(container.querySelector("[data-state=restricted]")).not.toBeNull());
+    expect(load).not.toHaveBeenCalled();
+    expect(container.querySelector("input")).toBeNull();
+    dispose();
+  });
+
+  it("rejects a padded credential without sending it and revokes expired access reported by a connection check", async () => {
+    const api = new ApiClient({ mode: "fixture" });
+    vi.spyOn(api, "diagnostics").mockResolvedValue(diagnostics("local-full"));
+    vi.spyOn(api, "answeringSettings").mockResolvedValue(settings(true));
+    const configure = vi.spyOn(api, "configureAnswering");
+    vi.spyOn(api, "testAnsweringSettings").mockRejectedValue(new ApiClientError("授权已过期", "http", 401, "answer_session_expired"));
+    const onChange = vi.fn();
+    const host = document.body.appendChild(document.createElement("section"));
+    const dispose = mountSettingsPage(host, { api, onChange });
+    await vi.waitFor(() => expect(host.querySelector("form")).not.toBeNull());
+    const input = host.querySelector<HTMLInputElement>("[name=credential]")!;
+    input.value = " padded ";
+    host.querySelector("form")!.requestSubmit();
+    expect(configure).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+    expect(host.textContent).toContain("首尾不能有空格");
+    const test = [...host.querySelectorAll("button")].find(button => button.textContent === "测试连接")!;
+    test.focus();
+    test.click();
+    await vi.waitFor(() => expect(host.textContent).toContain("授权已过期"));
+    expect(test.hidden).toBe(true);
+    expect(host.querySelector<HTMLInputElement>(".settings-consent input")!.checked).toBe(false);
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ source: "none", configured: false, active_model: null }));
+    dispose();
+    host.remove();
   });
 
   it("does not expose the settings request when the profile is unavailable", async () => {

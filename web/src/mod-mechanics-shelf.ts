@@ -6,7 +6,7 @@ import { element as el, textLink } from "./dom";
 import { readingPairTitle, readingSide } from "./entry-detail/reading-pairs";
 import { displayEntryNames, getLocale, t } from "./i18n";
 import { eligibleMechanicBook, mechanicLibrary, mechanicPair, type MechanicLibrary } from "./mod-mechanic-pair";
-import { guideFact, mechanicNoteQuery, modMechanicNote } from "./mod-mechanics";
+import { guideCondition, mechanicNoteQuery, modMechanicNote } from "./mod-mechanics";
 import type { MechanicTitle } from "./mod-mechanics-directory";
 import { modReadingPicker, type ModReadingOption } from "./mod-reading-picker";
 import { playerName } from "./search/player-display";
@@ -45,16 +45,18 @@ function article(book: DatasetChoice, question: Question, detail: EntryDetailRes
   const note = modMechanicNote(detail, book, version);
   if (!note) return;
   const facts = detail.mod_item?.facts ?? [];
-  const condition = book.id.endsWith("-guide") ? guideFact(facts.find(fact => question.fact.test(fact.label_zh))
-    ?? facts.find(fact => /^(适用范围|适用对象|使用条件|触发条件|前置条件)$/.test(fact.label_zh))) : note.condition;
+  const condition = book.id.endsWith("-guide") ? guideCondition(facts, question.fact)
+    || guideCondition(facts, /^(适用范围|适用对象|使用条件|触发条件|前置条件)$/) : note.condition;
   const name = playerName(displayEntryNames(detail.entry.name_zh, detail.entry.name_en).primary);
   if (!condition || !name) return;
-  const label = [datasetShortName(book), datasetVersion(book), note.source].filter(Boolean).join(" · ");
+  const owner = datasetShortName(book);
+  const edition = note.guideVersion || datasetVersion(book);
+  const label = edition.startsWith(owner + " ") ? edition : [owner, edition].filter(Boolean).join(" · ");
   // A title can locate an article. Its own visible explanation or condition must also address the question.
   const supported = [note.summary, condition].some(text => question.find.test(text.replaceAll(title, " ")));
   const side = supported && detail.links && readingPairTitle(detail) ? readingSide(book, detail, new URLSearchParams()) : undefined;
   const option = side && !side.query ? { book, side, name } : undefined;
-  return { name, label, condition, option };
+  return { name, label, condition: book.id.endsWith("-guide") ? condition : note.summary, option };
 }
 
 async function readings(
@@ -147,14 +149,14 @@ export async function loadModMechanicsShelf(
     list.replaceChildren(...group.rows);
     picker?.remove();
     picker = group.picker;
-    if (picker) host.insertBefore(picker, manual?.parentNode === host ? manual : null);
+    if (picker) host.insertBefore(picker, manual?.panel.parentNode === host ? manual.panel : null);
   };
   if (first && groups.length > 1) {
     const select = el("select");
     select.setAttribute("aria-label", "选择玩法问题");
     const saved = history.state?.homeView?.key;
-    for (const { question, rows } of groups) {
-      const selected = rows.some(row => {
+    for (const { question, rows, picker } of groups) {
+      const selected = !!picker?.querySelector("[data-home-pair-key]") || rows.some(row => {
         const link = row.querySelector("a");
         return link && originQuery(link.search) + link.hash === saved;
       });
@@ -170,6 +172,9 @@ export async function loadModMechanicsShelf(
     line.append(control);
     show(first);
   }
-  if (manual) host.append(manual);
+  if (manual) {
+    host.append(manual.panel);
+    await manual.restore();
+  }
   host.hidden = false;
 }

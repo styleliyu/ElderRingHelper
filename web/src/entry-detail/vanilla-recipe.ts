@@ -179,6 +179,7 @@ async function listed(api: ApiClient, entries: NamedEntry[], build: string, sign
 
 export async function loadVanillaRecipe(
   api: ApiClient, id: string, build: string, signal: AbortSignal,
+  options?: { throwOnError: boolean },
 ): Promise<VanillaRecipe | undefined> {
   const active = () => !signal.aborted && api.datasetId === "eldenring";
   const ammo = weapon.test(id);
@@ -229,7 +230,8 @@ export async function loadVanillaRecipe(
       dataset: "eldenring", build_id: build, entry: product.entry, rows, recipeId: recipe.recipeId,
       requiresNote: recipe.requiresNote, ...(unlock && { unlock }),
     };
-  } catch {
+  } catch (error) {
+    if (options?.throwOnError && active()) throw error;
     return undefined;
   }
 }

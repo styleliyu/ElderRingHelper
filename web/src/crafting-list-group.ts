@@ -3,24 +3,23 @@ import { combinedMaterials, matchesRecipe, setProduct, setStock, stockFor, write
 import { craftingOrder } from "./crafting-order";
 import { batchTotals, stockQuantity } from "./entry-detail/guide-recipes-math";
 import { merchantButton, type MarketContext } from "./components/merchant-button";
+import { button as makeButton, statusElement } from "./dom";
 import { displayEntryNames, t } from "./i18n";
 import { datasetHref, entryHash } from "./router";
 import { element } from "./saved-row";
 
 function button(label: string, name: string, click: () => void): HTMLButtonElement {
-  const control = element("button", "button button--quiet crafting-list__" + name, label);
-  control.type = "button";
-  control.onclick = click;
-  return control;
+  return makeButton(label, click, "button button--quiet crafting-list__" + name);
 }
 
 function confirmation(label: string, name: string, question: string, apply: () => void) {
   const wrapper = element("div", "crafting-list__actions");
   const cancel = () => {
     wrapper.replaceChildren(trigger);
-    trigger.focus();
+    trigger.focus({ preventScroll: true });
   };
   const trigger = button(label, name, () => {
+    wrapper.closest(".crafting-list-panel")?.querySelector<HTMLButtonElement>(".crafting-list__cancel")?.click();
     const back = button(t("取消", "Cancel"), "cancel", cancel);
     wrapper.replaceChildren(element("small", "", question), back, button(t("确认", "Confirm"), "confirm", apply));
     back.focus();
@@ -52,6 +51,7 @@ function linkTo(dataset: string, id: string, label: string, recipe = false) {
   const link = element("a", "text-link", label);
   const anchor = dataset === "eldenring" ? "?anchor=section-crafting" : "?anchor=section-guide-links";
   link.href = datasetHref(dataset, entryHash(id) + (recipe ? anchor : ""));
+  link.dataset.saved = "craft:" + dataset + ":" + link.hash;
   return link;
 }
 
@@ -97,10 +97,9 @@ export function renderCraftingGroup(
   let list = initial;
   const { dataset } = list;
   const heading = element("div", "crafting-list__heading");
-  const title = element("h3", "", label + " · " + list.products.length);
+  const title = element("h3", "", label);
   title.tabIndex = -1;
-  const message = element("p", "crafting-list__status");
-  message.setAttribute("role", "status");
+  const message = statusElement("p", "crafting-list__status");
   function commit(next: CraftingList) {
     const error = writeList(list, next, host);
     if (error) {
@@ -191,18 +190,22 @@ export function renderCraftingGroup(
   manual.hidden = true;
   manual.setAttribute("aria-label", t("缺料清单", "Missing ingredients"));
   let clipboard = "";
+  let request = 0;
   const copy = button(t("复制缺料清单", "Copy missing items"), "copy", async () => {
     const value = clipboard;
     if (!value) return;
+    const id = ++request;
+    const focused = document.activeElement;
+    manual.hidden = true;
     try {
       await navigator.clipboard.writeText(value);
-      if (value === clipboard) message.textContent = t("已复制缺料清单。", "Copied missing ingredients.");
+      if (id === request) message.textContent = t("已复制缺料清单。", "Copied missing ingredients.");
     } catch {
-      if (value !== clipboard) return;
+      if (id !== request) return;
       manual.hidden = false;
       manual.value = value;
-      manual.select();
-      message.textContent = t("请手动复制已选文字。", "Copy the selected text manually.");
+      if (focused === document.activeElement) manual.select();
+      message.textContent = t("请手动复制下方文字。", "Copy the text below manually.");
     }
   });
   const actions = element("div", "crafting-list__actions");
@@ -220,7 +223,7 @@ export function renderCraftingGroup(
   grid.append(materials);
   const order = craftingOrder(list, recipes);
   group.append(order.panel);
-  const update = (save: boolean) => {
+  const update = (changed?: HTMLInputElement) => {
     let invalid = false;
     const products = list.products.map(product => {
       const { input, result } = targets.get(product.entity_id)!;
@@ -231,7 +234,7 @@ export function renderCraftingGroup(
         `${plan.batches} 批 · 产出 ${plan.produced}`,
         `${plan.batches} ${plan.batches === 1 ? "batch" : "batches"} · Makes ${plan.produced}`,
       ) : "—";
-      return { ...product, target: Number(input.value) };
+      return plan ? { ...product, target: Number(input.value) } : product;
     });
     let next = { ...list, products };
     for (const [id, { input, total, missing }] of cells) {
@@ -241,14 +244,20 @@ export function renderCraftingGroup(
       if (stock !== null) next = setStock(next, products[0]!.build_id, id, stock);
       total.textContent = missing.textContent = "—";
     }
+    request++;
     clipboard = "";
     manual.hidden = true;
     manual.value = "";
     copy.disabled = true;
     needs = [];
     if (compare) compare.hidden = true;
-    const totals = invalid ? null : combinedMaterials(next, recipes);
-    if (!totals) {
+    // Keep the last valid value for unfinished fields so other edits survive removing a row.
+    const totals = combinedMaterials(next, recipes);
+    if (totals && changed?.getAttribute("aria-invalid") === "false" && !commit(next)) {
+      order.update(next, null);
+      return;
+    }
+    if (invalid || !totals) {
       order.update(next, null);
       message.textContent = invalid ? t("目标需为正整数，已有数量不能为负数或小数。",
         "Use positive whole targets and non-negative whole stock counts.")
@@ -261,10 +270,6 @@ export function renderCraftingGroup(
       cellsForRow.total.textContent = String(row.total);
       cellsForRow.missing.textContent = String(row.missing);
       if (row.missing) needed.push(row.name + " ×" + row.missing);
-    }
-    if (save && !commit(next)) {
-      order.update(next, null);
-      return;
     }
     order.update(next, totals);
     message.textContent = needed.length ? t(`尚缺 ${needed.length} 种材料`,
@@ -280,7 +285,7 @@ export function renderCraftingGroup(
     }
   };
   grid.addEventListener("input", event => {
-    if (event.target instanceof HTMLInputElement) update(true);
+    if (event.target instanceof HTMLInputElement) update(event.target);
   });
-  update(false);
+  update();
 }

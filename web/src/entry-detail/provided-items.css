@@ -1,6 +1,4 @@
 .provided-items { min-width: 0; overflow-wrap: anywhere; }
-.provided-items[hidden],
-.provided-items--embedded + .drop-relation-list[hidden] { display: none; }
 .provided-items__body { display: grid; gap: .75rem; }
 .provided-items__body p { font-size: .88rem; margin: 0; }
 .provided-items__head, .provided-items__pages, .provided-items__status:not(:empty) {

@@ -9,10 +9,11 @@
   flex-wrap: wrap;
   margin-block: .4rem;
 }
-.mod-table__slot:empty, .mod-table__controls[hidden], .mod-skill-origin[hidden] { display: none; }
+.mod-table__slot:empty { display: none; }
+.mod-table__slot span small, .mod-table th small { display: block; }
 .mod-skill-origin { color: var(--color-accent); }
 .mod-skill-origin small { flex-basis: 100%; }
-.mod-table select, .mod-guide-equipment select, .mod-points input {
+.mod-table__slot select, .mod-points input {
   min-height: 2.75rem;
   min-width: 0;
   max-width: 100%;
@@ -42,7 +43,7 @@
   background: var(--color-surface);
 }
 .mod-table tr:has([aria-pressed=true]) { background: var(--color-accent-soft); }
-.mod-table button.text-link { min-height: 2.75rem; padding: 0; font: inherit; color: var(--color-accent); }
+.mod-table button.text-link { min-height: 2.75rem; min-width: 2.75rem; padding: 0; font: inherit; color: var(--color-accent); }
 .mod-table button[aria-pressed=true] { font-weight: 700; }
 .mod-points__fields { display: grid; gap: .5rem; grid-template-columns: repeat(auto-fit, minmax(min(4.3rem, 100%), 1fr)); }
 .mod-points__fields label { display: grid; gap: .3rem; min-width: 0; }
@@ -61,3 +62,9 @@
 }
 .mod-side-by-side small { grid-column: 1 / -1; }
 .mod-side-by-side p { margin: .6rem 0; }
+
+@media (max-width: 42rem) {
+  .mod-table :is(th, td) { padding-inline: .22rem; }
+  .mod-table thead th:not(:first-child) { min-width: 2.55em; white-space: normal; text-wrap: balance; line-height: 1.35; }
+  .mod-table thead th:nth-child(2) { min-width: 3.55em; }
+}

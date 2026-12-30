@@ -2,7 +2,7 @@ import type { ApiClient } from "../api/client";
 import { attributes, guardFields, matrixFields, type MatrixRow, type Measure, type WeaponMatrix } from "../api/weapon-matrix";
 import type { PanelHistory } from "../entry-reading";
 import type { DetailStat } from "../api/types";
-import { button } from "../dom";
+import { button, statusElement } from "../dom";
 import { localizeAffinity, t } from "../i18n";
 import {
   element, fieldName, growthChart, initialAttribute, matrixCells, matrixTable,
@@ -55,8 +55,7 @@ export function mountWeaponMatrix(section: HTMLElement, options: MatrixOptions) 
   const panel = element("details", undefined, "weapon-matrix");
   const summary = element("summary", t("各质变与强化等级数值表", "Affinities and upgrades"));
   const body = element("div", undefined, "weapon-matrix__body");
-  const status = element("p", undefined, "weapon-matrix__status");
-  status.setAttribute("role", "status");
+  const status = statusElement("p", "weapon-matrix__status");
   panel.append(summary, status, body);
   section.append(panel);
   let current = options.initial;
@@ -104,7 +103,7 @@ export function mountWeaponMatrix(section: HTMLElement, options: MatrixOptions) 
     }
     if (switcher.childElementCount > 1) controls.append(switcher);
     if (!shield) {
-      const metric = element("select");
+      const metric = element("select", undefined, "text-select");
       const growth = view.axis === "growth";
       metric.setAttribute("aria-label", growth ? t("补正属性", "Scaling attribute") : t("数值类别", "Measures"));
       const groups: [MatrixView["attribute"] | Measure, string][] = growth ? attributes.map(key => [key, fieldName(key)]) : [
@@ -261,7 +260,10 @@ export function mountWeaponMatrix(section: HTMLElement, options: MatrixOptions) 
     } catch {
       if (!active()) return;
       data = undefined;
-      status.replaceChildren(t("强化表读取失败。", "Could not load upgrades. "), button(t("重试", "Retry"), load));
+      status.replaceChildren(t("强化表读取失败。", "Could not load upgrades. "), button(t("重试", "Retry"), () => {
+        summary.focus();
+        void load();
+      }));
     } finally { loading = false; }
   }
   if (views) {

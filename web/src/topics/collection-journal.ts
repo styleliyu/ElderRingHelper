@@ -6,6 +6,7 @@ import { collectionHash } from "../home/topics";
 import { t } from "../i18n";
 import { datasetHref } from "../router";
 import { checkedCollectionSlugs, readCollectionChecks } from "./collection-progress";
+import { plainClick, topicOffset } from "./position";
 import "./collection-journal.css";
 
 function localTopics(api: ApiClient, book: DatasetChoice) {
@@ -28,6 +29,7 @@ function journalRows(library: TopicCollections, names: Record<string, string> | 
     const pick = ids.find(id => !marked.has(id));
     const row = element("li");
     const link = element("a", "collection-journal__link");
+    link.dataset.checklist = item.slug;
     link.href = datasetHref(library.dataset_id, collectionHash(item.slug, pick));
     const progress = t("已勾 ", "Checked ") + marked.size + " / " + ids.length;
     let action = t("已全部勾选 · 回看", "All checked · Review");
@@ -51,8 +53,17 @@ export async function mountCollectionJournal(
   tools: HTMLElement, api: ApiClient, book: DatasetChoice, build: string, signal: AbortSignal,
 ): Promise<void> {
   const active = () => !signal.aborted && localTopics(api, book);
-  if (!active() || typeof build !== "string" || !build.trim() || !checkedCollectionSlugs(build)?.size) return;
+  if (!active() || typeof build !== "string" || !build.trim()) return;
 
+  let saved = history.state?.collectionJournal;
+  if (saved) history.replaceState({ ...history.state, collectionJournal: undefined }, "");
+  const marked = checkedCollectionSlugs(build);
+  if (!marked?.size) return;
+  if (saved?.build === build && marked.has(saved.slug) && Number.isFinite(saved.top)) {
+    for (const type of ["pointerdown", "keydown", "wheel", "touchstart"]) {
+      window.addEventListener(type, () => { saved = undefined; }, { signal, passive: true, once: true });
+    }
+  } else saved = undefined;
   let library: TopicCollections;
   let names: Record<string, string> | undefined;
   try {
@@ -82,14 +93,34 @@ export async function mountCollectionJournal(
     body.replaceChildren(list);
     if (!panel.parentNode) tools.append(panel);
   }
-  function guard(event: Event) {
-    if (active()) return;
-    event.preventDefault();
-    panel.remove();
+  function guard(event: MouseEvent) {
+    if (!active()) {
+      event.preventDefault();
+      panel.remove();
+      return;
+    }
+    const link = event.target instanceof Element && event.target.closest("a");
+    if (!link || !plainClick(event)) return;
+    const state = history.state;
+    const collectionJournal = { build, slug: link.dataset.checklist, top: link.getBoundingClientRect().top };
+    history.replaceState({ ...state, collectionJournal, savedView: state?.savedView && { ...state.savedView, key: undefined } }, "");
   }
   panel.addEventListener("click", guard, { signal });
   panel.addEventListener("auxclick", guard, { signal });
-  panel.addEventListener("toggle", () => { if (panel.open) refresh(); }, { signal });
+  panel.addEventListener("toggle", () => {
+    if (!panel.open) return;
+    refresh();
+    if (!saved || document.activeElement !== document.body) return;
+    // The next unchecked entry can change while reading the same checklist.
+    const link = [...body.querySelectorAll("a")].find(a => a.dataset.checklist === saved.slug);
+    if (link?.isConnected) {
+      link.focus({ preventScroll: true });
+      scrollBy({ top: topicOffset(link, saved.top), behavior: "instant" });
+    }
+    saved = undefined;
+  }, { signal });
   signal.addEventListener("abort", () => panel.remove(), { once: true });
   refresh();
+  if (saved && document.activeElement === document.body) panel.open = true;
+  else saved = undefined;
 }

@@ -28,8 +28,8 @@ export function scopeBanner({ name, details, ids }: QuestionScope): HTMLElement 
   if (details) banner.append(element("span", "chat-scope__details", details));
   if (ids.length > 1) {
     banner.append(element("p", undefined, t(
-      `已选 ${ids.length} 个资料库，可一起检索。切换问答资料库请在顶栏单选。`,
-      `${ids.length} libraries selected. Use the catalog to search across them, or select one library in the header to switch Q&A.`,
+      `已选 ${ids.length} 个资料库，可一起检索。在顶栏单选可切换问答资料库。`,
+      `Search all ${ids.length} selected libraries, or select one in the header for Q&A.`,
     )));
   }
   return banner;
@@ -55,7 +55,7 @@ export function localSearch(scope: QuestionScope, question?: HTMLTextAreaElement
   const refreshLink = (): void => {
     const q = input.value.trim();
     link.href = selectionHref(scope.owner, scope.ids, q ? `#/search?${new URLSearchParams({ q })}` : "#/search");
-    link.textContent = (q ? t("检索", "Search") : t("浏览", "Browse")) + " · " + coverage + " ↗";
+    link.textContent = (q ? t("全部结果", "All results") : t("浏览", "Browse") + " · " + coverage) + " ↗";
   };
   input.addEventListener("input", refreshLink);
   input.addEventListener("keydown", event => {
@@ -85,11 +85,13 @@ export function localSearch(scope: QuestionScope, question?: HTMLTextAreaElement
   });
   updateTransfer();
   const hint = element("p", "chat-local__hint", t(
-    "本地检索无需密钥，不向外部服务发送关键词。按 Enter 打开新标签页，网址会包含关键词。",
-    "No key needed. Local lookup keeps keywords out of external Q&A. Enter opens search with keywords in the new tab’s address.",
+    "无需密钥，关键词不会发给问答服务。按 Enter 打开新标签页，网址会包含关键词。",
+    "No key needed. Q&A won’t receive your keywords. Enter opens a new tab with the keywords in its URL.",
   ));
   hint.id = "chat-local-hint";
-  panel.append(element("h2", undefined, title), input, transfer, link, hint);
+  const heading = element("div", "chat-local__heading");
+  heading.append(element("h2", undefined, title), transfer);
+  panel.append(heading, input, link, hint);
   return {
     panel, input, link,
     remember(value: string) {

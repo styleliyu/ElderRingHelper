@@ -172,9 +172,10 @@ function build(holder: HTMLElement, data: GuideSmithing, tracks: Record<Track, T
   source.href = data.source_url;
   source.target = "_blank";
   source.rel = "noopener noreferrer";
-  const prices = node("p", "note", t("仅按修古原价估算，不含折扣或额外费用。", "Hewg’s prices only. Other vendors, discounts and fees are excluded. "));
-  prices.append(source);
-  holder.append(controls, bar, session, table, note, prices);
+  const prices = node("p", "note", t("按修古原价估算，不含折扣或额外费用。", "Hewg’s prices only. Other vendors, discounts and fees are excluded."));
+  const reference = node("details", "note");
+  reference.append(node("summary", "summary", t("来源", "Source")), source);
+  holder.append(controls, bar, session, table, note, prices, reference);
 
   function render() {
     const track = route.value === "somber" ? "somber" : "regular";
@@ -250,6 +251,7 @@ function build(holder: HTMLElement, data: GuideSmithing, tracks: Record<Track, T
     clear.onclick = () => {
       for (const tier of tracks[track]) owned.delete(tier.entity_id);
       for (const { input } of rows) input.value = "";
+      if (document.activeElement === clear) (rows[0]?.input ?? route).focus();
       remember();
       update();
     };

@@ -129,6 +129,34 @@ it("clears closed candidate lists and cancels in-flight suggestions when changin
   expect(pending.mock.calls[0]?.[1]?.aborted).toBe(true);
 });
 
+it("offers touch retry and reopens dismissed suggestions without refetching on a focused field", async () => {
+  const api = new ApiClient({ mode: "fixture" });
+  vi.spyOn(api, "datasets").mockResolvedValue({ default: base.id, datasets: [base] });
+  const search = vi.spyOn(api, "search").mockRejectedValueOnce(new Error("offline"));
+  start(api, "#/compare");
+  await vi.waitFor(() => expect(root.querySelector(".compare-picker__input")).toBeTruthy());
+  const input = root.querySelector<HTMLInputElement>(".compare-picker__input")!;
+  const list = root.querySelector<HTMLUListElement>(".compare-picker__results")!;
+  vi.useFakeTimers();
+  input.focus();
+  input.value = "blade";
+  input.dispatchEvent(new Event("input"));
+  await vi.advanceTimersByTimeAsync(220);
+  const retry = list.querySelector<HTMLButtonElement>(".compare-picker__status button")!;
+  expect(retry.textContent).toBe("重试");
+  retry.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(list.hidden).toBe(false);
+  expect(list.querySelector(".compare-picker__option")).toBeTruthy();
+  expect(escapePicker(input)).toBe(true);
+  expect(list.hidden).toBe(true);
+  expect(document.activeElement).toBe(input);
+  input.click();
+  expect(list.hidden).toBe(false);
+  expect(input.value).toBe("blade");
+  expect(search).toHaveBeenCalledTimes(2);
+});
+
 it("reuses visible candidates but searches the new dataset once when refocusing the same text", async () => {
   const api = new ApiClient({ mode: "fixture" });
   vi.spyOn(api, "datasets").mockResolvedValue({ default: base.id, datasets: [base, mod] });

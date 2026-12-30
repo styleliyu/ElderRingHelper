@@ -1,11 +1,22 @@
 import type { EntryDetailResponse } from "./api/types";
 import { commonWeaponContext, distinctUpgradeCaps } from "./compare-basis";
-import { affinityName, canonicalAffinity, enemyPhaseLabel, enemyStats, node, weaponData, weaponStat, type CompareGroup } from "./compare-fields";
+import { affinityName, canonicalAffinity, enemyPhaseLabel, enemyStats, node, scopeLabel, weaponData, weaponStat, type CompareGroup } from "./compare-fields";
 import type { CompareSlot } from "./compare-state";
+import { button } from "./dom";
 import { t } from "./i18n";
 
 type Side = 0 | 1;
 type Option = readonly [string, string];
+
+export function sideFields(host: HTMLElement, side: number) {
+  let pair = host.querySelector(".comparison-sides");
+  if (!pair) {
+    pair = node("div", "comparison-sides");
+    pair.append(node("div"), node("div"));
+    host.prepend(pair);
+  }
+  return pair.children[side]!;
+}
 
 export function renderComparisonControls(
   host: HTMLElement, group: CompareGroup,
@@ -32,7 +43,9 @@ export function renderComparisonControls(
     for (const [id, text] of options) input.append(new Option(text, id, false, value === id));
     input.onchange = () => { apply(input.value); update(key); };
     field.append(input);
-    host.append(field);
+    const target = group === "enemy" ? host : key.startsWith("left-") ? sideFields(host, 0)
+      : key.startsWith("right-") ? sideFields(host, 1) : host;
+    target.append(field);
   }
 
   if (group === "enemy") {
@@ -60,7 +73,7 @@ export function renderComparisonControls(
       }));
     function contextField(key: string, label: string, value: string, indices: readonly Side[]): void {
       select(key, label, value,
-        contexts(indices).map(id => [id, id === "shared" ? t("通用", "Shared") : id === "pve" ? "PvE" : "PvP"]),
+        contexts(indices).map(id => [id, scopeLabel(id)]),
         choice => {
           if (choice === "shared" || choice === "pve" || choice === "pvp") {
             for (const index of indices) slots[index].context = choice;
@@ -132,24 +145,21 @@ export function renderComparisonControls(
     const actions = node("div", "comparison-presets");
     if (toggleIndependent && (independent || contexts(sides).length > 1 || (sameLevels && common.length > 1)
       || (sameAffinities && commonAffinities.length > 1))) {
-      const split = node("button", "button button--quiet", t("独立调节", "Adjust separately"));
-      split.type = "button";
+      const split = button(t("独立调节", "Adjust separately"), toggleIndependent);
       split.dataset.compareControl = "independent";
       split.setAttribute("aria-pressed", String(independent));
-      split.onclick = toggleIndependent;
       actions.append(split);
     }
     function preset(key: string, label: string, targets: [number, number]): void {
-      const button = node("button", "button button--quiet", label);
-      button.type = "button";
-      button.dataset.compareControl = key;
-      button.setAttribute("aria-pressed", String(!confirmLevel && sides.every(side => currentLevel(side) === targets[side])));
-      button.onclick = () => {
-        if (button.getAttribute("aria-pressed") === "true") return;
+      const selected = !confirmLevel && sides.every(side => currentLevel(side) === targets[side]);
+      const action = button(label, () => {
+        if (selected) return;
         for (const side of sides) slots[side].upgrade = targets[side];
         update(key);
-      };
-      actions.append(button);
+      });
+      action.dataset.compareControl = key;
+      action.setAttribute("aria-pressed", String(selected));
+      actions.append(action);
     }
     const highestCommon = Math.max(...common);
     const maxLeft = Math.max(...levels[0]);
@@ -163,11 +173,9 @@ export function renderComparisonControls(
       preset("highest", t("各自最高 ", "Highest listed ") + suffix, [maxLeft, maxRight]);
     }
     if (slots.some(slot => slot.affinity || slot.upgrade != null || slot.context)) {
-      const button = node("button", "button button--quiet", t("重置配置", "Reset settings"));
-      button.type = "button";
-      button.dataset.compareControl = "reset";
-      button.onclick = reset;
-      actions.append(button);
+      const action = button(t("重置配置", "Reset settings"), reset);
+      action.dataset.compareControl = "reset";
+      actions.append(action);
     }
     if (actions.childElementCount) host.append(actions);
   }

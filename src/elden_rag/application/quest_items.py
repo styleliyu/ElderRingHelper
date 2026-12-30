@@ -8,12 +8,11 @@ import re
 from typing import Literal
 
 from elden_rag.application.catalog import CatalogService
-from elden_rag.application.facade import FacadeErrorCode, KnowledgeFacadeError
-from elden_rag.application.quest_places import QuestDetailReader
+from elden_rag.application.quest_places import QuestDetailReader, quest_article
 from elden_rag.application.quest_rewards import RewardStep, _step
 from elden_rag.application.topic_quest_choices import _character, _label, _text
 from elden_rag.application.wiki_topics import TopicUnavailable
-from elden_rag.domain.entry_detail import EntryDetailRequest, QuestStageData, QuestlineData
+from elden_rag.domain.entry_detail import QuestStageData, QuestlineData
 from elden_rag.domain.p0 import QuestStage, QuestTransition, StrictModel
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
 from elden_rag.storage.quest_reward_items import quest_item_bindings
@@ -41,27 +40,6 @@ class QuestItems(StrictModel):
     availability: Literal["available", "empty"]
     total: int
     items: tuple[QuestItem, ...]
-
-
-def _article(reader: QuestDetailReader, build: str, actor: str) -> QuestlineData | None:
-    try:
-        detail = reader(EntryDetailRequest(entity_id=actor, include=("questline",)))
-    except KnowledgeFacadeError as exc:
-        if exc.code == FacadeErrorCode.NOT_FOUND:
-            return None
-        raise
-    if (detail.profile != "local-full" or detail.build_id != build or detail.entry.entity_id != actor
-            or detail.entry.entity_type != "character"):
-        return None
-    sections = [s for s in detail.sections if s.kind == "questline"]
-    if len(sections) != 1 or sections[0].availability not in {"available", "partial"}:
-        return None
-    data = sections[0].data
-    if not isinstance(data, QuestlineData) or not any(
-        link.entity_id == actor and link.role == "character" for link in data.characters
-    ):
-        return None
-    return data
 
 
 def _warning(stage: QuestStage, visible: QuestStageData) -> QuestItemWarning | None:
@@ -166,7 +144,7 @@ def read_quest_items(
         if actor not in actors:
             if not _character(catalog, actor):
                 continue
-            actors[actor] = _article(read_detail, repository.build_id, actor)
+            actors[actor] = quest_article(read_detail, repository.build_id, actor)
         if (data := actors[actor]) and (item := _project(catalog, row, data)):
             items.append(item)
     if (catalog.repository is not repository or catalog.build_id != repository.build_id

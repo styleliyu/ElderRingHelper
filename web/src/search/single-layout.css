@@ -11,7 +11,20 @@
   --text-inset: clamp(.75rem, 3cqi, 2rem);
   padding-block-end: 1rem;
 }
-@container short-entry (min-width: 15rem) {
+@container short-entry (width < 24rem) {
+  .catalog-results > li > .entry-thumbnail {
+    position: absolute;
+    inset: .4rem auto auto 0;
+    width: 4rem;
+    height: 4rem;
+    padding: .25rem;
+  }
+  .entry-thumbnail + .catalog-result-text .catalog-result-top {
+    padding-inline-start: 4.75rem;
+    min-height: 4rem;
+  }
+}
+@container short-entry (min-width: 24rem) {
   .search-results[data-layout="grid"] .catalog-results > li > .entry-thumbnail {
     position: absolute;
     inset: 0 auto 1rem 0;
@@ -23,13 +36,16 @@
     margin-inline-start: var(--art-width);
     padding-inline-start: var(--text-inset);
   }
+  .catalog-results > li > .entry-thumbnail + .catalog-result-text {
+    min-height: clamp(6.5rem, 15cqi, 11rem);
+  }
+  .catalog-results > li > .entry-thumbnail ~ .catalog-result-context { margin-left: calc(var(--art-width) + var(--text-inset)); }
+}
+@container short-entry (min-width: 15rem) {
   .catalog-results > li > .catalog-result-text {
     padding: .5rem 0;
     align-content: center;
     gap: .5rem;
-  }
-  .catalog-results > li > .entry-thumbnail + .catalog-result-text {
-    min-height: clamp(6.5rem, 15cqi, 11rem);
   }
   .catalog-results .catalog-result-badges { justify-content: start; gap: .75rem; }
   .catalog-results .catalog-result-name { gap: .25rem; }
@@ -37,7 +53,6 @@
   .catalog-results > li > .catalog-controls { align-self: start; gap: .25rem; }
   .catalog-results .catalog-controls .button { font-size: .875rem; min-height: 2.75rem; }
   .catalog-results > li > .catalog-result-context { margin: 0; padding: .5rem 0; }
-  .catalog-results > li > .entry-thumbnail ~ .catalog-result-context { margin-left: calc(var(--art-width) + var(--text-inset)); }
 }
 @container short-entry (min-width: 33rem) {
   :not(.weak-results) > .catalog-results > li .result-link { font-size: 2rem; }

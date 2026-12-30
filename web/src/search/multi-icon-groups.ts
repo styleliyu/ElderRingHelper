@@ -1,7 +1,7 @@
+import { statusElement } from "../dom";
 import { ApiClientError } from "../api/client";
 import type { DatasetChoice } from "../api/types";
-import { isNameOnlyCatalog } from "../dataset-selection";
-import { datasetShortName, datasetVersion } from "../datasets";
+import { datasetShortName, datasetVersion, isNameOnlyCatalog } from "../dataset-selection";
 import { t } from "../i18n";
 import { resolveRoute } from "../router";
 import { toCatalogRequest } from "./catalog";
@@ -12,6 +12,7 @@ import { iconMethod, ownedIconPath, ownsEntry, type DisplayedIcon, type IconMeth
 import { DatasetQueries, libraryKey } from "./multi-query";
 import { button, node } from "./multi-results";
 import { iconCount, selectedRegions, unsupportedFilter } from "./multi-state";
+import { keepIconPosition } from "./screenshot-results";
 import { parseSearchState, type SearchState } from "./state";
 import { matchesVisualResponse, renderVisualResults, withoutSource, type VisualResponse } from "./visual";
 
@@ -92,12 +93,14 @@ function renderCards(body: HTMLElement, data: VisualResponse, options: MultiIcon
   body.replaceChildren(grid);
   const count = grid.childElementCount;
   if (count <= 4) return count;
-  const rest = count - 4;
-  const more = t(`再看 ${rest} 个相似图标`, `Show ${rest} more icons`);
+  const more = t("查看更多相似图标", "Show more icons");
   const expand = button("button button--quiet multi-icon-more", more, () => {
     const open = grid.classList.toggle("multi-icon-expanded");
     expand.setAttribute("aria-expanded", String(open));
     expand.textContent = open ? t("收起", "Show fewer") : more;
+    if (document.activeElement !== expand) return;
+    if (open) grid.children[4]?.querySelector<HTMLElement>("summary, a.visual-entry")?.focus();
+    else expand.scrollIntoView?.({ block: "nearest" });
   });
   expand.setAttribute("aria-controls", grid.id);
   expand.setAttribute("aria-expanded", "false");
@@ -106,7 +109,7 @@ function renderCards(body: HTMLElement, data: VisualResponse, options: MultiIcon
 }
 
 export function createIconGroup(
-  options: MultiIconOptions, choice: DatasetChoice, changed: () => void, source?: DisplayedIcon,
+  options: MultiIconOptions, choice: DatasetChoice, changed: () => void, settled: () => Promise<void> | undefined, source?: DisplayedIcon,
   choose?: ChooseObject, review?: CropReview,
 ) {
   const id = choice.id;
@@ -136,8 +139,7 @@ export function createIconGroup(
   const title = node("h3", "", name);
   title.id = `multi-icon-title-${id}`;
   section.setAttribute("aria-labelledby", title.id);
-  const status = node("span", "multi-icon-status");
-  status.setAttribute("role", "status");
+  const status = statusElement("span", "multi-icon-status");
   heading.append(title);
   if (version) heading.append(node("small", "muted", version));
   if (mode) heading.append(node("small", "muted multi-icon-method", mode));
@@ -190,6 +192,7 @@ export function createIconGroup(
     status.textContent = t("匹配中…", "Matching…");
     const active = controller = new AbortController();
     const current = () => !active.signal.aborted && section.isConnected;
+    let restore: (() => void) | undefined;
     try {
       if (options.api.datasetId !== dataset || (source && !source.current())) throw new Error();
       const client = options.api.forDataset(id);
@@ -203,9 +206,10 @@ export function createIconGroup(
         const input = method === "reference" && source ? { reference: source.reference }
           : method === "entity" && source ? { entity_id: source.id }
           : { rgb: readPixels() };
-        data = await client.iconSearch<VisualResponse>({ ...target.request, ...input, query }, active.signal);
+        data = await client.iconSearch<VisualResponse>({ ...target.request, ...input, query }, active.signal).finally(settled);
       }
       if (!current()) return;
+      restore = keepIconPosition();
       if (options.api.datasetId !== dataset || client.datasetId !== id
         || !selected() || (source && !source.current())) {
         original = undefined;
@@ -222,6 +226,7 @@ export function createIconGroup(
       status.textContent = t(`${n} 个图标`, n === 1 ? "1 icon" : `${n} icons`);
     } catch (error) {
       if (!current()) return;
+      restore ??= keepIconPosition();
       section.dataset.status = "failed";
       status.textContent = error instanceof ApiClientError && error.kind === "timeout" ?
         t("请求超时", "Timed out") : t("未能完成匹配", "Search failed");
@@ -246,6 +251,7 @@ export function createIconGroup(
       if (current()) {
         section.setAttribute("aria-busy", "false");
         changed();
+        restore?.();
       }
     }
   }

@@ -60,8 +60,11 @@ it("never clamps off-sheet positions or collapses same-name references across la
 });
 
 it("targets the actual reference, its group, or its cited acquisition record", () => {
-  const action = (row: Landmark) => markerLink(row, "version").querySelectorAll("a")[1]!;
+  const action = (row: Landmark) => markerLink(row, "version").querySelector<HTMLAnchorElement>("a:last-of-type")!;
   const link = (row: Landmark) => action(row).hash;
+  expect(markerLink(place).querySelectorAll("a")).toHaveLength(1);
+  expect(markerLink(grace).querySelectorAll("a")).toHaveLength(2);
+  expect(markerLink(item).querySelectorAll("a")).toHaveLength(2);
   expect(link(place)).toBe("#/entry/er%3Aplace%3A123");
   expect(link(grace)).toBe("#/map?grace_id=" + grace.grace_id);
   expect(link(item)).toBe("#/map?entity_id=er%3Aweapon%3A540");

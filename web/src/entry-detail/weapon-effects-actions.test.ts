@@ -4,7 +4,7 @@ import type { DetailSection, EntryDetailResponse, SkillRecord, WeaponSkillSlot }
 import { setLocale } from "../i18n";
 import { entryHash } from "../router";
 import { hasDetailContent, renderDetailSection } from "./registry";
-import { weaponAction } from "./weapon-effects-actions";
+import { fixedWeaponSkill, weaponAction } from "./weapon-effects-actions";
 
 const game = "exe 2.7.1.0; Steam build 25080141";
 const regulation = { source_id: "local_regulation", kind: "fact" as const, game_version: game, revision: "sha256:" + "a".repeat(64) };
@@ -54,6 +54,25 @@ function sample(weapon = "9060000", id = "1178", dedicated = true, replaceable =
 afterEach(() => setLocale("zh", false));
 
 describe("reviewed weapon actions", () => {
+  it("reports a locked default only for a resolved matching skill and verified binding", () => {
+    const { detail, skill, slot, record } = sample();
+    expect(fixedWeaponSkill(detail, skill)).toBe("测试战技");
+    setLocale("en", false);
+    expect(fixedWeaponSkill(detail, skill)).toBe("Training skill");
+    expect(fixedWeaponSkill(detail, null)).toBeUndefined();
+    expect(fixedWeaponSkill(detail, "er:skill:114")).toBeUndefined();
+    const editable = sample("3000000", "106", false);
+    expect(fixedWeaponSkill(editable.detail, editable.skill)).toBeUndefined();
+    slot.compatible_candidates.push(editable.record);
+    expect(fixedWeaponSkill(detail, skill)).toBeUndefined();
+    slot.compatible_candidates.pop();
+    record.is_replaceable = true;
+    expect(fixedWeaponSkill(detail, skill)).toBeUndefined();
+    record.is_replaceable = false;
+    record.source_refs = [];
+    expect(fixedWeaponSkill(detail, skill)).toBeUndefined();
+  });
+
   it.each([
     ["9060000", "1178", "光波", "wave of light"],
     ["3090000", "1008", "蓄力", "frost"],

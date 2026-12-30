@@ -1,15 +1,18 @@
 import type { ApiClient } from "../api/client";
 import type { DetailStat } from "../api/types";
-import { validWearableModifiers, wearableId, type WearableItem } from "../api/wearable-effects";
+import type { WearableItem } from "../api/wearable-effects";
 import { entryThumbnail } from "../components/entry-image";
-import { button, element, textLink } from "../dom";
+import { button, element, renderNow, statusElement, textLink } from "../dom";
+import type { PanelHistory } from "../entry-reading";
 import {
-  armorMeasures, defenseLabel, validWearablePage, wearableBenefits, type WearablePage,
+  armorMeasures, catalogName, defenseLabel, validWearablePage, wearableBenefits, type WearablePage,
 } from "../loadout-catalog";
 import { intrinsic } from "../loadout-defense";
 import { wearableValues } from "../loadout-effects";
+import { resistanceGroups } from "../loadout-source";
 import { entryHash, selectionHref } from "../router";
-import { entryLabel, readableEntryText } from "../saved-label";
+import { readableEntryText } from "../saved-label";
+import { finishPicker } from "./workshop-picker";
 
 export type TryWearable = (id: string, mode?: "pve" | "pvp") => void;
 
@@ -19,9 +22,11 @@ interface Options {
   item: WearableItem;
   stat: DetailStat;
   selected: readonly string[];
+  views?: PanelHistory;
   signal: AbortSignal;
   active: () => boolean;
   tryOn: TryWearable;
+  updateLayout?: (run: () => void) => void;
 }
 
 const limit = 5;
@@ -50,11 +55,6 @@ function delta(value: number, current?: number, unit = "") {
   return change ? "（" + (change > 0 ? "+" : "−") + Math.abs(change) + unit + "）" : "";
 }
 
-const resistanceKeys: Record<string, string[]> = {
-  immunity: ["poison", "scarlet_rot"], robustness: ["bleed", "frost"],
-  focus: ["sleep", "madness"], vitality: ["death_blight"],
-};
-
 function protection(row: WearablePage["items"][number], stat: DetailStat, sort: string) {
   const armor = row.defense;
   const text = defenseLabel(armor, sort);
@@ -68,15 +68,18 @@ function protection(row: WearablePage["items"][number], stat: DetailStat, sort: 
     return current == null || candidate == null ? text
       : text + delta(Number(candidate.toFixed(1)), Number(current.toFixed(1)), "个百分点");
   }
-  const values = resistanceKeys[key]?.map(field => intrinsic(stat, field));
+  const values = resistanceGroups.find(([, name]) => name.toLowerCase() === key)?.[2].map(field => intrinsic(stat, field));
   const score = armor.resistance[key];
   if (score == null || !values?.length || values.some(n => n == null || n !== values[0])) return text;
   return text + delta(score, values[0]);
 }
 
-export function wearableAlternatives({ api, build, item, stat, selected, signal, active, tryOn }: Options) {
+export function wearableAlternatives({ api, build, item, stat, selected, signal, active, tryOn, views, updateLayout = renderNow }: Options) {
   const metric = optionsFor(item);
   if (!metric.options.length) return;
+  const view = views?.read("wearable");
+  const saved = [...metric.options].some(option => option.value === view?.metric) ? view : undefined;
+  if (saved) metric.value = saved.metric;
   const armor = item.entity_type === "armor";
   const slot = item.armor_slot ?? undefined;
   const panel = element("details", "wearable-alternatives");
@@ -88,22 +91,24 @@ export function wearableAlternatives({ api, build, item, stat, selected, signal,
   const cap = element("input");
   cap.type = "checkbox";
   if (weight != null) {
-    cap.checked = armor && !wearableBenefits.has(metric.value);
+    cap.checked = saved ? saved.cap === true : armor && !wearableBenefits.has(metric.value);
     const label = element("label");
     label.append(cap, "重量 ≤ " + weight);
     controls.append(label);
   }
   const rows = element("ul");
   const footer = element("div", "wearable-paging");
-  const status = element("span", "muted");
-  status.setAttribute("role", "status");
-  let offset = 0;
+  const status = statusElement("span", "muted");
+  let offset = saved && Number.isSafeInteger(saved.offset) && saved.offset > 0 && !(saved.offset % limit) ? saved.offset : 0;
   let pending: AbortController | undefined;
   const previous = button("上一页", () => void load(offset - limit), "text-link");
   const next = button("下一页", () => void load(offset + limit), "text-link");
   footer.append(previous, status, next);
   panel.append(summary, controls, rows, footer);
 
+  function remember() {
+    views?.write("wearable", { open: panel.open, metric: metric.value, cap: cap.checked, offset });
+  }
   function reset() {
     pending?.abort();
     rows.replaceChildren();
@@ -114,6 +119,10 @@ export function wearableAlternatives({ api, build, item, stat, selected, signal,
     const enabled = () => panel.open && panel.isConnected && active() && !signal.aborted && api.datasetId === "eldenring";
     if (start < 0 || !enabled()) return;
     pending?.abort();
+    if (footer.contains(document.activeElement)) {
+      footer.tabIndex = -1;
+      footer.focus({ preventScroll: true });
+    }
     const ctrl = pending = new AbortController();
     const key = metric.value;
     const benefit = wearableBenefits.get(key);
@@ -126,6 +135,9 @@ export function wearableAlternatives({ api, build, item, stat, selected, signal,
       reset();
       return false;
     };
+    const update = (render: () => HTMLElement | null) => updateLayout(() => {
+      if (current()) finishPicker(footer, render);
+    });
     const request = { offset: start, limit, types: [item.entity_type], effect, sort, max_weight };
     previous.disabled = next.disabled = true;
     rows.inert = true;
@@ -144,13 +156,10 @@ export function wearableAlternatives({ api, build, item, stat, selected, signal,
       const list = document.createDocumentFragment();
       for (const row of matches) {
         const entry = summaries?.get(row.id);
-        if (!entry || !wearableId(row.id) || entry.entity_id !== row.id || entry.mod_item
-          || entry.entity_type !== item.entity_type || entry.name_zh !== row.name || entry.name_en !== row.name_en
-          || !(readableEntryText(row.name, row.id) || readableEntryText(row.name_en, row.id))
-          || row.weight == null || !row.modifiers || !validWearableModifiers(row.modifiers)) throw new Error();
+        if (!entry || row.weight == null || !row.modifiers) throw new Error();
+        const name = catalogName(row, entry);
         const value = benefit ? benefit.describe(row.modifiers) : protection(row, stat, sort === "weight" ? "poise" : sort);
         if (sort !== "weight" && !value) continue;
-        const name = entryLabel(row.id, row.name, row.name_en);
         const li = element("li");
         const link = textLink(selectionHref("eldenring", [...selected], entryHash(row.id)), name);
         link.addEventListener("click", event => {
@@ -163,6 +172,7 @@ export function wearableAlternatives({ api, build, item, stat, selected, signal,
         }
         const action = armor ? "试穿" : "试配";
         const pick = button(action, () => { if (current()) tryOn(row.id, mode); }, "text-link");
+        pick.dataset.trialReturn = "alternative-" + row.id;
         pick.setAttribute("aria-label", action + name);
         const hint = readableEntryText(row.disambiguation_hint);
         const mass = "重量 " + row.weight + delta(row.weight, weight);
@@ -173,25 +183,39 @@ export function wearableAlternatives({ api, build, item, stat, selected, signal,
         li.append(link, facts, pick);
         list.append(li);
       }
-      rows.replaceChildren(list);
-      rows.inert = false;
-      offset = start;
-      previous.hidden = next.hidden = page.total <= limit;
-      previous.disabled = offset === 0;
-      next.disabled = offset + limit >= page.total;
-      status.textContent = rows.childElementCount
-        ? (page.total > limit ? (offset / limit + 1) + " / " + Math.ceil(page.total / limit) : "")
-        : (page.total > limit ? "本页没有其他符合条件的装备" : "没找到其他符合条件的装备");
+      update(() => {
+        rows.replaceChildren(list);
+        rows.inert = false;
+        offset = start;
+        remember();
+        previous.hidden = next.hidden = page.total <= limit;
+        previous.disabled = offset === 0;
+        next.disabled = offset + limit >= page.total;
+        status.textContent = rows.childElementCount
+          ? (page.total > limit ? (offset / limit + 1) + " / " + Math.ceil(page.total / limit) : "")
+          : (page.total > limit ? "本页没有其他符合条件的装备" : "没找到其他符合条件的装备");
+        return rows.querySelector("a") ?? summary;
+      });
     } catch {
-      if (!current()) return;
-      reset();
-      status.append("暂时无法读取装备。", button("重试", () => void load(start), "text-link"));
+      update(() => {
+        reset();
+        const retry = button("重试", () => void load(start), "text-link");
+        status.append("暂时无法读取装备。", retry);
+        return retry;
+      });
     }
   }
   signal.addEventListener("abort", reset, { once: true });
-  panel.ontoggle = metric.onchange = cap.onchange = () => {
+  const refresh = () => {
     reset();
-    if (panel.open) void load(0);
+    remember();
+    if (panel.open) void load(offset);
   };
+  panel.ontoggle = refresh;
+  metric.onchange = cap.onchange = () => {
+    offset = 0;
+    refresh();
+  };
+  panel.open = saved?.open === true;
   return panel;
 }

@@ -61,7 +61,8 @@ describe("equipment stat editor", () => {
     const restored = formWith(serializeSearchState(state), multi);
     expect(stateFromForm(restored).catalogFilters).toEqual({ numeric_conditions });
     expect([...restored.querySelectorAll<HTMLInputElement>("[name=numeric_value]")].map(el => el.value)).toEqual(["16", "0", "5.5"]);
-    expect(restored.querySelector(".selected-filters")?.textContent).toContain("上限（含） 0");
+    expect(restored.querySelector(".selected-filters")?.textContent).toContain("至多 0");
+    expect(restored.querySelector("[name=numeric_value]")?.getAttribute("aria-label")).toContain("包含 0 和上限");
     expect(restored.querySelector("[name=numeric_value]")?.getAttribute("aria-label")).toContain("包含 0 和上限");
   });
 
@@ -122,11 +123,21 @@ describe("equipment stat editor", () => {
       const copy = form.querySelector<HTMLButtonElement>("[data-action=copy-url]")!;
       form.querySelector<HTMLButtonElement>(".filter-orb")!.click();
       const row = add(form, "weight", "lte", "-1");
+      const scroll = row.scrollIntoView = vi.fn();
       const done = form.querySelector<HTMLButtonElement>(".filter-close")!;
       done.click();
       expect(document.activeElement).toBe(row.querySelector("[name=numeric_value]"));
+      expect(scroll).toHaveBeenCalledWith({ block: "center", behavior: "instant" });
       expect(copy.disabled).toBe(true);
       expect(form.querySelector(".numeric-message")?.textContent).toContain("zero or more");
+      const category = form.dataset.category;
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      expect(workspace.classList.contains("filters-open")).toBe(false);
+      expect(form.querySelector(".form-error:not([hidden])")?.textContent).toContain("zero or more");
+      form.querySelector<HTMLButtonElement>("button[data-category=talismans]")!.click();
+      expect(form.dataset.category).toBe(category);
+      expect(workspace.classList.contains("filters-open")).toBe(true);
+      expect(document.activeElement).toBe(row.querySelector("[name=numeric_value]"));
       edit(row, "value", "0");
       done.click();
       expect(workspace.classList.contains("filters-open")).toBe(false);
@@ -134,6 +145,23 @@ describe("equipment stat editor", () => {
     } finally {
       dispose();
     }
+  });
+
+  it("keeps validation with the first invalid row when correcting or deleting multiple conditions", () => {
+    const form = formWith();
+    const first = add(form, "weight", "between", "10");
+    const second = add(form, "requirements.strength", "lte", "-1");
+    const message = form.querySelector<HTMLElement>(".numeric-message")!;
+    expect(message.parentElement).toBe(first);
+    edit(first, "upper", "5");
+    expect(message.textContent).toContain("下限不能大于上限");
+    first.querySelector<HTMLButtonElement>(".numeric-remove")!.click();
+    expect(message.parentElement).toBe(second);
+    expect(message.textContent).toContain("不小于 0");
+    second.querySelector<HTMLButtonElement>(".numeric-remove")!.click();
+    expect(message.hidden).toBe(true);
+    expect(form.querySelectorAll(".numeric-message")).toHaveLength(1);
+    expect(form.dataset.numericComplete).toBe("true");
   });
 
   it("flushes an immediate copy before the debounce, even if a previous library just returned", () => {

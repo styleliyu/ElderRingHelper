@@ -1,5 +1,29 @@
 .category-rail { display: none; }
 
+.category-quick__arrow:not([hidden]), .multi-tab-scroll:not([hidden]) {
+  display: grid;
+  place-items: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--color-accent-strong);
+  cursor: pointer;
+}
+:is(.category-quick__arrow,.multi-tab-scroll)[aria-disabled=true] { opacity: .35; cursor: default; }
+:is(.category-quick__arrow,.multi-tab-scroll)[aria-disabled=false]:hover { background: var(--color-accent-soft); }
+.category-quick__arrow::before, .multi-tab-scroll::before, .multi-step::after {
+  content: "";
+  display: block;
+  width: .55rem;
+  height: .55rem;
+  margin: auto;
+  border: solid currentColor;
+  border-width: 1.75px 1.75px 0 0;
+  transform: translateX(-.1rem) rotate(45deg);
+}
+:is(.category-quick__arrow,.multi-tab-scroll)[data-direction=left]::before,
+.multi-step--previous::after { transform: translateX(.1rem) rotate(-135deg); }
+
 @media (max-width: 57.999rem) {
   .category-rail {
     display: flex;
@@ -14,34 +38,49 @@
     overflow-y: hidden;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
-    mask-image: linear-gradient(to right, transparent, #000 var(--edge-start, 0px),
-      #000 calc(100% - var(--edge-end, 0px)), transparent);
   }
-  .category-rail:has([data-direction=left][aria-disabled=false]:not([hidden])) { --edge-start: 1.25rem; }
-  .category-rail:has([data-direction=right][aria-disabled=false]:not([hidden])) { --edge-end: 1.25rem; }
   .category-rail .category-quick button[data-category] {
     min-height: 2.75rem;
     white-space: nowrap;
   }
   .category-quick__arrow:not([hidden]) {
-    display: grid;
-    place-items: center;
     flex: 0 0 min(2.75rem, 18%);
     min-height: 2.75rem;
-    border: 0;
-    padding: 0;
-    background: transparent;
-    color: var(--color-accent-strong);
-    cursor: pointer;
   }
-  .category-quick__arrow[aria-disabled=true] { opacity: .3; cursor: default; }
-  .category-quick__arrow::before {
-    content: "";
-    width: .53rem;
-    height: .53rem;
-    border: solid currentColor;
-    border-width: 1.75px 1.75px 0 0;
-    transform: rotate(45deg);
+
+  /* Each slot uses the width of the rail, independent of the arrows being
+     hidden. Counts arriving later can then remove both arrows without reflow loops. */
+  @supports (width: 1cqi) {
+    .category-rail { container: categories / inline-size; }
+    .category-rail > .category-quick {
+      --slots: 4;
+      gap: 0;
+      scroll-snap-type: x mandatory;
+    }
+    .category-rail > .category-quick:lang(en) { --slots: 2; }
+    @container categories (max-width: 17rem) {
+      .category-rail > .category-quick:lang(zh) { --slots: 3; }
+    }
+    @container categories (min-width: 21rem) {
+      .category-rail > .category-quick { --slots: 5; }
+      .category-rail > .category-quick:lang(en) { --slots: 3; }
+    }
+    @container categories (min-width: 27rem) {
+      .category-rail > .category-quick { --slots: 6; }
+      .category-rail > .category-quick:lang(en) { --slots: 4; }
+    }
+    @container categories (min-width: 44rem) {
+      .category-rail > .category-quick { --slots: 8; }
+    }
+    .category-rail .category-quick button[data-category] {
+      flex: 1 0 calc((100cqi - 2 * min(2.75rem, 18cqi)) / var(--slots));
+      min-width: 0;
+      padding: .1rem;
+      line-height: 1.23;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      text-wrap: balance;
+      scroll-snap-align: start;
+    }
   }
-  .category-quick__arrow[data-direction=left]::before { transform: rotate(-135deg); }
 }

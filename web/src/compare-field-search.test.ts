@@ -112,6 +112,7 @@ it("keeps a long guide collapsed until requested, with both original labels and 
   input().scrollIntoView = vi.fn();
   toggle().scrollIntoView = vi.fn();
   toggle().click();
+  expect(panel.querySelector('[role="status"]')?.textContent).toBe("");
   expect(document.activeElement).toBe(input());
   expect(input().scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: "nearest", behavior: "instant" });
   for (const text of ["reward", "Merchant ROUTE", "获取方式", "How to obtain"]) {

@@ -1,6 +1,6 @@
 import type { NumericCondition } from "../api/types";
 import { attributes } from "../api/weapon-matrix";
-import { button, element } from "../dom";
+import { button, element, statusElement } from "../dom";
 import { readPlayerStats, type PlayerStats } from "../player-stats";
 import { MAX_NUMERIC_CONDITIONS, numericCaption, numericCondition } from "./numeric-editor";
 import type { SearchState } from "./state";
@@ -35,8 +35,7 @@ export function withPlayerFilters(form: HTMLFormElement, state: SearchState): Se
 export function playerStatFilters(form: HTMLFormElement, rows: HTMLElement, grant: PlayerFilterAccess, editor: Editor) {
   const control = element("div", "player-stat-filters");
   const action = button("载入本机属性", undefined, "text-link");
-  const note = element("p", "muted");
-  note.setAttribute("role", "status");
+  const note = statusElement("p", "muted");
   control.append(action, note);
   let enabled = false;
   let workshop = grant.workshop;

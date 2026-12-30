@@ -21,6 +21,7 @@ export function mountEntryFeedback(
     const summary = element("summary", undefined, t("提交词条修正意见", "Suggest a Correction"));
     disclosure.append(summary); root.append(disclosure);
     disposeForm = mountFeedbackForm(disclosure, {
+      owner: JSON.stringify([api.datasetId, buildId, entityId]),
       makePayload: (content, reference_urls) => ({ schema_version: 1 as const, entity_id: entityId, build_id: buildId, content, reference_urls }),
       submit: (body, key, signal) => api.entryFeedback(body, key, signal),
     });
@@ -35,8 +36,12 @@ export function mountEntryFeedback(
       shortcut.onclick = () => {
         disclosure.open = true;
         const field = disclosure.querySelector<HTMLTextAreaElement>('[name="feedback-content"]');
-        if (field && !field.value) field.value = isEn() ? `[${title}]: ` : `「${title}」：`;
-        field?.focus();
+        if (field && !field.disabled && (!field.value || field.value === field.defaultValue)) {
+          field.value = field.defaultValue = isEn() ? `[${title}]: ` : `「${title}」：`;
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        field?.scrollIntoView?.({ block: "center", behavior: "instant" });
+        field?.focus({ preventScroll: true });
       };
       shortcut.title = shortcut.textContent!;
       shortcut.prepend(entrySigil("edit"));

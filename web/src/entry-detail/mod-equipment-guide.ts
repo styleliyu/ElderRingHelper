@@ -1,10 +1,11 @@
 import type { ApiClient } from "../api/client";
 import type { EntryDetailResponse, GuideLink } from "../api/types";
 import { attributes } from "../api/weapon-matrix";
-import { element, textLink } from "../dom";
+import { button, element, textLink } from "../dom";
 import { entryHash } from "../router";
 import { verifiedGuideLinks } from "./guide-link-data";
 import { modPoints, type Needs } from "./mod-equipment-points";
+import { modPanel, type ModView } from "./mod-equipment-table";
 
 const fields = new Set([
   "能力需求", "要求", "使用条件", "重量", "单件重量", "武器类型", "部位", "防具部位", "装备部位",
@@ -63,7 +64,7 @@ function alongside(detail: EntryDetailResponse, other: EntryDetailResponse, edge
 
 export function guideEquipment(
   host: HTMLElement, detail: EntryDetailResponse, local: ApiClient, scope: string,
-  signal: AbortSignal, alive: () => boolean,
+  signal: AbortSignal, alive: () => boolean, state: ModView, remember: () => void,
 ) {
   const owner = local.datasetId;
   const type = detail.entry.entity_type;
@@ -78,6 +79,7 @@ export function guideEquipment(
     }
     const controls = modPoints(scope, [needs], () => controls?.update(needs));
     if (controls) {
+      modPanel(controls.root, state, "points", remember);
       controls.update(needs);
       host.before(controls.root);
     }
@@ -90,9 +92,11 @@ export function guideEquipment(
   if (!pairs.size || !known.size) return;
   const panel = element("details", "workshop-extra mod-guide-equipment");
   panel.append(element("summary", undefined, type === "talisman" ? "对照关联护符" : "对照关联装备"));
-  const select = element("select");
+  const heading = modPanel(panel, state, "open", remember);
+  const select = element("select", "text-select");
   select.setAttribute("aria-label", "选择对照装备");
   for (const edge of pairs.values()) select.add(new Option(edge.name_zh, edge.entity_id));
+  if (state.related && pairs.has(state.related)) select.value = state.related;
   if (pairs.size > 1) panel.append(select);
   const body = element("div");
   panel.append(body);
@@ -111,10 +115,18 @@ export function guideEquipment(
       if (reciprocal(other, detail, owner, edge)) body.replaceChildren(alongside(detail, other, edge));
       else body.textContent = "此版本暂无对照说明。";
     } catch {
-      if (current()) body.textContent = "暂时无法查看关联装备。";
+      if (current()) body.replaceChildren("暂时无法查看关联装备。", button("重试", () => {
+        (select.isConnected ? select : heading).focus({ preventScroll: true });
+        void refresh();
+      }, "text-link"));
     }
   }
   signal.addEventListener("abort", () => pending?.abort(), { once: true });
-  panel.ontoggle = select.onchange = () => void refresh();
+  panel.ontoggle = () => void refresh();
+  select.onchange = () => {
+    state.related = select.value;
+    remember();
+    void refresh();
+  };
   host.after(panel);
 }

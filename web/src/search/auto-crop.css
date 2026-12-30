@@ -1,5 +1,3 @@
-.icon-dialog .icon-crop-saved [hidden],
-.icon-dialog .icon-crop-grid [hidden] { display: none; }
 .icon-dialog:not(.multi-icon-dialog) canvas + button[hidden],
 .icon-dialog .icon-crop-tools--grid > :not(.icon-crop-grid-toggle, .icon-crop-grid) { display: none; }
 .icon-dialog .icon-crop-grid:not([hidden]) {
@@ -74,7 +72,7 @@
   width: 100%;
   height: 100%;
   opacity: 0;
-  cursor: pointer;
+  cursor: inherit;
 }
 .icon-source small { font-size: inherit; }
 .icon-source:focus-within { outline: 2px solid var(--color-focus); }
@@ -116,13 +114,11 @@
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
-  justify-content: center;
   flex-wrap: wrap;
   gap: .5rem;
   margin-block: .65rem;
   overflow-wrap: anywhere;
 }
-.icon-dialog .icon-crop-review [hidden] { display: none; }
 .icon-dialog .icon-crop-review .button, .icon-dialog .visual-card .icon-crop-pick {
   width: auto;
   min-height: 2.75rem;
@@ -131,6 +127,8 @@
   font-size: .85rem;
 }
 .icon-dialog .icon-crop-pick[aria-pressed="true"] {
+  /* A shared-topic row may appear above the pick after the library check. */
+  scroll-margin-block-end: 3.5rem;
   border-color: var(--color-accent);
   background: var(--color-accent-soft);
   color: var(--color-accent-strong);

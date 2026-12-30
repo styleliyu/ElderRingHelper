@@ -1,10 +1,11 @@
 import "./crafting-view.css";
-import { ApiClientError, type ApiClient } from "../api/client";
+import { ApiClientError, temporaryFailure, type ApiClient } from "../api/client";
+import { requestErrorMessage } from "../api/player-messages";
 import { vanillaCraftingClient } from "../api/local-crafting";
 import type { CraftingDirection, CraftingLink, CraftingResponse } from "../api/types";
 import { hydrateEntryThumbnails } from "../components/entry-image";
 import { createStatePanel } from "../components/state-panel";
-import { button as makeButton, element, textLink } from "../dom";
+import { button as makeButton, element, renderNow, textLink } from "../dom";
 import type { PanelHistory } from "../entry-reading";
 import { isEn, localizedName, t } from "../i18n";
 import { recipeNote } from "./cookbook-recipes";
@@ -13,6 +14,7 @@ import { mountVanillaPlanner } from "./vanilla-planner";
 import { loadVanillaRecipe } from "./vanilla-recipe";
 
 interface CraftingViewOptions {
+  updateLayout?: typeof renderNow;
   api: ApiClient;
   entityId: string;
   query: URLSearchParams;
@@ -165,15 +167,6 @@ function productRow(
   return row;
 }
 
-function errorMessage(error: unknown): string {
-  if (error instanceof ApiClientError) {
-    if (error.kind === "timeout") return t("制作资料加载超时，请稍后重试。", "Crafting data timed out. Please try again.");
-    if (error.kind === "network") return t("无法连接资料库，制作资料暂不可用。", "Unable to reach the knowledge base; crafting data is unavailable.");
-    if (error.status === 404) return t("没有找到这个词条的制作资料。", "No crafting data found for this entry.");
-  }
-  return t("制作资料暂时无法加载。", "Crafting data could not be loaded right now.");
-}
-
 export function mountCraftingView(container: HTMLElement, options: CraftingViewOptions): () => void {
   const owner = options.api.datasetId;
   const shell = element("section", "detail-section crafting-explorer");
@@ -182,8 +175,15 @@ export function mountCraftingView(container: HTMLElement, options: CraftingViewO
   let direction: CraftingDirection = requested === "inputs" || requested === "outputs" ? requested : "both";
   let cursor = options.query.get("crafting_cursor");
   let controller: AbortController | null = null;
-  let sequence = 0;
+  const { updateLayout = renderNow } = options;
   let disposed = false;
+
+  function showError(title: string, message?: string, retry = true) {
+    const notice = createStatePanel({ kind: "error", title, message });
+    if (retry) notice.lastElementChild?.append(makeButton(t("重试", "Retry"), () => void run()));
+    shell.replaceChildren(notice);
+    container.replaceChildren(shell);
+  }
 
   const render = (response: CraftingResponse, signal: AbortSignal, canRead: boolean): void => {
     if (response.status === "empty" && direction === "both") {
@@ -193,8 +193,7 @@ export function mountCraftingView(container: HTMLElement, options: CraftingViewO
     }
     shell.replaceChildren();
     const heading = element("div", "explorer-heading");
-    const copy = element("div");
-    copy.append(element("h2", undefined, t("制作关系", "Crafting")));
+    heading.append(element("h2", undefined, t("制作关系", "Crafting")));
     const filters = element("div", "explorer-controls");
     const choices: [CraftingDirection, string][] = [
       ["both", t("全部", "All")],
@@ -213,7 +212,6 @@ export function mountCraftingView(container: HTMLElement, options: CraftingViewO
       });
       filters.append(button);
     }
-    heading.append(copy);
     const inputs = response.links.filter(link => link.direction === "inputs");
     const outputs = response.links.filter(link => link.direction === "outputs");
     const partial = !!cursor || !!response.next_cursor;
@@ -232,12 +230,8 @@ export function mountCraftingView(container: HTMLElement, options: CraftingViewO
     }
 
     if (response.status === "unavailable" || response.status === "error") {
-      shell.append(heading, createStatePanel({
-        kind: "error",
-        title: response.status === "unavailable" ? t("制作关系暂不可用", "Crafting Unavailable") : t("制作关系计算失败", "Failed to Load Crafting"),
-        message: response.note,
-      }));
-      container.replaceChildren(shell);
+      showError(response.status === "unavailable" ? t("制作关系暂不可用", "Crafting Unavailable")
+        : t("制作关系计算失败", "Failed to Load Crafting"), response.note);
       return;
     }
 
@@ -254,6 +248,7 @@ export function mountCraftingView(container: HTMLElement, options: CraftingViewO
       return;
     }
 
+    const standalone = heading.childElementCount === 1 && response.links.length > 0;
     const content = element("div", "crafting-groups");
     const article = container.closest<HTMLElement>(".entry-detail-content[data-dataset]");
     const previewable = !!article && article.dataset.dataset === owner && !container.closest(".wiki-reader")
@@ -275,7 +270,7 @@ export function mountCraftingView(container: HTMLElement, options: CraftingViewO
         && link.product_name_zh === first.product_name_zh);
       const yieldLabel = sameRecipe && previewable
         ? t(` · 每批制得 ×${first.output_quantity}`, ` · Yields ×${first.output_quantity}`) : "";
-      group.append(element("h3", undefined, title + yieldLabel));
+      group.append(element(standalone ? "h2" : "h3", undefined, title + yieldLabel));
       const complete = !partial && !response.is_truncated && response.total_links === response.links.length;
       const context = sameRecipe ? recipeContext(first, response.build_id, complete ? inputs : undefined) : undefined;
       if (sameRecipe) group.append(unlockCopy(first, context, canRead && complete));
@@ -296,7 +291,8 @@ export function mountCraftingView(container: HTMLElement, options: CraftingViewO
     }
     if (!content.childElementCount) content.append(element("p", "muted", t("当前方向没有符合条件的制作记录。", "No matching crafting recipes in this direction.")));
 
-    shell.append(heading, content);
+    if (!standalone) shell.append(heading);
+    shell.append(content);
     const pagination = element("div", "pagination crafting-pagination");
     if (cursor) pagination.append(makeButton(t("回到第一页", "First page"), () => {
       cursor = null;
@@ -328,21 +324,25 @@ export function mountCraftingView(container: HTMLElement, options: CraftingViewO
   };
 
   const run = async (): Promise<void> => {
+    if (disposed || options.api.datasetId !== owner) return;
+    if (container.contains(document.activeElement)) {
+      container.tabIndex = -1;
+      container.focus({ preventScroll: true });
+    }
     controller?.abort();
     const current = new AbortController();
     controller = current;
-    const currentSequence = ++sequence;
+    const active = () => !current.signal.aborted && options.api.datasetId === owner;
     container.replaceChildren(createStatePanel({
       kind: "loading",
       title: t("正在整理制作关系", "Loading Crafting"),
-      message: t("读取材料、产物与数量。", "Loading ingredients, products, and quantities…"),
     }));
     const query = new URLSearchParams({ direction, limit: "200" });
     if (options.gameVersion) query.set("game_version", options.gameVersion);
     if (cursor) query.set("cursor", cursor);
     try {
       const response = await options.api.crafting<CraftingResponse>(options.entityId, query, current.signal);
-      if (disposed || current.signal.aborted || currentSequence !== sequence || options.api.datasetId !== owner) return;
+      if (!active()) return;
       if (response.schema_version !== "crafting-links-v1" || response.entity_id !== options.entityId
         || ("dataset_id" in response && response.dataset_id !== owner)
         || (options.localBuild && (options.localBuild !== response.build_id || response.direction !== direction))
@@ -352,16 +352,16 @@ export function mountCraftingView(container: HTMLElement, options: CraftingViewO
       }
       const canRead = !!options.localBuild && owner === "eldenring" && response.profile === "local-full"
         && response.status === "ok" && (await options.linksAvailable?.catch(() => false)) === true;
-      if (!disposed && !current.signal.aborted && currentSequence === sequence && options.api.datasetId === owner) {
-        render(response, current.signal, canRead);
-      }
+      updateLayout(() => {
+        if (active()) render(response, current.signal, canRead);
+      });
     } catch (error) {
-      if (disposed || current.signal.aborted || currentSequence !== sequence || options.api.datasetId !== owner) return;
-      container.replaceChildren(createStatePanel({
-        kind: "error",
-        title: t("制作关系暂不可用", "Crafting Unavailable"),
-        message: errorMessage(error),
-      }));
+      updateLayout(() => {
+        if (!active()) return;
+        const http = error instanceof ApiClientError && error.kind === "http" ? error : undefined;
+        showError(t("制作关系暂不可用", "Crafting Unavailable"),
+          http && requestErrorMessage("", http.status ?? 0, http.code), !http || temporaryFailure(http));
+      });
     }
   };
 

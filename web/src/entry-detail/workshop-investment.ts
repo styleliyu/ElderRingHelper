@@ -1,6 +1,6 @@
 import type { DetailStat } from "../api/types";
 import { attributes, matrixFields, type Attribute } from "../api/weapon-matrix";
-import { button, element } from "../dom";
+import { button, element, preserveTriggerPosition, statusElement } from "../dom";
 import type { PlayerStats } from "../player-stats";
 import { floorDisplayedStat } from "../stat-display";
 import { fieldName } from "./matrix-table";
@@ -15,6 +15,19 @@ export interface InvestmentSource {
   coating?: EffectLink;
   spellAttack?: number;
   twoHanded?: boolean;
+}
+
+export interface InvestmentDraft {
+  open: boolean;
+  budget: string;
+  first: string;
+  second: string;
+  choice: number;
+  undo?: { key: string; previous: PlayerStats; applied: PlayerStats };
+}
+
+function identity({ stat, coating, twoHanded }: InvestmentSource) {
+  return JSON.stringify([stat.affinity, stat.upgrade_level, coating?.id, !!twoHanded]);
 }
 
 function totals(state: InvestmentSource, result: AttackEstimate) {
@@ -50,7 +63,8 @@ function allocations(state: InvestmentSource, budget: number, left: Attribute, r
   return options.sort((a, b) => b.total - a.total);
 }
 
-export function workshopInvestment(editor: HTMLElement, apply: (points: PlayerStats) => void) {
+export function workshopInvestment(editor: HTMLElement, apply: (points: PlayerStats) => void,
+  restored: InvestmentDraft | undefined, remember: () => void) {
   const panel = element("details", "workshop-investment");
   const line = element("div", "workshop-investment__controls");
   const first = element("select"), second = element("select");
@@ -67,24 +81,25 @@ export function workshopInvestment(editor: HTMLElement, apply: (points: PlayerSt
   line.append(budget, first, second);
   const choices = element("select");
   choices.ariaLabel = "按面板攻击力查看分配";
-  const result = element("p");
-  result.setAttribute("role", "status");
+  const result = statusElement("p");
   const hint = element("small", "muted");
   let state: InvestmentSource | undefined;
   let trials: ReturnType<typeof allocations> = [];
-  let undo: { source: InvestmentSource; applied: PlayerStats } | undefined;
+  let undo: InvestmentDraft["undo"];
   const tryPoints = button("试填点数", () => {
     if (!state || !panel.open || !panel.isConnected) return;
+    const restore = preserveTriggerPosition(tryPoints);
     if (undo) {
-      const previous = undo.source.points;
+      const previous = undo.previous;
       undo = undefined;
       apply(previous);
     } else {
       const trial = trials[choices.selectedIndex];
       if (!trial) return;
-      undo = { source: state, applied: trial.points };
+      undo = { key: identity(state), previous: state.points, applied: trial.points };
       apply(trial.points);
     }
+    restore?.();
     tryPoints.focus({ preventScroll: true });
   }, "text-link");
   panel.append(element("summary", "text-link", "分配加点"), line, choices, result, tryPoints, hint);
@@ -105,7 +120,7 @@ export function workshopInvestment(editor: HTMLElement, apply: (points: PlayerSt
       + (ties > 1 ? " · " + ties + " 种分配同值" : "");
   }
 
-  function refresh() {
+  function refresh(selected = 0) {
     trials = [];
     choices.replaceChildren();
     choices.hidden = true;
@@ -135,6 +150,7 @@ export function workshopInvestment(editor: HTMLElement, apply: (points: PlayerSt
       return;
     }
     trials.forEach((trial, i) => choices.append(new Option(trial.label + "　合计 " + trial.total, String(i))));
+    if (trials[selected]) choices.selectedIndex = selected;
     choices.hidden = tryPoints.hidden = false;
     describe();
   }
@@ -147,22 +163,29 @@ export function workshopInvestment(editor: HTMLElement, apply: (points: PlayerSt
       select.replaceChildren(...keys.map(attr => new Option(fieldName(attr) + " " + source.points[attr], attr)));
       if (keys.some(key => key === next)) select.value = next;
     }
-    populate(first, available);
-    populate(second, available.filter(key => key !== first.value), preferred);
+    populate(first, available, restored?.first);
+    populate(second, available.filter(key => key !== first.value), preferred ?? restored?.second);
     second.hidden = available.length < 2;
-    if (!points.value && available.length) {
+    if (restored) {
+      points.value = restored.budget;
+      panel.open = restored.open;
+    } else if (!points.value && available.length) {
       const capacity = available.filter(key => key === first.value || key === second.value)
         .reduce((total, key) => total + room(source, key), 0);
       points.value = String(Math.min(5, capacity));
     }
-    refresh();
+    refresh(restored?.choice);
+    restored = undefined;
   }
-  panel.ontoggle = refresh;
+  panel.ontoggle = () => { refresh(choices.selectedIndex); remember(); };
   first.onchange = () => selectFields(second.value);
-  second.onchange = points.oninput = refresh;
+  second.onchange = points.oninput = () => refresh();
   choices.onchange = describe;
-  return (next?: InvestmentSource) => {
-    if (undo && (!next || next.stat !== undo.source.stat || next.coating !== undo.source.coating || next.twoHanded !== undo.source.twoHanded
+  panel.oninput = remember;
+  panel.onchange = remember;
+  function update(next?: InvestmentSource) {
+    if (next && restored) undo = restored.undo;
+    if (undo && (!next || identity(next) !== undo.key
       || !attributes.every(key => next.points[key] === undo?.applied[key]))) undo = undefined;
     state = next;
     hint.textContent = "按" + (state?.twoHanded ? "双手" : "单手") + "面板攻击力排序，不计法术附魔和敌方防御。试填不会自动保存。";
@@ -171,5 +194,13 @@ export function workshopInvestment(editor: HTMLElement, apply: (points: PlayerSt
       panel.open = false;
       refresh();
     } else selectFields();
+  }
+  return {
+    update,
+    capture(): InvestmentDraft | undefined {
+      return restored ?? (panel.hidden ? undefined : {
+        open: panel.open, budget: points.value, first: first.value, second: second.value, choice: choices.selectedIndex, undo,
+      });
+    },
   };
 }

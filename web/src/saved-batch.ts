@@ -1,12 +1,11 @@
+import { button, statusElement } from "./dom";
 import { t } from "./i18n";
 import type { SavedLibrary, SavedRecord } from "./saved";
 import { savedSource, type SavedDatasets } from "./saved-context";
 import { element, type SavedRow } from "./saved-row";
 
 function action(name: string, text: string) {
-  const node = element("button", "button button--quiet saved-batch__" + name, text);
-  node.type = "button";
-  return node;
+  return button(text, undefined, "button button--quiet saved-batch__" + name);
 }
 
 function outcome(changed: number, failed: number): string {
@@ -30,8 +29,7 @@ export function mountBatch(
   const all = element("input", "");
   all.type = "checkbox";
   label.append(all, t("全选当前结果", "Select visible"));
-  const scope = element("span", "saved-batch__scope");
-  scope.setAttribute("role", "status");
+  const scope = statusElement("span", "saved-batch__scope");
   const done = action("done", t("标为已完成", "Mark completed"));
   const pending = action("pending", t("标为待完成", "Mark pending"));
   const confirm = action("confirm", t("确认标记", "Confirm"));
@@ -166,10 +164,14 @@ export function mountBatch(
       + outcome(result.changed, result.failed);
     if (!result.updated) { notice.focus(); return; }
     const undo = action("undo", t("撤销批量标记", "Undo batch"));
+    let restored = 0, skipped = 0;
     undo.addEventListener("click", () => {
-      const { restored, changed, remaining } = result.undo();
-      if (restored || changed) reload();
-      notice.textContent = t(`已恢复 ${restored} 条进度`, `Progress restored for ${restored}`) + outcome(changed, remaining);
+      const attempt = result.undo();
+      const { remaining } = attempt;
+      restored += attempt.restored;
+      skipped += attempt.changed;
+      if (attempt.restored || attempt.changed) reload();
+      notice.textContent = t(`已恢复 ${restored} 条进度`, `Progress restored for ${restored}`) + outcome(skipped, remaining);
       if (remaining) {
         undo.textContent = t("重试撤销", "Retry undo");
         notice.append(undo);

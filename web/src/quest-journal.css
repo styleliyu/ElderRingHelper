@@ -49,7 +49,7 @@
   column-gap: 1.5rem;
 }
 .quest-journal__steps a { color: var(--color-ink); font-weight: 500; }
-.quest-journal__steps > [hidden], .quest-journal__item-tools:empty { display: none; }
+.quest-journal__item-tools:empty { display: none; }
 .quest-journal__item-tools { margin-bottom: .75rem; }
 .quest-journal__item-tools select {
   width: auto;
@@ -71,8 +71,8 @@
   font-size: .875rem;
   cursor: pointer;
 }
-.quest-resume-here[hidden] { display: none; }
-.quest-journal__actions button { min-height: 2.75rem; color: var(--color-muted); }
+.quest-journal button { min-height: 2.75rem; }
+.quest-journal__actions button { color: var(--color-muted); }
 .quest-journal__actions button:hover { color: var(--color-accent-strong); }
 @container saved (max-width: 42rem) {
   .quest-journal__quest { grid-template-columns: minmax(0, 1fr) auto; }

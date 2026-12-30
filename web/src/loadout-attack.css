@@ -27,7 +27,7 @@
 .loadout-attack th:last-child { width: min(15%, 5rem); }
 .loadout-attack th:nth-child(2):last-child { width: min(40%, 9rem); }
 .loadout-attack tbody th { font-weight: 400; }
-.loadout-attack th small { display: block; margin-block-end: .15em; }
+.loadout-attack th small { display: block; margin-block-end: .15em; word-break: keep-all; }
 .loadout-attack tbody tr:not(:last-child) > * { border-block-end: 0; padding-block-end: .12rem; }
 .loadout-attack tbody tr + tr > * { padding-block-start: .12rem; }
 .loadout-attack tbody tr + tr > th { font-size: .82rem; }

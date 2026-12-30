@@ -45,7 +45,8 @@ function start(type = "skill", view?: ReturnType<LinkHistory["read"]>) {
   const thumbs = vi.spyOn(api, "entrySummaries").mockResolvedValue(new Map());
   const write = vi.fn();
   const attach = vi.fn((section: HTMLElement) => document.body.append(section));
-  const mount = () => mountSkillLinks({ api, detail, attach, signal: abort.signal, history: { read: () => view, write } });
+  const mount = (updateLayout?: (render: () => void) => void) =>
+    mountSkillLinks({ api, detail, attach, signal: abort.signal, history: { read: () => view, write }, updateLayout });
   return { mount, abort, read, thumbs, write, attach };
 }
 
@@ -67,8 +68,10 @@ describe("skill and ash links", () => {
     expect(attach).toHaveBeenCalledOnce();
     expect(document.querySelector('[data-kind="built_in"] h3')?.textContent).toBe("自带此战技");
     expect(document.querySelectorAll('[data-kind="built_in"] li')).toHaveLength(1);
+    expect(document.querySelector('[data-kind="built_in"] select')).toBeNull();
     expect(compatible().querySelector("h3")?.textContent).toBe("可安装此战灰");
     expect(document.querySelector(".skill-links__count")).toBeNull();
+    expect(document.querySelector(".skill-links__total strong")).toBeNull();
     expect(compatible().querySelector(".skill-links__pages button")?.textContent).toBe("查看全部");
     expect(compatible().querySelector("a")?.hash).toBe(entryHash(ash));
     expect(compatible().querySelectorAll("li")).toHaveLength(3);
@@ -83,6 +86,7 @@ describe("skill and ash links", () => {
     select.value = "14";
     select.dispatchEvent(new Event("change"));
     await vi.waitFor(() => expect(compatible().querySelectorAll("li")).toHaveLength(5));
+    expect(compatible().querySelector(".skill-links__total strong")?.textContent).toBe("共 5 件");
     expect(read.mock.calls.at(-1)?.[2]).toEqual({
       kind: "ash_compatible", direction: "in", weaponType: 14, cursor: undefined, limit: 18,
     });
@@ -90,6 +94,29 @@ describe("skill and ash links", () => {
     click("收起");
     await vi.waitFor(() => expect(compatible().querySelectorAll("li")).toHaveLength(3));
     expect(compatible().querySelector("select")?.value).toBe("14");
+  });
+
+  it("shows all short equipment lists directly but keeps an applied type removable", async () => {
+    const initial = start("ash_of_war");
+    const result = links("ash_compatible", 0, 2, 2);
+    result.items[0]!.weapon_type = 5;
+    initial.read.mockResolvedValueOnce(result);
+    initial.mount();
+    await vi.waitFor(() => expect(initial.attach).toHaveBeenCalledOnce());
+    expect(compatible().querySelectorAll("li")).toHaveLength(2);
+    expect(compatible().querySelector("select, .skill-links__pages")).toBeNull();
+    initial.abort.abort();
+    document.body.replaceChildren();
+    const saved = start("ash_of_war", { expanded: false, weaponType: 14, cursors: [] });
+    saved.read.mockResolvedValueOnce(links("ash_compatible", 0, 1, 1));
+    saved.mount();
+    await vi.waitFor(() => expect(saved.attach).toHaveBeenCalledOnce());
+    const type = compatible().querySelector("select")!;
+    expect(type.value).toBe("14");
+    type.value = "";
+    type.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(compatible().querySelectorAll("li")).toHaveLength(3));
+    expect(compatible().querySelector("select")?.value).toBe("");
   });
 
   it("loads only compatibility for ashes and resets an expired cursor exactly once", async () => {
@@ -122,6 +149,59 @@ describe("skill and ash links", () => {
     empty.mount();
     await Promise.resolve();
     expect(empty.attach).not.toHaveBeenCalled();
+  });
+
+  it("keeps the applied selection, page and focus during a failed change, then retries only that change", async () => {
+    const { mount, read, write } = start("ash_of_war", { expanded: true, cursors: [] });
+    mount();
+    await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+    const row = compatible().querySelector("li")!;
+    const select = compatible().querySelector("select")!;
+    read.mockRejectedValueOnce(new Error("offline"));
+    select.focus();
+    select.value = "14";
+    select.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("重试"));
+    expect(select.value).toBe("");
+    expect(compatible().querySelector("li")).toBe(row);
+    expect(compatible().querySelectorAll("li")).toHaveLength(18);
+    expect(write).toHaveBeenCalledOnce();
+    click("重试");
+    await vi.waitFor(() => expect(compatible().querySelectorAll("li")).toHaveLength(5));
+    expect(compatible().querySelector("select")?.value).toBe("14");
+    expect(document.activeElement).toBe(compatible().querySelector("select"));
+    expect(compatible().textContent).not.toContain("加载失败");
+    expect(write).toHaveBeenLastCalledWith("ash_compatible", { expanded: true, weaponType: 14, cursors: [] });
+  });
+
+  it("keeps the page in place after scrolling away and discards deferred renders superseded during a press", async () => {
+    const { mount, write } = start("ash_of_war", { expanded: true, cursors: [] });
+    const queue: (() => void)[] = [];
+    const release = () => queue.splice(0).forEach(render => render());
+    mount(render => queue.push(render));
+    await vi.waitFor(() => expect(queue).toHaveLength(1));
+    release();
+    const section = compatible();
+    const move = section.scrollIntoView = vi.fn();
+    click("下一页");
+    await vi.waitFor(() => expect(queue).toHaveLength(1));
+    expect(section.getAttribute("aria-busy")).toBe("true");
+    const y = vi.spyOn(window, "scrollY", "get").mockReturnValue(640);
+    release();
+    expect(section.textContent).toContain("2 / 2");
+    expect(move).not.toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(section.querySelector("h3"));
+    y.mockRestore();
+    click("上一页");
+    await vi.waitFor(() => expect(queue).toHaveLength(1));
+    const select = section.querySelector("select")!;
+    select.value = "14";
+    select.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(queue).toHaveLength(2));
+    release();
+    expect(section.hasAttribute("aria-busy")).toBe(false);
+    expect(section.querySelectorAll("li")).toHaveLength(5);
+    expect(write).toHaveBeenCalledTimes(3);
   });
 
   it("never fetches for unrelated pages or attaches a response after leaving", async () => {

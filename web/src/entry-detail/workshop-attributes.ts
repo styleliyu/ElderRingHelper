@@ -1,23 +1,23 @@
 import type { DetailStat } from "../api/types";
 import { attributes } from "../api/weapon-matrix";
-import { button, element as el, textLink } from "../dom";
+import { button, element as el, statusElement, textLink } from "../dom";
 import { clearPlayerStats, readPlayerStats, savePlayerStats, workshopSearch, type PlayerStats } from "../player-stats";
 import { t } from "../i18n";
 import { estimatedAttackTotal, workshopInvestment, type InvestmentSource } from "./workshop-investment";
 import { mechanicLabel } from "./entry-summary";
-import { strengthRequirement } from "./workshop-attack";
+import { strengthRequirement, validScore } from "./workshop-attack";
 import { workshopEquipment, type EquippedSource } from "./workshop-equipment";
 import type { WorkshopDraft } from "../trial-return";
 
 const names = ["力气", "灵巧", "智力", "信仰", "感应"];
 
 export function workshopAttributes(panel: HTMLElement, initial: DetailStat, preview?: (points: PlayerStats | null, twoHanded: boolean) => void,
-  search?: (points: PlayerStats) => void, source?: EquippedSource, restored?: WorkshopDraft) {
+  search?: (points: PlayerStats) => void, source?: EquippedSource, restored?: WorkshopDraft,
+  onDraft?: (draft: WorkshopDraft) => void) {
   const editor = el("details", "workshop-extra workshop-attributes");
   editor.open = restored?.open === true;
   const summary = el("summary");
-  const message = el("span", "muted");
-  message.setAttribute("role", "status");
+  const message = statusElement("span", "muted");
   summary.append(t("用我的属性试算", "My attributes"), message);
   const fields = el("div", "workshop-stats");
   const grip = el("label", "workshop-grip");
@@ -46,8 +46,7 @@ export function workshopAttributes(panel: HTMLElement, initial: DetailStat, prev
     fields.append(field);
     return { key, input, gap, gain, adjusted };
   });
-  const note = el("span", "muted");
-  note.setAttribute("role", "status");
+  const note = statusElement("span", "muted");
   const browse = textLink(workshopSearch, t("用当前点数筛选武器", "Find weapons"));
   browse.onclick = event => {
     if (!draft || !search || !editor.isConnected || event.defaultPrevented || event.button
@@ -65,13 +64,18 @@ export function workshopAttributes(panel: HTMLElement, initial: DetailStat, prev
     inputs[0]?.input.focus();
   }, "text-link");
   const fill = button("补足需求", () => {
+    let changed: HTMLInputElement | undefined;
     for (const { key, input } of inputs) {
       const need = requirement(key);
       const base = need && Math.max(1, need - bonus(key));
-      if (base && Number(input.value.trim()) < base) input.value = String(base);
+      if (base && Number(input.value.trim()) < base) {
+        input.value = String(base);
+        changed ??= input;
+      }
     }
     note.textContent = "";
     render();
+    changed?.focus();
   }, "text-link");
   const actions = el("div", "workshop-stats__actions");
   actions.append(fill, browse, save, clear, note);
@@ -81,6 +85,12 @@ export function workshopAttributes(panel: HTMLElement, initial: DetailStat, prev
   if (gear) editor.append(gear.label);
   editor.append(fields, caption, actions);
   panel.querySelector(".stat-toolbar")!.after(editor);
+  const capture = (): WorkshopDraft => ({
+    kind: "workshop", fields: inputs.map(row => row.input.value), open: editor.open,
+    equipped: !!gear?.included(), twoHanded: hands.checked, investment: previewInvestment.capture(),
+  });
+  const remember = () => { if (editor.isConnected) onDraft?.(capture()); };
+  editor.ontoggle = remember;
   let stat = initial;
   let strengthCap = 99;
   let spell: PlayerStats | undefined;
@@ -89,7 +99,7 @@ export function workshopAttributes(panel: HTMLElement, initial: DetailStat, prev
     const requirements = stat.requirements;
     const value = requirements && !Array.isArray(requirements) && !stat.not_applicable_fields?.some(field =>
       field === "requirements" || field === "requirements." + key) ? requirements[key] : undefined;
-    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 99
+    return value === 0 || validScore(value)
       ? Math.max(key === "strength" ? strengthRequirement(value, twoHanded()) : value, spell?.[key] ?? 0) : undefined;
   }
   let draft: PlayerStats | null | undefined;
@@ -105,7 +115,7 @@ export function workshopAttributes(panel: HTMLElement, initial: DetailStat, prev
       const raw = input.value.trim();
       const entered = raw !== "";
       const score = Number(raw);
-      const valid = /^\d+$/.test(raw) && score >= 1 && score <= 99;
+      const valid = /^\d+$/.test(raw) && validScore(score);
       const value = score + bonus(key);
       adjusted.textContent = valid && bonus(key) ? "装备后 " + value : "";
       if (valid) {
@@ -148,21 +158,20 @@ export function workshopAttributes(panel: HTMLElement, initial: DetailStat, prev
     basePoints = invalid ? undefined : empty ? null : base;
     const result = save.disabled || outside.length ? null : values;
     draft = invalid ? undefined : result;
-    if (updatePreview) preview?.(result, hands.checked);
+    if (updatePreview) {
+      preview?.(result, hands.checked);
+      remember();
+    }
     return result;
   }
   const previewInvestment = workshopInvestment(editor, values => {
     for (const { key, input } of inputs) input.value = values[key] == null ? "" : String(values[key]! - bonus(key));
     note.textContent = "";
     render();
-  });
+  }, restored?.investment, remember);
   render(false);
   return {
-    editor,
-    capture(): WorkshopDraft {
-      return { kind: "workshop", fields: inputs.map(row => row.input.value), open: editor.open,
-        equipped: !!gear?.included(), twoHanded: twoHanded() };
-    },
+    editor, capture,
     read() { return draft; },
     base() { return basePoints; },
     update(next: DetailStat, restore?: PlayerStats) {
@@ -175,7 +184,10 @@ export function workshopAttributes(panel: HTMLElement, initial: DetailStat, prev
     },
     setRequirements(fields: (keyof PlayerStats)[] = [], needs?: PlayerStats, eligible?: boolean, limit = 99) {
       strengthCap = limit;
-      if (eligible === false) hands.checked = false;
+      if (eligible === false && hands.checked) {
+        hands.checked = false;
+        remember();
+      }
       grip.hidden = !eligible;
       participating = fields;
       spell = needs;
@@ -187,7 +199,7 @@ export function workshopAttributes(panel: HTMLElement, initial: DetailStat, prev
       } else if (investment && requirementsMet) {
         message.textContent = (investment.twoHanded ? "双手" : "单手") + "攻击力估算 " + estimatedAttackTotal(investment);
       }
-      previewInvestment(investment);
+      previewInvestment.update(investment);
       caption.textContent = casting != null ? "每加 1 点的施法补正变化，或下次提升所需属性值。"
         : "每加 1 点的攻击力变化，或下次提升所需属性值。";
       caption.hidden = !gains || !Object.keys(gains).length;

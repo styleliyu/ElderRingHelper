@@ -70,6 +70,7 @@
 .screenshot-review__actions {
   display: flex;
   flex-wrap: wrap;
+  gap: .3rem;
   align-items: center;
   min-width: 0;
 }
@@ -93,43 +94,40 @@
   font: inherit;
   text-overflow: ellipsis;
 }
-.icon-dialog .screenshot-review :is(summary, button, select):focus-visible {
+.icon-dialog .screenshot-review :is(summary, a, button, select):focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }
-.screenshot-review__recipes {
+.icon-dialog .screenshot-relations {
   flex: 1 0 100%;
   min-width: 0;
   line-height: 1.5;
+  text-align: start;
   overflow-wrap: anywhere;
 }
-.screenshot-review__recipes summary {
+.screenshot-relations summary {
   cursor: pointer;
   font-weight: 600;
   color: var(--color-accent-strong);
   padding-block: .7rem;
 }
-.icon-dialog .screenshot-review__recipes [role="status"]:not(:empty) {
+.icon-dialog .screenshot-relations [role="status"]:not(:empty),
+.screenshot-topics__chapter {
   color: var(--color-muted);
-  margin: .3rem 0;
+  margin: 0 0 .35rem;
   font-size: .85rem;
 }
-.screenshot-review__recipes ul {
+.screenshot-relations ul {
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.screenshot-review__recipes li {
-  border-block-start: 1px solid var(--color-line);
-  padding-block-end: .5rem;
-}
-.screenshot-review__recipes .text-link {
+.screenshot-relations li { border-block-start: 1px solid var(--color-line); }
+.screenshot-review__recipes li { padding-block-end: .5rem; }
+.screenshot-relations .text-link {
   display: inline-flex;
   align-items: center;
   min-height: 2.75rem;
+  min-width: 0;
   font-weight: 600;
-}
-.screenshot-review__recipes a:focus-visible {
-  outline: 2px solid var(--color-focus);
-  outline-offset: 1px;
 }

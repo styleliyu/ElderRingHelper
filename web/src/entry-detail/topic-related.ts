@@ -1,11 +1,10 @@
 import type { ApiClient } from "../api/client";
-import type { EntryDetailResponse, EntrySummaryItem } from "../api/types";
+import type { EntrySummaryItem } from "../api/types";
 import type { Collection, TopicChapter } from "../api/wiki-topics";
 import { element } from "../dom";
 import { t } from "../i18n";
 import { ownsEntry } from "../search/multi-icon-source";
 import { relatedEntry } from "./catalog-reading";
-import { ITEM_DETAIL_KINDS } from "./registry";
 import "./topic-related.css";
 
 interface Passage {
@@ -18,7 +17,7 @@ function chapterRow(entry: EntrySummaryItem | undefined, id: string) {
   const name = t(entry.name_zh ?? "", entry.name_en ?? "");
   if (typeof name !== "string" || !name.trim() || name.trim() === id || name.trim() === "[redacted]") return;
   const kind = entry.subcategory === "arrow" || entry.subcategory === "bolt" ? "ammo" : entry.entity_type;
-  return { id, kind, row: relatedEntry(id, name.trim(), kind) };
+  return { id, row: relatedEntry(id, name.trim(), kind) };
 }
 
 export async function prepareTopicGroups(
@@ -31,7 +30,6 @@ export async function prepareTopicGroups(
   const entries = await api.entrySummaries([...ids], signal, build);
   if (signal.aborted) return groups;
   const shown = new Set<string>();
-  const featured = new Set<string>();
   for (const { item, chapter } of passages) {
     const members = [...new Set(chapter.entries)].filter(id => id !== article);
     const rows = members.map(id => chapterRow(entries.get(id), id));
@@ -39,33 +37,16 @@ export async function prepareTopicGroups(
     if (!rows.every(row => row !== undefined)) continue;
     const fresh = rows.filter(({ id }) => !shown.has(id));
     if (!fresh.length) continue;
-    if (fresh.some(({ kind }) => kind === "skill" || ITEM_DETAIL_KINDS.has(kind))) featured.add(item.slug);
     members.forEach(id => shown.add(id));
     const group = element("details", "topic-related");
     group.dataset.passage = item.slug;
     const heading = t(chapter.label, chapter.label_en);
-    const summary = element("summary", undefined, t("同节词条", "In section") + " · " + fresh.length);
+    const summary = element("summary", undefined, t("同节词条", "In section"));
     summary.setAttribute("aria-label", heading + " · " + summary.textContent);
     const list = element("div", "topic-siblings");
     list.append(...fresh.map(({ row }) => row));
     group.append(summary, element("p", "muted", heading), list);
     groups.set(item.slug, group);
   }
-  const rank = ({ item }: Passage) => featured.has(item.slug) ? 0 : groups.has(item.slug) ? 1 : 2;
-  passages.sort((a, b) => rank(a) - rank(b));
   return groups;
-}
-
-// Open the saved disclosure before entry-topics-ready. The shared reader owns focus and scrolling.
-export function reopenTopic(
-  detail: EntryDetailResponse, link: HTMLAnchorElement, group?: HTMLDetailsElement, more?: HTMLDetailsElement,
-) {
-  const saved = window.history.state?.reading;
-  if (saved?.owner !== "eldenring" || saved.entity !== detail.entry.entity_id || saved.build !== detail.build_id
-    || !Number.isFinite(saved.y) || saved.passage !== link.dataset.passage || !saved.focus) return;
-  if (group && [...group.querySelectorAll<HTMLElement>(saved.preview ? "button[data-preview-id]" : "a[href]")]
-    .some(node => (saved.preview ? node.dataset.previewId : node.getAttribute("href")) === saved.focus)) {
-    group.open = true;
-  } else if (saved.preview || link.getAttribute("href") !== saved.focus) return;
-  if (more) more.open = true;
 }

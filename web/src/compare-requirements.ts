@@ -2,10 +2,10 @@ import { attributes as ATTRIBUTES, type Attribute } from "./api/weapon-matrix";
 import type { ApiClient } from "./api/client";
 import type { DetailStat, EntryDetailResponse } from "./api/types";
 import { readComparisonAttack } from "./compare-attack";
-import { isGuideDetail } from "./compare-basis";
-import { canonicalAffinity, firstStat, node, sectionByKind, type CompareGroup } from "./compare-fields";
+import { isGuideDetail, matchesSettings } from "./compare-basis";
+import { firstStat, node, sectionByKind, type CompareGroup } from "./compare-fields";
 import type { CompareSlot } from "./compare-state";
-import { button } from "./dom";
+import { button, statusElement } from "./dom";
 import { mechanicLabel } from "./entry-detail/entry-summary";
 import { t } from "./i18n";
 import { clearPlayerStats, readPlayerStats, savePlayerStats, type PlayerStats } from "./player-stats";
@@ -52,9 +52,7 @@ function thresholds(detail: EntryDetailResponse, slot: CompareSlot, kind: string
   const stats = section.data?.stats;
   if (!Array.isArray(stats) || !stats.length) return scores;
   const displayed = stats[0] as DetailStat;
-  if (!displayed || (displayed.context && displayed.context !== "shared" && displayed.context !== (slot.context ?? "pve"))
-      || (slot.upgrade !== undefined && displayed.upgrade_level !== slot.upgrade)
-      || (slot.affinity && (!displayed.affinity || canonicalAffinity(displayed.affinity) !== canonicalAffinity(slot.affinity)))) return scores;
+  if (!displayed || !matchesSettings(slot, displayed)) return scores;
   for (const key of ATTRIBUTES) {
     const value = readThreshold(displayed, key);
     // Multiple variants may be returned together. Use only the thresholds they agree on.
@@ -136,8 +134,7 @@ function playerPanel(inputs: ReadonlyMap<Attribute, HTMLInputElement>, apply: (v
   const panel = node("details", "requirement-player");
   const summary = node("summary", undefined, t("原版角色属性（本机）", "Base game · Local attributes"));
   const preview = node("small");
-  const status = node("small");
-  status.setAttribute("role", "status");
+  const status = statusElement("small");
   let scores: PlayerStats = {};
   const relevant = (saved: PlayerStats) => ATTRIBUTES.some(key => inputs.has(key) && saved[key] !== undefined);
   const load = button(t("载入属性", "Load stats"), () => {
@@ -154,15 +151,18 @@ function playerPanel(inputs: ReadonlyMap<Attribute, HTMLInputElement>, apply: (v
     else status.textContent = t("无法保存到本机", "Could not save");
   });
   const remove = button(t("清除本机属性", "Delete saved stats"), () => {
-    if (clearPlayerStats()) show(null, t("已清除本机属性，保留当前输入。", "Saved stats deleted. Inputs kept."));
-    else status.textContent = t("无法清除本机记录", "Could not delete saved stats");
+    if (clearPlayerStats()) {
+      summary.focus({ preventScroll: true });
+      show(null, t("已清除本机属性，保留当前输入。", "Saved stats deleted. Inputs kept."));
+    } else status.textContent = t("无法清除本机记录", "Could not delete saved stats");
   });
   function show(saved: PlayerStats | null, message = "") {
+    const focused = document.activeElement;
     preview.textContent = saved ? ATTRIBUTES.filter(key => saved[key] !== undefined)
       .map(key => label(key) + " " + saved[key]).join(" · ") : "";
     load.hidden = !saved || !relevant(saved);
     remove.hidden = !saved;
-    if ((load.hidden && document.activeElement === load) || (remove.hidden && document.activeElement === remove)) summary.focus();
+    if ((load.hidden && focused === load) || (remove.hidden && focused === remove)) summary.focus({ preventScroll: true });
     status.textContent = message;
   }
   show(null);
@@ -170,11 +170,11 @@ function playerPanel(inputs: ReadonlyMap<Attribute, HTMLInputElement>, apply: (v
   panel.append(summary, preview, load, save, remove, status);
   return {
     panel,
-    refresh() { if (panel.open) show(readPlayerStats()); },
-    update(current: PlayerStats, invalid: boolean) {
+    refresh() { if (panel.open) show(readPlayerStats(), status.textContent ?? ""); },
+    update(current: PlayerStats, invalid: boolean, edited: boolean) {
       scores = current;
       save.disabled = invalid || !Object.keys(current).length;
-      status.textContent = "";
+      if (edited) status.textContent = "";
     },
   };
 }
@@ -280,10 +280,10 @@ export function attributeChecker() {
         if (saved[key] !== undefined) values.set(key, String(saved[key]));
       }
       for (const [key, input] of inputs) input.value = values.get(key) ?? "";
-      update();
+      update(true);
     }
 
-    function update(): void {
+    function update(edited = false): void {
       const scores: PlayerStats = {};
       error.hidden = true;
       for (const [key, input] of inputs) {
@@ -294,7 +294,7 @@ export function attributeChecker() {
         if (invalid) error.hidden = false;
         if (!invalid && parsed !== undefined) scores[key] = parsed;
       }
-      player?.update(scores, !error.hidden);
+      player?.update(scores, !error.hidden, edited);
       const both = checkRequirements(rows, scores, "both");
       const met = both.exact && !both.minimum;
       output.replaceChildren(verdict(t("两侧共同需求", "Both entries"), "both", both));
@@ -305,7 +305,7 @@ export function attributeChecker() {
       estimate.replaceChildren();
       const table = error.hidden && attack?.render(scores, names);
       if (table) estimate.append(table);
-      else if (attack && [...inputs.keys()].some(key => !scores[key] || scores[key]! > 99)) {
+      else if (error.hidden && attack && [...inputs.keys()].some(key => !scores[key])) {
         estimate.append(node("small", undefined, "填入 1 至 99 的属性值并满足两侧需求后，可看单手攻击力和加点收益。"));
       }
     }
@@ -327,7 +327,7 @@ export function attributeChecker() {
       hint.id = id + "-" + attribute;
       input.oninput = () => {
         values.set(attribute, input.value);
-        update();
+        update(true);
       };
       inputs.set(attribute, input);
       field.append(node("span", undefined, label(attribute)), input, hint);
@@ -342,8 +342,16 @@ export function attributeChecker() {
     if (player) fields.append(player.panel);
     panel.replaceChildren(summary, intro, fields, error, output, estimate, clear);
     if (original && group === "weapon" && attackApi && rows.every(row => points(row.left) && points(row.right))) {
+      const retry = button("估算读取失败，重试", () => {
+        if (!retry.isConnected || !panel.open) return;
+        retry.remove();
+        request = undefined;
+        summary.focus({ preventScroll: true });
+        toggle();
+      }, "text-link");
       const toggle = () => {
         if (!panel.open) {
+          retry.remove();
           request?.abort();
           request = undefined;
           attack = undefined;
@@ -367,7 +375,9 @@ export function attributeChecker() {
           }
           player?.refresh();
           update();
-        }).catch(() => undefined);
+        }).catch(() => {
+          if (!signal.aborted && panel.open) clear.before(retry);
+        });
       };
       panel.ontoggle = toggle;
       if (panel.open) toggle();

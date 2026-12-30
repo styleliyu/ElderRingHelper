@@ -3,7 +3,7 @@ import { matchesQuery } from "./identity";
 import type { DatasetChoice, DatasetComparisonItem } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
 import { isGuideDataset, isNameOnlyCatalog } from "../dataset-selection";
-import { button, element } from "../dom";
+import { button, element, statusElement } from "../dom";
 import { detailHash, parseDetailState, serializeDetailState } from "../entry-detail/state";
 import { t } from "../i18n";
 import { datasetComparisonHash, datasetHref, selectionHref } from "../router";
@@ -46,7 +46,7 @@ export function mountDatasetComparison(container: HTMLElement, options: PageOpti
   if (!active.has(dataset)) {
     container.replaceChildren(createStatePanel({
       kind: "restricted", title: t("跨库对照未启用", "Version comparison is disabled"),
-      message: t("当前资料库不提供对照。", "Unavailable for this library."),
+      message: t("可在「对比」里手动选择两个同类词条。", "Choose two entries of the same type in Compare."),
       action: datasets.some(choice => choice.id === dataset && choice.available)
         ? entry
         : { label: t("浏览原版", "Browse the base game"), href: selectionHref("eldenring", [], "#/search") },
@@ -57,8 +57,7 @@ export function mountDatasetComparison(container: HTMLElement, options: PageOpti
   const actions = element("div", "versions-actions");
   const back = element("a", "text-link", entry.label);
   back.href = entry.href;
-  const copied = element("span");
-  copied.setAttribute("role", "status");
+  const copied = statusElement("span");
   const copy = button(t("复制对照链接", "Copy link"), async () => {
     const path = datasetHref(dataset, datasetComparisonHash(entityId, serializeDetailState(state)));
     try {

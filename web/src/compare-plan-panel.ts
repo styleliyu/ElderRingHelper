@@ -1,11 +1,13 @@
 import type { EntryDetailResponse } from "./api/types";
-import { affinityName, compareGroupForType, comparisonDatasetName, node, type CompareDatasetChoice } from "./compare-fields";
+import { affinityName, compareGroupForType, comparisonDatasetName, node, scopeLabel, type CompareDatasetChoice } from "./compare-fields";
 import {
-  PLAN_NAME_LIMIT, PLAN_PREFIX, planKey, planStatus, readComparisonPlans, readPlanDetails,
+  PLAN_NAME_LIMIT, PLAN_PREFIX, changedPlanMessage, planKey, planStatus, readComparisonPlans, readPlanDetails,
   removeComparisonPlan, writeComparisonPlan, type ComparisonPlan, type PlanCandidate,
 } from "./compare-plans";
 import type { CompareSlot } from "./compare-state";
 import { datasetReferenceLabel } from "./dataset-selection";
+import { button as quietButton, renderNow, statusElement } from "./dom";
+import { finishPicker, focusPicker } from "./entry-detail/workshop-picker";
 import { t } from "./i18n";
 import { readableEntryText } from "./saved-label";
 
@@ -19,10 +21,8 @@ interface PlanOptions {
 let sequence = 0;
 
 function button(action: string, label: string, click: () => void) {
-  const item = node("button", "button button--quiet", label);
-  item.type = "button";
+  const item = quietButton(label, click);
   item.dataset.action = action;
-  item.onclick = click;
   return item;
 }
 
@@ -34,7 +34,11 @@ function nameInput() {
   return name;
 }
 
-export function comparisonPlanPanel(options: PlanOptions) {
+function reveal(item: HTMLElement | null) {
+  item?.scrollIntoView?.({ block: "nearest" });
+}
+
+export function comparisonPlanPanel(options: PlanOptions, run = renderNow) {
   const panel = node("section", "compare-plans");
   panel.hidden = true;
   panel.id = "comparison-plans-" + ++sequence;
@@ -42,34 +46,37 @@ export function comparisonPlanPanel(options: PlanOptions) {
   const toggle = button("comparison-plans", t("本机方案", "Local plans"), () => open(Boolean(panel.hidden)));
   toggle.setAttribute("aria-controls", panel.id);
   toggle.setAttribute("aria-expanded", "false");
-  const help = node("p", "muted", t("方案只保存在此浏览器，打开时使用当前版本。",
-    "Saved in this browser only. Plans open with the current dataset versions."));
   const warning = node("p", "compare-plan-warning");
-  const status = node("p", "compare-plan-status");
-  status.setAttribute("role", "status");
+  const status = statusElement("p", "compare-plan-status");
   const create = node("form", "compare-plan-form");
   const name = nameInput();
   const submit = node("button", "button button--secondary", t("保存当前方案", "Save current plan"));
   submit.type = "submit";
   submit.dataset.action = "save-comparison";
   create.append(name, submit);
-  const hint = node("p", "muted compare-plan-hint");
+  const hint = statusElement("p", "muted compare-plan-hint");
   const list = node("ul", "compare-plan-list");
-  panel.append(help, warning, create, hint, status, list);
+  panel.append(warning, create, hint, status, list);
 
   let state = readComparisonPlans();
-  let pending: AbortController | undefined;
-  let editing: string | undefined;
+  let pending: { request: AbortController; plan: ComparisonPlan; row: HTMLElement } | undefined;
+  let editing: HTMLLIElement | undefined;
   let currentKey: string | undefined;
+  let draft = false;
+  name.oninput = () => { draft = true; };
+  const verified = new WeakMap<ComparisonPlan, string[]>();
 
-  function announce(message = "", error = false) {
+  function announce(message = "", error = false, row?: Element | null, immediate = true) {
+    if (row) row.append(status);
+    else list.before(status);
     status.textContent = message;
     status.classList.toggle("compare-plan-warning", error);
+    if (error && immediate && panel.contains(document.activeElement)) reveal(status);
   }
 
   function cancel() {
     if (!pending) return;
-    pending.abort();
+    pending.request.abort();
     pending = undefined;
     list.removeAttribute("aria-busy");
     announce();
@@ -82,9 +89,8 @@ export function comparisonPlanPanel(options: PlanOptions) {
     if (show) {
       announce();
       refresh();
-    } else {
-      toggle.focus({ preventScroll: true });
-    }
+      if (!create.hidden) reveal(create);
+    } else toggle.focus();
   }
 
   function nameTaken(value: string, except = "") {
@@ -107,8 +113,10 @@ export function comparisonPlanPanel(options: PlanOptions) {
     const key = candidate.plan && planKey(candidate.plan);
     const stored = key ? state.plans.get(key) : undefined;
     const updated = stored && candidate.plan && JSON.stringify(stored.sources) !== JSON.stringify(candidate.plan.sources);
+    if (stored && candidate.plan && !updated) verified.set(stored, candidate.settings);
     if (key !== currentKey) {
       name.value = stored?.name ?? (candidate.plan ? defaultName(candidate.plan.name) : "");
+      draft = false;
       currentKey = key;
     }
     create.hidden = !candidate.plan || state.blocked || Boolean(stored && !updated);
@@ -117,17 +125,18 @@ export function comparisonPlanPanel(options: PlanOptions) {
       'Already saved as “' + stored.name + '”.') : "");
   }
 
-  function save(plan: ComparisonPlan, title: string, previous?: ComparisonPlan): boolean {
-    const value = title.trim();
-    if (!value) { announce(t("请输入方案名称。", "Enter a plan name."), true); return false; }
-    if (nameTaken(value, previous && planKey(previous))) {
-      announce(t("已有同名方案，请换一个名称。", "This name is in use. Choose another."), true);
+  function save(plan: ComparisonPlan, input: HTMLInputElement, previous?: ComparisonPlan): boolean {
+    const value = input.value.trim();
+    const error = !value ? t("请输入方案名称。", "Enter a plan name.")
+      : nameTaken(value, previous && planKey(previous)) ? t("已有同名方案，请换一个名称。", "This name is in use. Choose another.")
+      : writeComparisonPlan({ ...plan, name: value }, previous);
+    if (error) {
+      input.focus();
+      announce(error, true, input.closest("li"));
       return false;
     }
-    const error = writeComparisonPlan({ ...plan, name: value }, previous);
-    if (error) { announce(error, true); return false; }
     refresh();
-    announce(t("已保存 · ", "Saved · ") + value);
+    announce(currentKey === planKey(plan) ? "" : t("已保存 · ", "Saved · ") + value);
     return true;
   }
 
@@ -137,69 +146,89 @@ export function comparisonPlanPanel(options: PlanOptions) {
     const candidate = options.describe();
     if (!candidate.plan) { describe(); return; }
     const existing = state.plans.get(planKey(candidate.plan));
-    if (save(candidate.plan, name.value, existing)) toggle.focus({ preventScroll: true });
+    if (save(candidate.plan, name, existing)) toggle.focus();
   };
 
-  async function restore(plan: ComparisonPlan): Promise<void> {
+  async function restore(plan: ComparisonPlan, row: HTMLElement): Promise<void> {
+    if (pending?.row === row) return;
     cancel();
     const request = new AbortController();
-    pending = request;
+    pending = { request, plan, row };
     list.setAttribute("aria-busy", "true");
-    announce(t("正在核对方案…", "Checking saved entries…"));
+    announce(t("正在核对方案…", "Checking saved entries…"), false, row);
+    const trigger = row.querySelector<HTMLElement>(":focus");
     const result = await readPlanDetails(plan, options.registry, slot => options.read(slot, request.signal));
-    if (request.signal.aborted) return;
-    pending = undefined;
-    list.removeAttribute("aria-busy");
-    if ("issue" in result) {
-      request.abort();
-      announce(result.issue + t(" 当前对比未改变。", " Your current comparison is unchanged."), true);
-      return;
+    run(() => { if (!request.signal.aborted) finishPicker(trigger, settle, reveal); });
+    function settle() {
+      pending = undefined;
+      list.removeAttribute("aria-busy");
+      if ("issue" in result) {
+        request.abort();
+        announce(result.issue + t(" 当前对比未改变。", " Your current comparison is unchanged."), true, row, false);
+        return row;
+      }
+      options.apply(result.plan, result.details);
+      if (currentKey === planKey(plan)) {
+        hint.textContent = "";
+        const info = row.querySelector(".compare-plan-info small");
+        if (info) info.textContent = caption(plan);
+      }
+      const lostSetup = plan.slots.some((slot, side) => slot.setup && !result.plan.slots[side]?.setup);
+      announce(lostSetup
+        ? t("已按当前版本载入，无法确认的工坊设置已移除。",
+          "Loaded current data. Workshop settings that could not be verified were removed.")
+        : result.changed
+        ? t("资料已更新，显示当前版本。", "The data changed. Showing the current version.")
+        : t("已载入 · ", "Loaded · ") + plan.name, false, row);
+      return row;
     }
-    options.apply(result.plan, result.details);
-    const lostSetup = plan.slots.some((slot, side) => slot.setup && !result.plan.slots[side]?.setup);
-    announce(lostSetup
-      ? t("已按当前版本载入，无法确认的工坊设置已移除。",
-        "Loaded current data. Workshop settings that could not be verified were removed.")
-      : result.changed
-      ? t("资料已更新，显示当前版本。", "The data changed. Showing the current version.")
-      : t("已载入 · ", "Loaded · ") + plan.name);
+  }
+
+  function endEdit() {
+    if (!editing) return;
+    const current = state.plans.get(editing.dataset.key!);
+    const replacement = current && planRow(current);
+    if (replacement) editing.replaceWith(replacement);
+    else editing.remove();
+    editing = undefined;
+    return replacement;
   }
 
   function edit(row: HTMLLIElement, plan: ComparisonPlan, deleting: boolean) {
     cancel();
     announce();
-    if (editing) {
-      const prior = [...list.children].find(item => (item as HTMLElement).dataset.key === editing);
-      const original = state.plans.get(editing);
-      if (original) prior?.replaceWith(planRow(original));
-    }
-    editing = planKey(plan);
+    endEdit();
+    editing = row;
     const form = node("form", "compare-plan-form");
     const field = nameInput();
     field.value = plan.name;
+    if (!deleting && draft && create.hidden && currentKey === row.dataset.key) {
+      field.value = name.value;
+      draft = false;
+    }
     if (deleting) form.append(node("span", undefined, t("删除「" + plan.name + "」？", 'Delete “' + plan.name + '”?')));
     else form.append(field);
     const confirm = node("button", "button button--secondary", deleting ? t("确认删除", "Delete plan") : t("确认", "Confirm"));
     confirm.type = "submit";
     confirm.dataset.action = deleting ? "confirm-delete" : "confirm-rename";
     const dismiss = () => {
-      editing = undefined;
-      const replacement = planRow(plan);
-      row.replaceWith(replacement);
-      replacement.querySelector<HTMLButtonElement>('[data-action="' + (deleting ? "delete-plan" : "rename-plan") + '"]')?.focus();
+      const action = deleting ? "delete-plan" : "rename-plan";
+      (endEdit()?.querySelector<HTMLButtonElement>('[data-action="' + action + '"]') ?? toggle).focus();
       announce();
     };
     const cancelEdit = button("cancel-edit", t("取消", "Cancel"), dismiss);
     form.append(confirm, cancelEdit);
     form.onsubmit = event => {
       event.preventDefault();
+      const index = [...list.children].indexOf(row);
       if (deleting) {
         const error = removeComparisonPlan(plan);
-        if (error) { announce(error, true); return; }
+        if (error) { announce(error, true, row); return; }
         refresh();
-        announce(t("已删除 · ", "Deleted · ") + plan.name);
-      } else if (!save(plan, field.value, plan)) return;
-      toggle.focus({ preventScroll: true });
+      } else if (!save(plan, field, plan)) return;
+      const next = list.children[index] ?? list.lastElementChild;
+      if (deleting) announce(t("已删除 · ", "Deleted · ") + plan.name, false, next);
+      (next?.querySelector<HTMLButtonElement>('[data-action="rename-plan"]') ?? toggle).focus();
     };
     form.onkeydown = event => {
       if (event.key !== "Escape" || event.isComposing) return;
@@ -212,12 +241,8 @@ export function comparisonPlanPanel(options: PlanOptions) {
     else { field.focus(); field.select(); }
   }
 
-  function planRow(plan: ComparisonPlan) {
-    const row = node("li", "compare-plan-row");
-    row.dataset.key = planKey(plan);
-    const state = planStatus(plan, options.registry);
-    const info = node("div", "compare-plan-info");
-    info.append(node("strong", undefined, plan.name));
+  function caption(plan: ComparisonPlan) {
+    const settings = verified.get(plan);
     const labels = plan.slots.map((slot, i) => {
       const choice = options.registry.get(slot.dataset);
       const group = compareGroupForType(slot.type);
@@ -227,20 +252,32 @@ export function comparisonPlanPanel(options: PlanOptions) {
         slot.label && !plan.name.includes(slot.label) ? readableEntryText(slot.label, slot.id) : "",
         slot.upgrade != null ? "+" + slot.upgrade : "",
         slot.affinity ? affinityName(slot.affinity) : "",
-        slot.setup?.ash ? t("战灰", "Ash of War") : "",
-        slot.setup?.coating ? t("附魔", "Enchantment") : "",
+        !settings && slot.setup?.ash ? t("战灰", "Ash of War") : "",
+        !settings && slot.setup?.coating ? t("附魔", "Enchantment") : "",
         !guide && group === "enemy" ? t("形态 ", "Variant ") + ((slot.phase ?? 0) + 1) : "",
-        !guide && group === "weapon" ? (slot.context === "shared" ? t("通用", "Shared") : slot.context === "pvp" ? "PvP" : "PvE") : "",
+        !guide && group === "weapon" ? scopeLabel(slot.context) : "",
         guide ? t("图鉴", "Curated") : "",
       ].filter(Boolean).join(" · ");
     });
-    info.append(node("small", "muted", labels.join(" ⇄ ")));
+    const append = (label: string, setup?: string) => setup && !plan.name.includes(setup) ? label + " · " + setup : label;
+    if (settings?.every(Boolean) && plan.slots[0].id === plan.slots[1].id && labels[0] === labels[1]) {
+      return settings.every(name => plan.name.includes(name)) ? labels[0]! : append(labels[0]!, settings.join(" ⇄ "));
+    }
+    return labels.map((label, i) => append(label, settings?.[i])).join(" ⇄ ");
+  }
+
+  function planRow(plan: ComparisonPlan) {
+    const row = node("li", "compare-plan-row");
+    row.dataset.key = planKey(plan);
+    const state = planStatus(plan, options.registry);
+    const info = node("div", "compare-plan-info");
+    info.append(node("strong", undefined, plan.name), node("small", "muted", caption(plan)));
     if (state.issue || state.changed) {
       info.append(node("small", "compare-plan-warning", state.issue || t("资料库版本已变化", "Dataset version changed")));
     }
     const actions = node("div", "compare-plan-actions");
     const load = button("load-plan", state.changed ? t("按当前版本载入", "Load current version") : t("载入", "Load"),
-      () => void restore(plan));
+      () => void restore(plan, row));
     load.disabled = Boolean(state.issue);
     const rename = button("rename-plan", t("改名", "Rename"), () => edit(row, plan, false));
     const remove = button("delete-plan", t("删除", "Delete"), () => edit(row, plan, true));
@@ -250,11 +287,15 @@ export function comparisonPlanPanel(options: PlanOptions) {
     return row;
   }
 
-  function refresh() {
-    cancel();
-    editing = undefined;
-    currentKey = undefined;
+  function refresh(sync = false) {
+    const active = sync ? panel.querySelector<HTMLElement>(":focus") : null;
+    const activeKey = active?.closest("li")?.dataset.key;
     state = readComparisonPlans();
+    const changed = pending && (pending.request.signal.aborted || state.blocked
+      || JSON.stringify(state.plans.get(pending.row.dataset.key!)) !== JSON.stringify(pending.plan));
+    if (!sync || changed) cancel();
+    if (!sync || panel.hidden) editing = undefined;
+    if (!sync || (create.hidden && !draft)) currentKey = undefined;
     if (panel.hidden) return;
     warning.textContent = state.blocked
       ? t("无法读取本机存储。请检查权限，或复制对比链接。", "Browser storage is blocked. Check permissions or copy the comparison link.")
@@ -262,14 +303,33 @@ export function comparisonPlanPanel(options: PlanOptions) {
         ? t("已跳过 " + state.invalid + " 条无效记录，原记录未覆盖。", "Skipped " + state.invalid + " invalid records without overwriting them.")
         : "";
     describe();
-    list.replaceChildren(...[...state.plans.values()].map(planRow));
+    const duplicate = create.hidden && create.contains(active);
+    let target = active;
+    list.replaceChildren(...[...state.plans].map(([key, plan]) => {
+      if (editing?.dataset.key === key) return editing;
+      if (pending?.row.dataset.key === key) return pending.row;
+      const row = planRow(plan);
+      const action = duplicate && key === currentKey ? "rename-plan" : key === activeKey && active?.dataset.action;
+      if (action) target = row.querySelector('[data-action="' + action + '"]');
+      return row;
+    }));
+    if (editing && !list.contains(editing)) list.prepend(editing);
+    if (changed) announce(changedPlanMessage(), true, target?.closest("li"), false);
+    if (active && !target?.isConnected) toggle.focus();
+    else if (duplicate) focusPicker(target);
+    else target?.focus({ preventScroll: true });
   }
 
   const storageChanged = (event: StorageEvent) => {
-    if (event.key === null || event.key.startsWith(PLAN_PREFIX)) refresh();
+    if (event.key !== null && !event.key.startsWith(PLAN_PREFIX)) return;
+    if (pending && (!event.key || event.key === pending.row.dataset.key)) pending.request.abort();
+    run(() => {
+      refresh(true);
+      if (editing && (!event.key || event.key === editing.dataset.key)) announce(changedPlanMessage(), true, editing, false);
+    });
   };
-  panel.onkeydown = event => {
-    if (event.key === "Escape" && !event.isComposing) {
+  toggle.onkeydown = panel.onkeydown = event => {
+    if (event.key === "Escape" && !event.isComposing && !panel.hidden) {
       event.preventDefault();
       open(false);
     }

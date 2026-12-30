@@ -31,13 +31,14 @@
 }
 .matrix-views { gap: .2rem; justify-content: start; }
 .matrix-heading strong { font-weight: 600; font-size: .95rem; }
-.matrix-heading .button, .matrix-views .button, .matrix-controls select {
+.matrix-heading .button, .matrix-views .button {
   width: auto;
   min-height: 2.3rem;
   max-width: 100%;
   font-size: .86rem;
   padding: .36rem .6rem;
 }
+.matrix-controls select.text-select { field-sizing: fixed; }
 .matrix-views .button[aria-pressed="true"] { background: var(--color-accent-soft); color: var(--color-accent-strong); }
 .matrix-scroll {
   position: relative;
@@ -92,21 +93,24 @@
 .matrix-chart circle { fill: var(--color-accent-strong); }
 .matrix-chart circle.is-current { stroke: var(--color-ink); stroke-width: 2; }
 .matrix-chart line { stroke: var(--color-line-strong); }
-.matrix-chart text { font: 15px var(--font-body, sans-serif); fill: var(--color-muted); }
+.matrix-chart text { font: clamp(15px, 36px - 3.6cqi, 26px) var(--font-body, sans-serif); fill: var(--color-muted); }
 .matrix-chart figcaption { font-size: .9rem; text-align: center; color: var(--color-accent-strong); }
 @container matrix (max-width: 36rem) {
   .matrix-scroll th, .matrix-scroll td { font-size: .84rem; padding-inline: .52rem; }
   .matrix-scroll tr > th:first-child { padding-inline: .45rem; }
-  .matrix-select { padding-inline-end: .55rem; }
-  .matrix-select, .matrix-pin { min-height: 2.55rem; }
-  .matrix-heading .button, .matrix-views .button, .matrix-controls select { padding-inline: .48rem; }
+  .matrix-select { padding-inline-end: .35rem; }
+  .matrix-select:lang(zh) { width: 4.6em; white-space: normal; word-break: keep-all; }
+  .matrix-pin { min-width: 2.5rem; }
+  .matrix-select, .matrix-pin { min-height: 2.55rem; vertical-align: middle; }
+  .matrix-heading .button, .matrix-views .button { padding-inline: .48rem; }
+  .matrix-controls select { flex-grow: 1; }
+}
+@media (min-height: 28rem) {
   .matrix-heading {
     padding-block: .3rem;
     position: sticky;
-    top: var(--entry-scroll-offset);
+    top: var(--entry-sticky-top);
     z-index: 4;
     background: var(--color-canvas-deep);
   }
-  .matrix-controls select { flex-grow: 1; }
-  .matrix-chart text { font-size: 18px; }
 }

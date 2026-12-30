@@ -83,7 +83,7 @@ function incomingLinks(section: HTMLElement, rows: Passage[]) {
     item.append(links);
     list.append(item);
   }
-  details.append(element("summary", "", "提到此人的其他支线 · " + groups.size), list);
+  details.append(element("summary", "", "提到此人的其他支线"), list);
   section.querySelector(".questline-stages")?.after(details);
 }
 

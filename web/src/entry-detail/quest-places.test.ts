@@ -185,11 +185,33 @@ describe("related quests on a location article", () => {
     await vi.waitFor(() => expect(view.attach).toHaveBeenCalledOnce());
     expect(document.querySelector('[role="status"]')?.textContent).not.toContain("never-return");
     const retry = document.querySelector("button")!;
+    retry.focus();
     retry.click();
+    expect(retry.ariaDisabled).toBe("true");
     retry.click();
     await vi.waitFor(() => expect(document.querySelectorAll(".quest-places__group")).toHaveLength(2));
+    expect(document.activeElement).toBe(document.querySelector(".quest-places__body a"));
     expect(view.api.questPlaces).toHaveBeenCalledTimes(2);
     expect(view.attach).toHaveBeenCalledOnce();
     expect(document.querySelector(".quest-places")?.hasAttribute("aria-busy")).toBe(false);
+  });
+
+  it("keeps a second failure actionable and respects focus moved during a retry", async () => {
+    const view = setup();
+    view.api.questPlaces.mockRejectedValueOnce(new Error()).mockRejectedValueOnce(new Error());
+    view.mount();
+    await vi.waitFor(() => expect(view.attach).toHaveBeenCalledOnce());
+    const first = document.querySelector("button")!;
+    first.focus();
+    first.click();
+    await vi.waitFor(() => expect(first.isConnected).toBe(false));
+    const retry = document.querySelector("button")!;
+    expect(document.activeElement).toBe(retry);
+    const other = document.createElement("button");
+    document.body.append(other);
+    retry.click();
+    other.focus();
+    await vi.waitFor(() => expect(document.querySelectorAll(".quest-places__group")).toHaveLength(2));
+    expect(document.activeElement).toBe(other);
   });
 });

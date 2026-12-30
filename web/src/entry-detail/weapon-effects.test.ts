@@ -1,11 +1,16 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ApiClient } from "../api/client";
 import type { EntryDetailResponse, SkillRecord } from "../api/types";
 import { attributes, matrixFields } from "../api/weapon-matrix";
+import { panelHistory, type PanelHistory } from "../entry-reading";
 import { setLocale } from "../i18n";
+import { loadoutAttack } from "../loadout-attack";
 import { entryHash } from "../router";
+import { handRequirements } from "../saved-loadout-requirements";
+import type { WorkshopDraft } from "../trial-return";
 import { mountEntryDetailPage } from "./page";
-import { mountWeaponEffects } from "./weapon-effects";
+import { mountWeaponEffects, readWorkshopConditions } from "./weapon-effects";
+import { workshopAttributes } from "./workshop-attributes";
 
 const axe = "er:weapon:14500000";
 const blade = "er:weapon:9060000";
@@ -48,13 +53,13 @@ function response(id = sword, affinity = "standard", level = 0, enabled = true) 
   };
 }
 
-function mount(owner = detail(), payload: unknown = response(), allowed = true, dataset = "eldenring") {
+function mount(owner = detail(), payload: unknown = response(), allowed = true, dataset = "eldenring", views?: PanelHistory) {
   const root = document.createElement("div");
   root.innerHTML = '<section data-section-kind="weapon"><div class="mechanic-list"></div><div class="mechanic-links"></div></section>';
   const api = new ApiClient({ datasetId: dataset });
   const read = vi.spyOn(api, "weaponEffects").mockResolvedValue(payload);
   const abort = new AbortController();
-  const controller = mountWeaponEffects(root, { api, signal: abort.signal, detail: owner,
+  const controller = mountWeaponEffects(root, { api, signal: abort.signal, detail: owner, views,
     matrixAvailable: Promise.resolve(allowed), linksAvailable: Promise.resolve(true) });
   const area = () => root.querySelector<HTMLElement>(".weapon-effects");
   return { root, area, controller, api, read, abort };
@@ -63,10 +68,210 @@ function mount(owner = detail(), payload: unknown = response(), allowed = true, 
 afterEach(() => { vi.restoreAllMocks(); setLocale("zh", false); });
 
 describe("weapon effects within the recorded configuration", () => {
+  it("shares a verified comparison row only until the next explicit check or source change", async () => {
+    const api = new ApiClient({ datasetId: "eldenring" });
+    const abort = new AbortController();
+    const entry = detail();
+    const payload = response();
+    const read = vi.spyOn(api, "weaponEffects").mockResolvedValue(payload);
+    const compare = (reuse: boolean) => readWorkshopConditions(api, entry, abort.signal, reuse);
+    expect((await compare(false))?.row).toBe(payload.conditions);
+    expect((await compare(true))?.row).toBe(payload.conditions);
+    expect(read).toHaveBeenCalledTimes(1);
+    await readWorkshopConditions(api, entry, abort.signal);
+    expect(read).toHaveBeenCalledTimes(2);
+    read.mockRejectedValueOnce(new Error("offline"));
+    await expect(compare(false)).rejects.toThrow("offline");
+    expect((await compare(true))?.row).toBe(payload.conditions);
+    expect(read).toHaveBeenCalledTimes(4);
+    entry.build_id = "new";
+    expect(await compare(true)).toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(5);
+    entry.build_id = "build";
+    expect((await compare(true))?.row).toBe(payload.conditions);
+    payload.conditions.source_revision = text.revision;
+    expect(await compare(true)).toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(7);
+    abort.abort();
+    expect(await compare(true)).toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(7);
+  });
+
+  it("retries only an interrupted loadout hand and keeps unavailable scaling distinct", async () => {
+    const api = new ApiClient({ datasetId: "eldenring" });
+    const abort = new AbortController();
+    const { panel, update } = loadoutAttack(api, "build", abort.signal, () => true);
+    document.body.append(panel);
+    onTestFinished(() => { abort.abort(); panel.remove(); });
+    const hands = [sword, blade].map(id => {
+      const entry = detail(id);
+      const hand = handRequirements(entry, entry.sections[0]!)!;
+      return { hand, slot: id, name: id, edition: JSON.stringify(["build", "source"]) };
+    });
+    let fail = true;
+    const read = vi.spyOn(api, "weaponEffects").mockImplementation(async id => {
+      if (id === blade && fail) throw new Error("offline");
+      return response(id);
+    });
+    panel.open = true;
+    update({ hands, effects: { attributes: {} } }, undefined, { strength: 30 });
+    await vi.waitFor(() => expect(panel.textContent).toContain("读取失败"));
+    expect(panel.textContent).toContain("暂无估算");
+    fail = false;
+    panel.querySelector("button")!.click();
+    await vi.waitFor(() => expect(panel.textContent?.match(/暂无估算/g)).toHaveLength(2));
+    expect(read.mock.calls.map(([id]) => id)).toEqual([sword, blade, blade]);
+    expect(panel.querySelector("button")).toBeNull();
+    expect(document.activeElement).toBe(panel.querySelector("summary"));
+  });
+
+  it("同一把武器换装只重复配置，保留两条完整链接并区分未附魔数值", async () => {
+    const api = new ApiClient({ datasetId: "eldenring" });
+    vi.spyOn(api, "weaponEffects").mockImplementation(async (id, affinity, level) => response(id, affinity, level));
+    const abort = new AbortController();
+    const { panel, update } = loadoutAttack(api, "build", abort.signal, () => true);
+    document.body.append(panel);
+    onTestFinished(() => { abort.abort(); panel.remove(); });
+    const gear = (affinity: string, level: number) => {
+      const article = detail(sword, affinity, level);
+      const hand = handRequirements(article, article.sections[0]!)!;
+      hand.plan = { ...hand.config, build: "build", ash: "", coating: grease.id };
+      const equipped = { hand, slot: "右手 1", name: "混种大剑", edition: JSON.stringify(["build", "source"]) };
+      return { hands: [equipped], effects: { attributes: {} } };
+    };
+    panel.open = true;
+    update(gear("keen", 18), gear("heavy", 12), { strength: 30 });
+    await vi.waitFor(() => expect(panel.textContent).toContain("未附魔攻击力"));
+    expect(panel.textContent).not.toContain("默认不附魔");
+    const links = panel.querySelectorAll<HTMLAnchorElement>("tbody th a");
+    expect(links).toHaveLength(2);
+    expect(links[0]?.textContent).toBe("混种大剑 · 锋利 +18");
+    expect(links[1]?.textContent).toContain("厚重 +12");
+    expect(links[1]?.textContent).not.toContain("混种大剑");
+    expect(links[1]?.getAttribute("aria-label")).toBe("混种大剑 · 厚重 +12");
+    for (const [index, link] of links.entries()) {
+      const query = new URLSearchParams(link.hash.split("?")[1]);
+      expect(query.get("upgrade")).toBe(index ? "12" : "18");
+      expect(query.get("affinity")).toBe(index ? "heavy" : "keen");
+      expect(query.get("coating")).toBe(grease.id);
+      expect(query.get("anchor")).toBe("section-weapon");
+    }
+  });
+
+  it("首次读取中展示状态，迟到的战灰与附魔控件不会挤走正在输入的属性", async () => {
+    let finish!: (value: unknown) => void;
+    const { root, area } = mount(detail(), new Promise(resolve => { finish = resolve; }));
+    document.body.append(root);
+    onTestFinished(() => root.remove());
+    root.querySelector("section")!.insertAdjacentHTML("afterbegin",
+      '<details class="weapon-workshop" open><div class="stat-toolbar"></div><details class="workshop-more" open><input></details></details>');
+    const field = root.querySelector("input")!;
+    const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    vi.spyOn(field, "getBoundingClientRect").mockImplementation(() =>
+      new DOMRect(0, root.querySelector(".coating-picker") ? 616 : 400, 44, 48));
+    await vi.waitFor(() => expect(area()?.getAttribute("aria-busy")).toBe("true"));
+    expect(area()?.textContent).toContain("正在核对武器配置");
+    field.focus();
+    finish(response());
+    await vi.waitFor(() => expect(area()?.dataset.enchant).toBe("allowed"));
+    expect(area()?.hasAttribute("aria-busy")).toBe(false);
+    expect(document.activeElement).toBe(field);
+    expect(scroll).toHaveBeenCalledWith({ top: 216, behavior: "instant" });
+  });
+
+  it("返回工坊恢复未保存的点数和双手状态，收起面板与不支持双手时同步更新草稿", async () => {
+    const panel = document.createElement("div");
+    panel.innerHTML = '<div class="stat-toolbar"></div>';
+    document.body.append(panel);
+    onTestFinished(() => panel.remove());
+    const initial = { context: "shared" as const, game_version: version, requirements: { strength: 16, dexterity: 10 } };
+    const preview = vi.fn();
+    let memory: WorkshopDraft | undefined;
+    const restore = () => workshopAttributes(panel, initial, preview, undefined, undefined, memory, draft => { memory = draft; });
+    const saved = JSON.stringify(localStorage);
+    const first = restore();
+    first.setRequirements([], undefined, true);
+    first.editor.open = true;
+    const fields = first.editor.querySelectorAll<HTMLInputElement>(".workshop-stats input");
+    for (const [index, value] of ["24", "14"].entries()) {
+      fields[index]!.value = value;
+      fields[index]!.dispatchEvent(new Event("input"));
+    }
+    first.editor.querySelector<HTMLInputElement>(".workshop-grip input")!.click();
+    expect(memory).toMatchObject({ twoHanded: true, open: true });
+    expect(preview).toHaveBeenLastCalledWith({ strength: 24, dexterity: 14 }, true);
+    first.editor.remove();
+    const second = restore();
+    expect(second.editor.open).toBe(true);
+    expect(second.capture().twoHanded).toBe(true);
+    second.setRequirements([], undefined, true);
+    expect(second.read()).toEqual({ strength: 24, dexterity: 14 });
+    second.editor.open = false;
+    await vi.waitFor(() => expect(memory?.open).toBe(false));
+    second.setRequirements([], undefined, false);
+    expect(memory?.twoHanded).toBe(false);
+    expect(JSON.stringify(localStorage)).toBe(saved);
+  });
+
+  it("补足需求后焦点落到第一个实际改动的属性，并保留已满足的点数", () => {
+    const panel = document.createElement("div");
+    panel.innerHTML = '<div class="stat-toolbar"></div>';
+    document.body.append(panel);
+    onTestFinished(() => panel.remove());
+    const initial = { context: "shared" as const, game_version: version, requirements: { strength: 16, dexterity: 10 } };
+    const player = workshopAttributes(panel, initial, undefined, undefined, undefined,
+      { kind: "workshop", fields: ["24", " ", "", "", ""], open: true, equipped: false, twoHanded: false });
+    const fill = player.editor.querySelector<HTMLButtonElement>(".workshop-stats__actions button")!;
+    fill.focus();
+    fill.click();
+    expect(fill.hidden).toBe(true);
+    expect(player.read()).toEqual({ strength: 24, dexterity: 10 });
+    expect(document.activeElement).toBe(player.editor.querySelectorAll(".workshop-stats input")[1]);
+  });
+
+  const tool = "er:weapon:33000000";
+  const spell = { ...scholar, spell_cost: { requirements: { intelligence: 12, faith: 0, arcane: 0 }, fp: 25, slots: 1 },
+    spell_bonus: { field: "magic", amount: 75, attribute: "intelligence" } };
+  function staffEffects(level: number) {
+    const staff = response(tool, "standard", level, false);
+    Object.assign(staff.conditions, { sorcery: true, casting_spells: [spell],
+      spell_scaling: { attributes: ["intelligence"], curve: Array.from({ length: 99 }, (_, i) => i / 98) } });
+    return staff;
+  }
+
+  it("强化触媒后保持附魔法术展开，重新计算补正", async () => {
+    const staff = (level: number) => {
+      const value = detail(tool, "standard", level);
+      const requirements = Object.fromEntries(attributes.map(key => [key, 0]));
+      Object.assign((value.sections[0]!.data!.stats as object[])[0]!, {
+        requirements, scaling_coefficients: { ...requirements, intelligence: .5 + level / 10 },
+      });
+      return value;
+    };
+    const { root, controller, read } = mount(staff(0), staffEffects(0));
+    root.querySelector("section")!.insertAdjacentHTML("afterbegin",
+      '<details class="weapon-workshop" open><div class="stat-toolbar"></div><details class="workshop-attributes" open></details></details>');
+    controller!.setPlayer({ intelligence: 99 });
+    await vi.waitFor(() => expect(root.querySelector(".casting-summary strong")?.textContent).toBe("150"));
+    const list = () => root.querySelector<HTMLDetailsElement>(".casting-spells")!;
+    const editor = root.querySelector<HTMLDetailsElement>(".workshop-attributes")!;
+    expect(list().querySelector("summary")?.textContent).toBe("给右手武器附魔");
+    list().open = true;
+    controller!.suspend();
+    expect(editor.inert).toBe(true);
+    expect(list().parentElement!.inert).toBe(true);
+    expect(list().open).toBe(true);
+    read.mockResolvedValueOnce(staffEffects(1));
+    await controller!.update(staff(1));
+    expect(editor.inert).toBe(false);
+    expect(list().open).toBe(true);
+    expect(root.querySelector(".casting-summary strong")?.textContent).toBe("160");
+    list().open = false;
+    await controller!.update(staff(0));
+    expect(list().open).toBe(false);
+  });
+
   it("keeps elemental scaling out of the base weapon until a matching catalyst and sufficient stats are selected", async () => {
-    const tool = "er:weapon:33000000";
-    const spell = { ...scholar, spell_cost: { requirements: { intelligence: 12, faith: 0, arcane: 0 }, fp: 25, slots: 1 },
-      spell_bonus: { field: "magic", amount: 75, attribute: "intelligence" } };
     const zeros = (fields: readonly string[]) => Object.fromEntries(fields.map(key => [key, 0]));
     const requirements = zeros(attributes);
     const attack_power = { ...zeros(matrixFields.attack_power), physical: 100 };
@@ -76,34 +281,48 @@ describe("weapon effects within the recorded configuration", () => {
     Object.assign((left.sections[0]!.data!.stats as object[])[0]!, { requirements, scaling_coefficients });
     const payload = response();
     payload.conditions.links = [spell];
-    const { root, api, controller } = mount(right, payload);
+    const previous = { url: location.href, state: history.state };
+    onTestFinished(() => history.replaceState(previous.state, "", previous.url));
+    history.replaceState({}, "", entryHash(sword));
+    const views = panelHistory(document.body, "eldenring", right.build_id, sword, history, location);
+    const { root, api, controller, abort } = mount(right, payload, true, "eldenring", views);
+    document.body.append(root);
+    onTestFinished(() => root.remove());
     root.querySelector("section")!.insertAdjacentHTML("afterbegin",
       '<details class="weapon-workshop" open><div class="stat-toolbar"></div></details>');
     const local = new ApiClient({ datasetId: "eldenring" });
     vi.spyOn(api, "localReader").mockReturnValue(local);
-    vi.spyOn(local, "catalog").mockResolvedValue({ build_id: "build", offset: 0, limit: 50, total: 1,
+    vi.spyOn(local, "catalog").mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ build_id: "build", offset: 0, limit: 50, total: 1,
       items: [{ type: "weapon", types: ["weapon"], id: tool, name: left.entry.name_zh, name_en: left.entry.name_en }] });
-    vi.spyOn(local, "weaponMatrix").mockResolvedValue({
+    const matrix = vi.spyOn(local, "weaponMatrix").mockRejectedValueOnce(new Error("offline")).mockResolvedValue({
       game_version: version, build_id: "build", entity_id: tool, dataset_id: "eldenring", context: "shared",
-      availability: "available", affinities: ["standard"], upgrade_levels: [0],
-      rows: [{ member_id: tool, fact_id: "matrix:" + "a".repeat(64), applicability: "recorded",
-        affinity: "standard", upgrade_level: 0, attack_power, requirements, scaling_coefficients,
+      availability: "available", affinities: ["standard"], upgrade_levels: [0, 1],
+      rows: [0, 1].map(level => ({ member_id: tool, fact_id: "matrix:" + String(level).padStart(64, "a"), applicability: "recorded" as const,
+        affinity: "standard", upgrade_level: level, attack_power, requirements,
+        scaling_coefficients: { ...scaling_coefficients, intelligence: .5 + level / 10 },
         scaling_grades: Object.fromEntries(attributes.map(key => [key, "-"])),
-        status_buildup: zeros(matrixFields.status_buildup), not_applicable_fields: [] }],
+        status_buildup: zeros(matrixFields.status_buildup), not_applicable_fields: [] })),
     });
-    vi.spyOn(local, "entryDetail").mockResolvedValue(left);
-    const staff = response(tool, "standard", 0, false);
-    Object.assign(staff.conditions, { sorcery: true, casting_spells: [spell],
-      spell_scaling: { attributes: ["intelligence"], curve: Array.from({ length: 99 }, (_, i) => i / 98) } });
-    vi.spyOn(local, "weaponEffects").mockResolvedValue(staff);
+    const read = vi.spyOn(local, "entryDetail").mockResolvedValue(left);
+    const effects = vi.spyOn(local, "weaponEffects").mockResolvedValue(staffEffects(0));
     const select = () => root.querySelector<HTMLSelectElement>(".workshop-catalyst select")!;
     const coated = () => root.querySelector(".detail-stat.coated dd")?.textContent;
     await vi.waitFor(() => expect(root.querySelector(".coating-picker")).toBeTruthy());
     root.querySelector<HTMLButtonElement>('.coating-option[value="er:goods:4460"]')!.click();
+    const retry = async () => {
+      const action = () => root.querySelector<HTMLButtonElement>(".workshop-catalyst__result button")!;
+      await vi.waitFor(() => expect(action()).toBeTruthy());
+      action().focus();
+      action().click();
+    };
+    await retry();
+    expect(document.activeElement).toBe(root.querySelector(".coating-picker > summary"));
     await vi.waitFor(() => expect(select().options).toHaveLength(2));
     expect(coated()).toBeUndefined();
     select().value = tool;
     select().dispatchEvent(new Event("change"));
+    await retry();
+    expect(document.activeElement).toBe(select());
     await vi.waitFor(() => expect(root.querySelector(".workshop-catalyst__result")?.textContent).toContain("智力需 12"));
     expect(coated()).toBeUndefined();
     controller!.setPlayer({ intelligence: 99 });
@@ -112,9 +331,37 @@ describe("weapon effects within the recorded configuration", () => {
     controller!.setPlayer({ intelligence: 11 });
     expect(coated()).toBeUndefined();
     controller!.setPlayer({ intelligence: 99 });
+    const upgraded = detail(tool, "standard", 1);
+    Object.assign((upgraded.sections[0]!.data!.stats as object[])[0]!, {
+      requirements, scaling_coefficients: { ...scaling_coefficients, intelligence: .6 },
+    });
+    read.mockResolvedValue(upgraded);
+    effects.mockResolvedValue(staffEffects(1));
+    const level = () => root.querySelector<HTMLSelectElement>(".workshop-catalyst select:last-of-type")!;
+    level().value = "1";
+    level().dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(coated()).toBe("120"));
+    matrix.mockRejectedValueOnce(new Error("offline"));
+    await controller!.update(right);
+    await retry();
+    await vi.waitFor(() => expect(coated()).toBe("120"));
+    expect(level().value).toBe("1");
+    expect(views.read("catalysts")).toEqual({ sorcery: { id: tool, level: 1 } });
+    expect(panelHistory(document.body, "eldenring", "other", sword, history, location).read("catalysts")).toBeUndefined();
+    abort.abort();
+    root.querySelector("section")!.innerHTML = '<details class="weapon-workshop" open><div class="stat-toolbar"></div></details><div class="mechanic-list"></div>';
+    const returning = new AbortController();
+    onTestFinished(() => returning.abort());
+    const restored = mountWeaponEffects(root, { api, signal: returning.signal, detail: right, views,
+      matrixAvailable: Promise.resolve(true), linksAvailable: Promise.resolve(true) });
+    restored!.setPlayer({ intelligence: 99 });
+    await vi.waitFor(() => expect(coated()).toBe("120"));
+    expect(select().value).toBe(tool);
+    expect(level().value).toBe("1");
     select().value = "";
     select().dispatchEvent(new Event("change"));
     expect(coated()).toBeUndefined();
+    expect(views.read("catalysts")).toEqual({});
   });
 
   it("tracks the live affinity and level controls through the client and restores effects only for confirmed stats", async () => {

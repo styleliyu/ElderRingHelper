@@ -3,6 +3,7 @@ import { ApiClient } from "../api/client";
 import type { Collection, CollectionAcquisitions } from "../api/wiki-topics";
 import { setLocale } from "../i18n";
 import { mountTopic, type TopicOptions, type TopicView } from "./page";
+import { mountCollectionJournal } from "./collection-journal";
 
 const edition = { dataset_id: "eldenring", build_id: "build-1" } as const;
 const first = "er:weapon:3", second = "er:weapon:5";
@@ -80,6 +81,60 @@ it("uses the article width immediately and shows its title and lead before the r
   expect(page.hasAttribute("aria-busy")).toBe(false);
   expect(page.querySelector(".collection-lead")).toBe(lead);
   expect(page.querySelectorAll(".collection-item")).toHaveLength(2);
+});
+
+it.each(["resume", "edit", "leave"])("keeps a slow acquisition lookup separate from reading (%s)", async action => {
+  const key = "elden-rag:collection-progress:v1:" + JSON.stringify(["eldenring", edition.build_id, series.slug, first]);
+  vi.useFakeTimers();
+  try {
+    const { start, routes, library } = setup("set=" + series.slug, {
+      read: () => ({
+        id: "collections", selected: series.slug, build: edition.build_id, focus: first + "/get", y: 0, offset: 0,
+        filter: { group: "", term: "", uncheckedOnly: false },
+      }),
+    });
+    library.mockResolvedValue({ ...edition, items: [{ ...series, chapters: [
+      { ...chapter, entries: [first] }, { ...chapter, label: "村庄", entries: [second] },
+    ] }] });
+    let release!: (value: CollectionAcquisitions) => void;
+    routes.mockImplementation(() => new Promise(resolve => { release = resolve; }));
+    start();
+    await vi.advanceTimersByTimeAsync(800);
+    const article = document.querySelector(".topic-article")!;
+    expect(document.activeElement).toBe(article);
+    expect(document.querySelectorAll(".collection-item")).toHaveLength(2);
+    expect(document.body.textContent).not.toContain("获取方式未知");
+    expect(document.querySelector("[data-acquisition-id]")).toBeNull();
+    const input = document.querySelector<HTMLInputElement>(".chapter-filter input")!;
+    const check = document.querySelector<HTMLInputElement>(".collection-progress__check input")!;
+    if (action === "edit") {
+      check.click();
+      input.focus();
+      input.value = "亚坛高原";
+      input.dispatchEvent(new Event("input"));
+      expect(document.body.textContent).not.toContain("没有匹配的词条");
+    }
+    if (action === "leave") dispose?.();
+    release(clues);
+    await vi.advanceTimersByTimeAsync(0);
+    const route = document.querySelector("[data-acquisition-id]");
+    if (action === "leave") {
+      expect(route).toBeNull();
+      return;
+    }
+    expect(document.querySelector(".topic-article")).toBe(article);
+    expect(route?.textContent).toBe("获取");
+    expect(document.activeElement).toBe(action === "edit" ? input : route);
+    if (action === "edit") {
+      expect(input.value).toBe("亚坛高原");
+      expect(document.querySelector(".collection-progress__check input")).toBe(check);
+      expect(check.checked).toBe(true);
+      expect(document.querySelectorAll(".collection-item:not([hidden])")).toHaveLength(1);
+    }
+  } finally {
+    vi.useRealTimers();
+    localStorage.removeItem(key);
+  }
 });
 
 it("uses the preceding home page for the return arrow and keeps independent links navigable", async () => {
@@ -231,6 +286,14 @@ it.each(["zh", "en"] as const)("keeps chapter, item and DLC filters on return an
   const recipe = document.querySelector<HTMLAnchorElement>("[data-acquisition-id]")!;
   expect(recipe.textContent).toBe(locale === "zh" ? "制作" : "Craft");
   expect(new URLSearchParams(recipe.hash.split("?")[1]).get("record")).toBe("p10-crafting:er:recipe:123");
+  find().value = "duan gong";
+  find().dispatchEvent(new InputEvent("input", { isComposing: true }));
+  expect(chapters()).toHaveLength(2);
+  find().value = "短弓";
+  find().dispatchEvent(new CompositionEvent("compositionend"));
+  expect(chapters()).toHaveLength(1);
+  find().value = "";
+  find().dispatchEvent(new Event("input"));
   kind().value = "ammo";
   kind().dispatchEvent(new Event("change"));
   expect(chapters()).toHaveLength(1);
@@ -273,6 +336,131 @@ it("keeps English topic actions, reading leads and scope without numeric caption
     "#/topic/collections?set=stars", "#/topic/remembrances", "#/topic/collections?set=legendary-armaments", "#/topic/quest-choices",
   ]);
   expect(document.querySelector(".collection-content")?.textContent).not.toMatch(/\d/);
+});
+
+it.each([false, true])("resumes the local checklist and its unchecked filter on article return (%s)", async only => {
+  const query = "set=legendary-armaments";
+  const { start, write } = setup(query);
+  const panel = () => document.querySelector<HTMLDetailsElement>(".collection-progress")!;
+  const filter = () => document.querySelector<HTMLInputElement>(".collection-progress__filter input")!;
+  const checks = () => document.querySelectorAll<HTMLInputElement>(".collection-progress__check input");
+  const list = () => document.querySelectorAll(".collection-item:not([hidden])");
+  const key = "elden-rag:collection-progress:v1:" + JSON.stringify(["eldenring", edition.build_id, series.slug, first]);
+  try {
+    start();
+    await ready();
+    panel().open = true;
+    await vi.waitFor(() => expect(checks()).toHaveLength(2));
+    checks()[0]!.click();
+    if (only) filter().click();
+    expect(list()).toHaveLength(only ? 1 : 2);
+    list()[list().length - 1]!.querySelector("a")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    const [view, hash] = write.mock.lastCall!;
+    expect(hash).toBe("#/topic/collections?" + query);
+    dispose?.();
+    setup(query, { read: () => view }).start();
+    await ready();
+    expect(panel().open).toBe(true);
+    expect(filter().checked).toBe(only);
+    expect(checks()[0]!.checked).toBe(true);
+    expect(list()).toHaveLength(only ? 1 : 2);
+    expect(document.activeElement).toBe(document.querySelectorAll(".topic-article")[1]);
+    panel().open = false;
+    await vi.waitFor(() => expect(checks()).toHaveLength(0));
+    expect(list()).toHaveLength(2);
+    dispose?.();
+    setup(query, { read: () => ({ ...view, build: "previous" }) }).start();
+    await ready();
+    expect(panel().open).toBe(false);
+    expect(list()).toHaveLength(2);
+    dispose?.();
+    setup(query, { readingOnly: true, read: () => view }).start();
+    await ready();
+    expect(panel()).toBeNull();
+    expect(list()).toHaveLength(2);
+  } finally {
+    localStorage.removeItem(key);
+  }
+});
+
+it.each(["#/saved", "#/home"])("exposes the next checkbox on a resume link from %s", async from => {
+  const key = "elden-rag:collection-progress:v1:" + JSON.stringify(["eldenring", edition.build_id, series.slug, first]);
+  localStorage.setItem(key, "1");
+  try {
+    const { start } = setup("set=" + series.slug + "&pick=" + second, { from });
+    start();
+    await ready();
+    expect(document.querySelector<HTMLDetailsElement>(".collection-progress")?.open).toBe(true);
+    expect(document.querySelectorAll(".collection-progress__check input")).toHaveLength(2);
+    expect(document.activeElement).toBe(document.querySelectorAll(".topic-article")[1]);
+    expect(document.querySelector<HTMLAnchorElement>(".topic-home")?.hash).toBe(from);
+  } finally {
+    localStorage.removeItem(key);
+  }
+});
+
+it("returns to a checklist in Saved even if checking another item changed its next entry", async () => {
+  const key = (id: string) => "elden-rag:collection-progress:v1:" + JSON.stringify(["eldenring", edition.build_id, series.slug, id]);
+  const old = history.state;
+  const { api } = setup("");
+  const book = { id: "eldenring", available: true, label: "原版", capabilities: { wiki_topics: true } };
+  vi.spyOn(api, "wikiDirectory").mockResolvedValue({ ...edition, items: [series], names: { [second]: "刀" } });
+  const scroll = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+  const mount = async () => {
+    const controller = new AbortController();
+    dispose = () => controller.abort();
+    await mountCollectionJournal(document.body, api, book, edition.build_id, controller.signal);
+  };
+  try {
+    history.replaceState({ savedView: { key: "old", keyword: "保留" } }, "");
+    localStorage.setItem(key(first), "1");
+    await mount();
+    const panel = () => document.querySelector<HTMLDetailsElement>(".collection-journal")!;
+    const link = () => document.querySelector<HTMLAnchorElement>(".collection-journal__link")!;
+    panel().open = true;
+    expect(link().textContent).toContain("首个未勾 · 刀");
+    link().querySelector("strong")!.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+    expect(history.state.savedView.key).toBe("old");
+    link().querySelector("strong")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(history.state.savedView.keyword).toBe("保留");
+    expect(history.state.savedView.key).toBeUndefined();
+    dispose?.();
+    localStorage.setItem(key(second), "1");
+    await mount();
+    await vi.waitFor(() => expect(document.activeElement).toBe(link()));
+    expect(panel().open).toBe(true);
+    expect(link().textContent).toContain("已全部勾选");
+    expect(scroll).toHaveBeenCalledTimes(1);
+  } finally {
+    localStorage.removeItem(key(first));
+    localStorage.removeItem(key(second));
+    history.replaceState(old, "");
+  }
+});
+
+it.each(["wheel", "missing", "edition"])("leaves the Saved checklist closed after a stale return (%s)", async reason => {
+  const key = "elden-rag:collection-progress:v1:" + JSON.stringify(["eldenring", edition.build_id, series.slug, first]);
+  const old = history.state;
+  const { api } = setup("");
+  const book = { id: "eldenring", available: true, label: "原版", capabilities: { wiki_topics: true } };
+  vi.spyOn(api, "wikiDirectory").mockResolvedValue({ ...edition, items: [series], names: {} });
+  const controller = new AbortController();
+  try {
+    localStorage.setItem(key, "1");
+    const build = reason === "edition" ? "old" : edition.build_id;
+    const slug = reason === "missing" ? theme.slug : series.slug;
+    history.replaceState({ collectionJournal: { build, slug, top: 80 } }, "");
+    const mount = mountCollectionJournal(document.body, api, book, edition.build_id, controller.signal);
+    if (reason === "wheel") window.dispatchEvent(new Event("wheel"));
+    await mount;
+    expect(document.querySelector<HTMLDetailsElement>(".collection-journal")?.open).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+    expect(history.state.collectionJournal).toBeUndefined();
+  } finally {
+    controller.abort();
+    localStorage.removeItem(key);
+    history.replaceState(old, "");
+  }
 });
 
 it("shows both public reading groups without private indexes or tools", async () => {
@@ -647,6 +835,16 @@ it("keeps the list readable when only the acquisition projection is unavailable"
   expect(document.querySelectorAll(".collection-item")).toHaveLength(2);
   expect(document.querySelector("[data-acquisition-id]")).toBeNull();
   expect(document.body.textContent).not.toMatch(/获取方式待补|获取方式未知/);
+  const row = document.querySelector(".collection-item");
+  const retry = document.querySelector<HTMLButtonElement>(".topic-retry")!;
+  expect(retry.textContent).toBe("重试获取方式");
+  retry.focus();
+  retry.click();
+  retry.click();
+  await vi.waitFor(() => expect(document.querySelector("[data-acquisition-id]")).toBeTruthy());
+  expect(routes).toHaveBeenCalledTimes(2);
+  expect(document.querySelector(".collection-item")).toBe(row);
+  expect(document.activeElement).toBe(row?.querySelector(".topic-article"));
 });
 
 it("does not render incomplete card sets as a complete collection", async () => {

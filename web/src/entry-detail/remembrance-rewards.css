@@ -21,6 +21,7 @@
 .remembrance-rewards li > a {
   justify-self: start;
   min-width: 0;
+  min-height: var(--reward-icon-size);
   gap: var(--reward-icon-gap);
 }
 .remembrance-rewards .entry-thumbnail {

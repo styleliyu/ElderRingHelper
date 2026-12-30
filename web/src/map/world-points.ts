@@ -168,10 +168,11 @@ export function markerLink(point: Landmark, build?: string, filters?: URLSearchP
     open.href = "#/map?" + pinQuery(point, filters);
   }
   open.dataset.routeKey = "pin-more/" + key(point);
+  const separate = open.href !== name.href;
   if (hint) {
     name.append(element("small", "", hint));
-    open.setAttribute("aria-label", [open.textContent, title(point), hint].join(" · "));
+    (separate ? open : name).ariaLabel = [open.textContent, title(point), hint].join(" · ");
   }
-  card.append(open);
+  if (separate) card.append(open);
   return card;
 }

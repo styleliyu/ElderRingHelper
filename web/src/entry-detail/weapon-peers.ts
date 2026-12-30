@@ -5,7 +5,7 @@ import { affinityName, node, sectionByKind, weaponData, weaponStat } from "../co
 import { compareHash, type CompareSlot } from "../compare-state";
 import { entryThumbnail } from "../components/entry-image";
 import { datasetShortName, isGuideDataset } from "../dataset-selection";
-import { button as action } from "../dom";
+import { button as action, statusElement } from "../dom";
 import { peerReturns } from "../entry-reading";
 import { displayEntryNames, isEn, t } from "../i18n";
 import { entryHash, selectionHref } from "../router";
@@ -185,8 +185,7 @@ export function weaponPeers(options: PeerOptions): HTMLElement | undefined {
   const title = node("summary", "", heading);
   const intro = node("p", "muted weapon-peers__intro");
   const list = node("div", "weapon-peers__list");
-  const footer = node("div", "weapon-peers__footer");
-  footer.setAttribute("role", "status");
+  const footer = statusElement("div", "weapon-peers__footer");
   panel.append(title, intro, list, footer);
   let reading: AbortController | undefined;
   let loading: AbortController | undefined;
@@ -227,8 +226,7 @@ export function weaponPeers(options: PeerOptions): HTMLElement | undefined {
       if (close) return;
       selectedButton = pick;
       pick.setAttribute("aria-expanded", "true");
-      const output = node("div", "weapon-peers__selection", t("正在核对配置…", "Checking settings…"));
-      output.setAttribute("role", "status");
+      const output = statusElement("div", "weapon-peers__selection", t("正在核对配置…", "Checking settings…"));
       card.append(output);
       const controller = new AbortController();
       reading = controller;

@@ -7,15 +7,15 @@ import type { NumericRowSpec, TextRowSpec } from "./compare-table";
 import { element, textLink } from "./dom";
 import { wearableEquipment, wearablePermitted } from "./entry-detail/wearable";
 import { displayEntryNames, isEn, t } from "./i18n";
-import { wearableExcerpt, wearableValues } from "./loadout-effects";
+import { variesByOpponent, wearableAttributes, wearableExcerpt, wearableRates, wearableValues } from "./loadout-effects";
 import { validWearable } from "./loadout-gear";
+import { armorParts, resistanceGroups } from "./loadout-source";
 import { entryHash, selectionHref } from "./router";
 import "./compare-wearables.css";
 
 type Pair<T> = [T, T];
 type Mode = "shared" | "pve" | "pvp";
 const owner = "eldenring";
-const parts = { head: "头部", body: "身体", arms: "手部", legs: "腿部" };
 
 export interface WearableComparison {
   numbers: NumericRowSpec[];
@@ -25,12 +25,6 @@ export interface WearableComparison {
   preview: boolean;
   selectMode?: (set: (mode: Mode) => void) => HTMLLabelElement;
   trial: (side: 0 | 1, name: string) => HTMLAnchorElement;
-}
-
-function splitModes({ modifiers: m }: WearableItem) {
-  const keys = new Set([...Object.keys(m.damage_rates_pve), ...Object.keys(m.damage_rates_pvp)]);
-  return [...keys].some(key => m.damage_rates_pve[key] !== m.damage_rates_pvp[key])
-    || m.traits.some(trait => trait.pvp != null && trait.value !== trait.pvp);
 }
 
 function modeSelector(mode: Mode, set: (mode: Mode) => void) {
@@ -58,29 +52,20 @@ function commonBonuses(a: WearableModifiers, b: WearableModifiers, mode: Mode) {
       left: x, right: y, polarity: lower ? "lower" : "higher",
     });
   }
-  for (const [key, label] of [
-    ["hp_rate", "血量上限"], ["fp_rate", "专注值上限"], ["stamina_rate", "精力上限"],
-    ["equip_load_rate", "负重上限"], ["poise_damage_rate", "受到的削韧伤害"],
-  ] as const) {
+  for (const [key, label] of wearableRates) {
     const x = a[key], y = b[key];
     if (x == null || y == null || (x === 1 && y === 1)) continue;
     bonus(label, (x - 1) * 100, (y - 1) * 100, key === "poise_damage_rate", "%");
     a[key] = b[key] = null;
   }
-  for (const [key, label] of [
-    ["strength", "力气"], ["dexterity", "灵巧"], ["intelligence", "智力"], ["faith", "信仰"],
-    ["arcane", "感应"], ["vigor", "生命力"], ["mind", "集中力"], ["endurance", "耐力"],
-  ] as const) {
+  for (const [key, label] of wearableAttributes) {
     const x = a.attributes[key], y = b.attributes[key];
     if (x == null || y == null || (!x && !y)) continue;
     bonus(label + "变化", x, y);
     delete a.attributes[key];
     delete b.attributes[key];
   }
-  for (const [label, keys] of [
-    ["免疫力", ["poison", "scarlet_rot"]], ["健壮度", ["bleed", "frost"]],
-    ["理智度", ["sleep", "madness"]], ["抗死度", ["death_blight"]],
-  ] as const) {
+  for (const [label, , keys] of resistanceGroups) {
     const x = a.resistances[keys[0]], y = b.resistances[keys[0]];
     if (x == null || y == null || keys.some(k => x !== a.resistances[k] || y !== b.resistances[k])) continue;
     bonus(label + "加成", x, y);
@@ -159,8 +144,8 @@ function presentation(items: Pair<WearableItem>, details: Pair<EntryDetailRespon
   }
   return {
     numbers, text, preview,
-    selectMode: mode !== "shared" || items.some(splitModes) ? set => modeSelector(mode, set) : undefined,
-    parts: left.armor_slot && right.armor_slot ? [parts[left.armor_slot], parts[right.armor_slot]] : undefined,
+    selectMode: mode !== "shared" || items.some(variesByOpponent) ? set => modeSelector(mode, set) : undefined,
+    parts: left.armor_slot && right.armor_slot ? [armorParts.get(left.armor_slot)!, armorParts.get(right.armor_slot)!] : undefined,
     note: conflict ? "这两枚护符不能同时佩戴。" : undefined,
     trial(side, name) {
       const params = new URLSearchParams({ try: items[side].entity_id, edition: details[side].build_id });

@@ -1,25 +1,35 @@
-import { button, element, textLink } from "../dom";
+import { button, element, textLink, statusElement } from "../dom";
 import { t } from "../i18n";
+import { onSearchInput } from "./interaction";
 import type { LookupView } from "./lookup-history";
 import type { ReverseGroup, ReverseRow } from "./reverse-links";
 
 function renderRow(item: ReverseRow, current: () => boolean) {
-  const { href, label, note, related, recipe } = item;
+  const { href, label, note, related, recipe, trial } = item;
   const row = element("li");
   row.append(textLink(href, label, "icon-lookup__entry"));
-  if (note) row.append(element("small", "muted", note));
+  if (trial) {
+    const link = textLink(trial.href, trial.label, "icon-lookup__entry");
+    link.setAttribute("aria-label", label + " · " + trial.label);
+    row.append(link);
+  }
+  const extra = item.directions ? element("details") : row;
+  if (item.directions) {
+    extra.append(element("summary", "text-link", t("线索详情", "Clue details")));
+    row.append(element("span", "", item.directions), extra);
+  }
+  if (note) extra.append(element("small", "muted", note));
   if (related?.length) {
     const links = element("div", "icon-lookup__also");
     for (const item of related) links.append(textLink(item.href, item.label, "icon-lookup__entry"));
-    row.append(links);
+    extra.append(links);
   }
   if (!recipe) return { row };
   const { id, load } = recipe;
   const panel = element("details");
   const summary = element("summary", "text-link", recipe.label);
   summary.setAttribute("aria-label", label + " · " + recipe.label);
-  const body = element("div", "icon-lookup__also");
-  body.setAttribute("role", "status");
+  const body = statusElement("div", "icon-lookup__also");
   panel.append(summary, body);
   row.append(panel);
   let pending: Promise<void> | undefined, loaded = false;
@@ -41,7 +51,9 @@ function renderRow(item: ReverseRow, current: () => boolean) {
     } catch {
       if (!current()) return;
       body.replaceChildren(button(t("核对失败，重试", "Retry"), () => {
-        if (current()) pending = read();
+        if (!current()) return;
+        summary.focus();
+        pending = read();
       }));
     }
   }
@@ -60,14 +72,14 @@ function renderRow(item: ReverseRow, current: () => boolean) {
 
 const normalize = (value: string) => value.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
 const matches = (row: ReverseRow, query: string) => !query ||
-  [row.label, row.note, ...(row.related ?? []).map(item => item.label)]
+  [row.label, row.note, row.directions, row.trial?.label, ...(row.related ?? []).map(item => item.label)]
     .some(text => text && normalize(text).includes(query));
 
 interface Group {
   title: string;
   count: number;
   restoreRecipe: (id: string) => Promise<void> | undefined;
-  filter: (category: string, query: string, limit: number) => Promise<boolean>;
+  filter: (category: string, query: string, limit: number, retry: () => void) => Promise<boolean>;
 }
 const groups = new WeakMap<HTMLElement, Group>();
 
@@ -86,10 +98,13 @@ export function relatedGroup(group: ReverseGroup, current: () => boolean) {
   const total = group.total ?? rows.length;
   const step = group.kind === "provided" ? 4 : 12;
   let more = group.more, pending: Promise<void> | undefined;
+  let retryFilter: (() => void) | undefined;
   let query = "", shown = 0, generation = 0;
   const label = t("查看更多", "Show more");
   const next = button(label, async () => {
     if (!current() || next.disabled) return;
+    if (retryFilter) return retryFilter();
+    const focused = document.activeElement;
     const ticket = generation;
     next.disabled = true;
     try {
@@ -97,10 +112,15 @@ export function relatedGroup(group: ReverseGroup, current: () => boolean) {
       const needed = start + step - rows.length;
       if (more && (query || needed > 0)) await load(query ? undefined : needed);
       if (ticket !== generation || !current()) return;
+      const follow = document.activeElement === focused || document.activeElement === document.body;
       paint(start + step);
-      list.children[start]?.querySelector("a")?.focus();
+      if (follow) list.children[start]?.querySelector("a")?.focus();
     } catch {
-      if (ticket === generation && current()) next.textContent = t("加载失败，重试", "Load failed. Retry");
+      if (ticket === generation && current()) {
+        next.textContent = t("加载失败，重试", "Load failed. Retry");
+        next.disabled = false;
+        if (focused === next && document.activeElement === document.body) next.focus();
+      }
     } finally {
       if (ticket === generation) next.disabled = false;
     }
@@ -124,10 +144,14 @@ export function relatedGroup(group: ReverseGroup, current: () => boolean) {
 
   function paint(limit: number) {
     const visible = rows.filter(row => matches(row, query));
-    const count = query ? visible.length : total;
-    title.textContent = group.title + " · " + (rows.length < total && !more && !query
-      ? t(`列出 ${rows.length} / ${total}`, `Showing ${rows.length} of ${total}`) : count);
-    list.replaceChildren(...visible.slice(0, limit).map(item => render(item).row));
+    const count = query ? visible.length : rows.length < total && !more
+      ? t(`列出 ${rows.length} / ${total}`, `Showing ${rows.length} of ${total}`) : null;
+    title.textContent = count === null ? group.title : group.title + " · " + count;
+    const page = visible.slice(0, limit);
+    const note = page.length > 1 && page[0]?.note;
+    const shared = note && page.every(item => item.trial && item.note === note);
+    if (shared) title.append(element("small", "muted", note));
+    list.replaceChildren(...page.map(item => render(shared ? { ...item, note: undefined } : item).row));
     shown = list.childElementCount;
     section.hidden = !shown && !more;
     next.hidden = shown === visible.length && !more;
@@ -141,8 +165,9 @@ export function relatedGroup(group: ReverseGroup, current: () => boolean) {
       const row = rows.find(row => row.recipe?.id === id);
       return row && render(row).expand?.();
     },
-    async filter(category, value, limit) {
+    async filter(category, value, limit, retry) {
       const ticket = ++generation;
+      retryFilter = undefined;
       next.disabled = false;
       if (category && category !== group.title) {
         section.hidden = true;
@@ -161,6 +186,7 @@ export function relatedGroup(group: ReverseGroup, current: () => boolean) {
         } catch {
           if (!current() || ticket !== generation) return true;
           paint(limit);
+          retryFilter = retry;
           next.textContent = t("重试", "Retry");
           return false;
         } finally {
@@ -175,7 +201,10 @@ export function relatedGroup(group: ReverseGroup, current: () => boolean) {
   return section;
 }
 
-export async function browseRelations(result: HTMLElement, status: HTMLElement, current: () => boolean, view?: LookupView) {
+export type RelationFilter = Pick<LookupView, "filter" | "category"> & { edited?: boolean };
+
+export async function browseRelations(result: HTMLElement, status: HTMLElement, current: () => boolean,
+  view?: LookupView, search: RelationFilter = view ?? {}) {
   const sections = [...result.querySelectorAll<HTMLElement>(".icon-lookup__group")];
   const entries = sections.flatMap(section => {
     const group = groups.get(section);
@@ -183,12 +212,12 @@ export async function browseRelations(result: HTMLElement, status: HTMLElement, 
   });
   if (!entries.length) return;
   for (const section of sections) if (!groups.has(section)) section.hidden = true;
-  if (view?.recipe) {
+  if (view?.recipe && !search.edited) {
     const origin = entries.find(item => item.group.title === view.relation);
     await origin?.group.restoreRecipe(view.recipe);
     if (!current()) return;
   }
-  if (entries.every(item => item.group.count <= 4)
+  if (search.filter === undefined && entries.every(item => item.group.count <= 4)
     && entries.reduce((count, item) => count + item.group.count, 0) <= 6) return;
   const bar = element("div", "icon-lookup__line relation-filter");
   const category = element("select");
@@ -196,16 +225,15 @@ export async function browseRelations(result: HTMLElement, status: HTMLElement, 
   category.add(new Option(t("全部关联", "All links"), ""));
   for (const title of new Set(entries.map(item => item.group.title))) category.add(new Option(title, title));
   category.hidden = category.options.length <= 2;
-  if (view?.category && entries.some(item => item.group.title === view.category)) category.value = view.category;
+  if (search.category && entries.some(item => item.group.title === search.category)) category.value = search.category;
   const input = element("input");
   input.type = "search";
   input.maxLength = 80;
   input.autocomplete = "off";
   input.placeholder = t("在关联中查找", "Find in links");
   input.setAttribute("aria-label", input.placeholder);
-  if (typeof view?.filter === "string") input.value = view.filter.slice(0, input.maxLength);
-  const info = element("p", "muted");
-  info.setAttribute("role", "status");
+  if (typeof search.filter === "string") input.value = search.filter.slice(0, input.maxLength);
+  const info = statusElement("p", "muted");
   bar.append(category, input);
   status.after(bar, info);
   let generation = 0;
@@ -216,7 +244,10 @@ export async function browseRelations(result: HTMLElement, status: HTMLElement, 
     const complete = await Promise.all(entries.map(({ group, section }) => {
       const origin = restore && (restore.kind ? section.dataset.kind === restore.kind
         : restore.relation ? group.title === restore.relation : sections[restore.group] === section);
-      return group.filter(category.value, query, origin ? Math.max(4, restore.size) : 4);
+      return group.filter(category.value, query, origin ? Math.max(4, restore.size) : 4, () => {
+        input.focus();
+        void filter(restore);
+      });
     }));
     if (!current() || generation !== ticket) return;
     const limited = entries.filter((_, i) => !complete[i]).map(item => item.group.title);
@@ -226,6 +257,13 @@ export async function browseRelations(result: HTMLElement, status: HTMLElement, 
       limited.length ? t(limited.join("、") + "仅查了已载入的条目。", limited.join(", ") + " searched loaded entries only.") : "",
     ].filter(Boolean).join(" ");
   }
-  category.onchange = input.oninput = () => void filter();
-  if (view) await filter(view);
+  const apply = () => {
+    search.edited = true;
+    search.category = category.value;
+    search.filter = input.value;
+    void filter();
+  };
+  category.onchange = apply;
+  onSearchInput(input, apply);
+  if (view || search.edited) await filter(search.edited ? undefined : view);
 }

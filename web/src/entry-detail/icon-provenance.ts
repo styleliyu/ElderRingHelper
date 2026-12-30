@@ -2,7 +2,6 @@ import { element } from "../dom";
 import type { DatasetChoice, EntryDetailResponse, EntryIdentity, EntryImage, ModItem } from "../api/types";
 import { isGuideDataset } from "../dataset-selection";
 import { t } from "../i18n";
-import { entryEdition } from "./entry-controls";
 import { publicSourceUrl } from "./source-links";
 import "./icon-provenance.css";
 
@@ -150,12 +149,5 @@ export function iconProvenance(detail: EntryDetailResponse, owner: DatasetChoice
   cite.append(site);
   const size = element("span", undefined, t("展示图", "Display image") + " · " + image.detail.width + " × " + image.detail.height + " px");
   box.append(cite, size);
-  const edition = entryEdition(owner);
-  if (edition) {
-    const note = element("span");
-    note.textContent = edition.startsWith("v") && !edition.includes(" · ")
-      ? t("资料库 ", "Library ") + edition : edition.split(" · ").at(-1)!;
-    box.append(note);
-  }
   return box;
 }

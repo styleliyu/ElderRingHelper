@@ -1,4 +1,5 @@
 import type { ApiClient } from "./api/client";
+import { button, statusElement } from "./dom";
 import { t } from "./i18n";
 import { download } from "./saved-checklist";
 import type { SavedDatasets } from "./saved-context";
@@ -11,16 +12,14 @@ export type RouteTarget = { owner: string; id: string; title: string; completed:
 export function mountRoutes(
   panel: HTMLDetailsElement, rows: readonly SavedRow[], datasets: () => SavedDatasets | undefined,
   api: RouteApi | undefined, signal: AbortSignal,
-): (count: number) => void {
+): (count: number, changed: boolean) => void {
   if (!api || (!api.forDataset && !api.entryDetail)) return () => {};
   const section = element("section", "saved-routes");
   const title = element("h2", "saved-routes__title", t("获取路线", "Acquisition routes"));
   const scope = element("span", "muted saved-routes__scope");
   const label = t("下载获取路线", "Download routes");
-  const action = element("button", "button button--quiet saved-routes__export", label);
-  action.type = "button";
-  const status = element("p", "saved-routes__status");
-  status.setAttribute("role", "status");
+  const action = button(label, undefined, "button button--quiet saved-routes__export");
+  const status = statusElement("p", "saved-routes__status");
   section.append(title, scope, action, status);
   panel.append(section);
 
@@ -72,8 +71,11 @@ export function mountRoutes(
       if (token.aborted) return;
       download(text, "routes");
       const unknown = targets.length - verified - unavailable;
-      status.textContent = t(`已导出路线 · 有获取说明 ${verified} · 未确认 ${unknown} · 暂不可用 ${unavailable}`,
-        `Routes exported · With evidence ${verified} · Unconfirmed ${unknown} · Unavailable ${unavailable}`);
+      status.textContent = [
+        t("已导出路线", "Routes exported"), verified && t(`有获取说明 ${verified}`, `With evidence ${verified}`),
+        unknown && t(`未确认 ${unknown}`, `Unconfirmed ${unknown}`),
+        unavailable && t(`暂不可用 ${unavailable}`, `Unavailable ${unavailable}`),
+      ].filter(Boolean).join(" · ");
     } catch {
       if (!token.aborted) status.textContent = t("无法导出路线，请重试。", "Could not export routes. Try again.");
     } finally {
@@ -85,10 +87,10 @@ export function mountRoutes(
     }
   }, { signal });
 
-  return (count: number) => {
+  return (count: number, changed: boolean) => {
+    if (!job && (changed || count !== visible)) status.textContent = "";
     visible = count;
     if (job) return;
-    status.textContent = "";
     update();
   };
 }

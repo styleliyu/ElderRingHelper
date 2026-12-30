@@ -46,10 +46,6 @@
   scroll-margin-block: calc(var(--atlas-header-height, 0px) + 1.5rem) 1.5rem;
 }
 .collection-item:has(> .collection-progress__check) { gap: .5rem; }
-@container (max-width: 35rem) {
-  .collection-item .collection-progress__check + .topic-article { gap: .5rem; }
-  .collection-progress__check + .topic-article .topic-icon { width: 2rem; height: 2rem; }
-}
 @container (max-width: 21rem) {
   .collection-progress progress { display: none; }
   .collection-item .collection-progress__check + .topic-article .topic-icon { display: none; }

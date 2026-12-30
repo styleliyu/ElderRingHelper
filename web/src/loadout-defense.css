@@ -41,10 +41,10 @@
 .loadout-defense p:empty { display: none; }
 .loadout-defense__parts { max-width: 40rem; }
 .loadout-defense__parts summary { font-size: .85rem; }
-.loadout-defense__parts th:nth-child(2) { width: 4em; }
+.loadout-defense__parts th:nth-child(2) { width: 3.75em; }
 .loadout-defense__parts th:last-child { width: min(11em, 43%); }
 .loadout-defense__parts th small { margin-inline-end: .6em; }
-.loadout-defense__parts select { padding-inline-start: .35rem; font-size: .83rem; }
+.loadout-defense__parts select.text-select { padding-inline: 0; font-size: .83rem; }
 @container saved (max-width: 39rem) {
   .loadout-defense__grid { grid-template-columns: minmax(0, 1fr); }
 }

@@ -1,4 +1,4 @@
-import { datasetRelease } from "./dataset-selection";
+import { button, statusElement } from "./dom";
 import { t } from "./i18n";
 import { savedSource, type SavedDatasets } from "./saved-context";
 import { savedTypeLabel } from "./saved-query";
@@ -17,10 +17,8 @@ export function field(value: string): string {
 
 export function heading(owner: string, choices?: SavedDatasets): string {
   const source = savedSource(owner, choices);
-  const choice = choices?.find(item => item.id === owner);
-  const release = choice && datasetRelease({ ...choice, label: source.name, available: source.available });
-  const version = release && /^[a-z0-9._+-]{1,96}(?:\/regulation-\d+)?$/i.test(release)
-    ? t("当前版本", "Current release") + " `" + release + "`" : t("版本未核对", "Release unverified");
+  const version = source.version ? t("当前版本", "Current release") + " `" + source.version + "`"
+    : !choices || !source.available ? t("版本未核对", "Release unverified") : "";
   const name = source.name !== owner ? field(source.name) : "";
   const id = /^[a-z][a-z0-9-]{0,47}$/.test(owner) ? "`" + owner + "`" : t("未知资料库", "Unknown library");
   return "## " + [name, id, version].filter(Boolean).join(" · ");
@@ -55,16 +53,39 @@ function checklist(rows: readonly SavedRow[], choices: SavedDatasets | undefined
   return { text: lines.join("\n"), count, omitted };
 }
 
-export function download(text: string, kind: "checklist" | "routes" = "checklist"): void {
-  const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
+export function download(text: string, kind: "checklist" | "routes" | "saved" = "checklist"): void {
+  const backup = kind === "saved";
+  const type = (backup ? "application/json" : "text/markdown") + ";charset=utf-8";
+  const url = URL.createObjectURL(new Blob([text], { type }));
   const link = element("a", "");
-  link.download = `elden-ring-${kind}-${new Date().toISOString().slice(0, 10)}.md`;
+  const now = new Date();
+  const day = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+  link.download = `elden-ring-${kind}-${day}.${backup ? "json" : "md"}`;
   link.href = url;
   document.body.append(link);
   try { link.click(); } finally {
     link.remove();
     URL.revokeObjectURL(url);
   }
+}
+
+export function exportOption(group: "backup" | "checklist", label: string, kind = "notes") {
+  const prefix = "saved-" + group + "__";
+  const row = element("label", prefix + "notes");
+  const input = element("input", prefix + "include-" + kind);
+  input.type = "checkbox";
+  input.autocomplete = "off";
+  row.append(input, label);
+  return [row, input] as const;
+}
+
+export function skippedNotes(count: number) {
+  return t(`已略过 ${count} 条含链接、路径或受限内容的笔记。`,
+    ` Skipped ${count} notes with links, paths or restricted text.`);
+}
+
+export function downloadError() {
+  return t("导出失败，请检查浏览器是否允许下载。", "Export failed. Check your download permissions.");
 }
 
 export function mountChecklist(
@@ -75,15 +96,9 @@ export function mountChecklist(
   const section = element("section", "saved-checklist");
   const title = element("h2", "saved-checklist__title", t("导出当前清单", "Export current checklist"));
   const scope = element("span", "muted saved-checklist__scope");
-  const notes = element("label", "saved-checklist__notes");
-  const consent = element("input", "saved-checklist__include-notes");
-  consent.type = "checkbox";
-  consent.autocomplete = "off";
-  notes.append(consent, t("本次清单含笔记", "Include notes in this checklist"));
-  const save = element("button", "button button--secondary saved-checklist__export", t("下载清单", "Download checklist"));
-  save.type = "button";
-  const status = element("p", "saved-checklist__status");
-  status.setAttribute("role", "status");
+  const [notes, consent] = exportOption("checklist", t("本次清单含笔记", "Include notes in this checklist"));
+  const save = button(t("下载清单", "Download checklist"), undefined, "button button--secondary saved-checklist__export");
+  const status = statusElement("p", "saved-checklist__status");
   section.append(title, scope, notes, save, status);
   panel.append(section);
 
@@ -98,14 +113,13 @@ export function mountChecklist(
       if (!count) { status.textContent = empty; return; }
       download(text);
       status.textContent = t(`已导出 ${count} 个词条。`, count === 1 ? "Exported 1 entry." : `Exported ${count} entries.`);
-      if (omitted) status.append(t(`已略过 ${omitted} 条含链接、路径或受限内容的笔记。`,
-        ` Skipped notes with addresses, file paths or restricted text (${omitted}).`));
+      if (omitted) status.append(skippedNotes(omitted));
     } catch {
-      status.textContent = t("导出失败，请检查浏览器是否允许下载。", "Export failed. Check whether your browser allows downloads.");
+      status.textContent = downloadError();
     }
   }, { signal });
-  return (count: number) => {
-    reset();
+  return (count: number, changed: boolean) => {
+    if (changed) reset();
     section.hidden = caption.hidden = !rows.length;
     save.disabled = consent.disabled = !count;
     scope.textContent = count ? t(`${count} 个词条 · 不含已保存的筛选`,

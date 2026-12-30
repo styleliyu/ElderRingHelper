@@ -21,6 +21,7 @@ export interface LookupView extends Omit<PairTarget, "name"> {
   category?: string;
   relation?: string;
   top: number;
+  scrollable?: boolean;
 }
 
 function destination(link: HTMLAnchorElement) {
@@ -63,6 +64,7 @@ export function rememberLookup(
     if (picked && target !== id && !previous.includes(target)) return;
     const origin = picked ? groups(result)[0] : section;
     const recipe = link.closest("li")?.dataset.recipe;
+    const dialog = link.closest("dialog");
     const iconLookup: LookupView = {
       owner, type, id, build, revision, first: previous[0], entry, target,
       additional: previous.length > 1 ? previous.slice(1) : undefined,
@@ -73,6 +75,7 @@ export function rememberLookup(
       relation: previous.length || origin?.dataset.kind ? undefined : origin?.dataset.relation,
       group: picked ? 0 : groups(result).indexOf(section), index: [...section.querySelectorAll("a")].indexOf(link),
       size: origin?.querySelectorAll("li").length ?? 0, kind: origin?.dataset.kind, top: link.getBoundingClientRect().top,
+      scrollable: !!dialog && dialog.scrollHeight > dialog.clientHeight,
     };
     try { history.replaceState({ ...history.state, iconLookup }, ""); } catch { /* Navigation still works. */ }
   };
@@ -80,13 +83,14 @@ export function rememberLookup(
   if (selection) selection.onclick = remember;
 }
 
-export function takeLookup(choices: DatasetChoice[], source?: LookupTarget): LookupView | undefined {
-  const view: LookupView = history.state?.iconLookup;
+export function takeLookup(choices: DatasetChoice[], source?: LookupTarget, previous?: LookupView): LookupView | undefined {
+  const view: LookupView | undefined = history.state?.iconLookup ?? previous;
   if (!view) return;
-  // Consume only this history entry. Closing the restored dialog must not reopen it on a later visit.
-  const state = { ...history.state };
-  delete state.iconLookup;
-  try { history.replaceState(state, ""); } catch { return; }
+  if (view !== previous) {
+    const state = { ...history.state };
+    delete state.iconLookup;
+    try { history.replaceState(state, ""); } catch { return; }
+  }
   const { owner, type, id, build, target } = view;
   if (view.entry !== !!source || (source && (source.id !== id || source.build !== build || source.type !== type))
     || !canLookupTarget(choices.find(book => book.id === owner), type) || !ownsEntry(owner, id, type)
@@ -109,6 +113,8 @@ export function refocusLookup(result: HTMLElement, view: LookupView) {
     : section.querySelectorAll("a")[view.index];
   // The article reader may have focused this link while another group was still loading.
   if (!link || destination(link) !== view.target || (document.activeElement !== result && document.activeElement !== link)) return;
+  const fold = link.closest("details");
+  if (fold) fold.open = true;
   link.focus({ preventScroll: true });
   const dialog = result.closest("dialog");
   if (dialog) dialog.scrollTop += link.getBoundingClientRect().top - view.top;

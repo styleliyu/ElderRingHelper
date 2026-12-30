@@ -95,9 +95,9 @@ it.each(["absent", "null", "empty", "whitespace", "mixed", "stale", "blank-build
   "changed-en", "blank", "placeholder", "alias", "forward", "reverse"])(
   "rejects %s evidence without publishing any screenshot matches", async mode => {
     const { host, calls, view } = openPanel(mode);
-    await vi.waitFor(() => expect(host.querySelector("[role=status]")?.textContent).toMatch(/资料不全|Could not verify|可装不代表|Only verified/));
+    const message = mode === "changed-en" ? "Cannot verify these skills for this edition." : "当前版本无法核实装备与战技。";
+    await vi.waitFor(() => expect(host.querySelector("[role=status]")?.textContent).toBe(message));
     expect(host.querySelectorAll("a")).toHaveLength(0);
-    expect(host.textContent).toMatch(/资料不全|Could not verify/);
     if (!["forward", "reverse"].includes(mode)) expect(calls.filter(path => path.endsWith("/links"))).toHaveLength(0);
     view.clear();
   },

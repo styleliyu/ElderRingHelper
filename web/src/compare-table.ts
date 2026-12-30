@@ -8,12 +8,16 @@ import type { CompareSlot } from "./compare-state";
 import type { WearableComparison } from "./compare-wearables";
 import { comparisonSetup } from "./compare-workshop";
 import { enemyStatusDisabled } from "./entry-detail/enemy-values";
+import { defaultSkill } from "./entry-detail/weapon-effects-actions";
+import { focusPicker } from "./entry-detail/workshop-picker";
 import { comparisonThresholds } from "./compare-requirements";
 import { datasetVersion } from "./dataset-selection";
+import { button as quietButton, statusElement } from "./dom";
 import { attributes, matrixFields } from "./api/weapon-matrix";
 import { DAMAGE_TYPES, guideExcerpt, MECHANIC_LABELS, mechanicLabel } from "./entry-detail/entry-summary";
 import { isEn, MECHANIC_LABELS_EN, SKILL_CLASSIFICATION_LABELS_EN, SKILL_CLASSIFICATION_LABELS_ZH, t } from "./i18n";
 import { entryLabel, readableEntryText } from "./saved-label";
+import { resistanceGroups, resistanceKeys } from "./loadout-source";
 import { floorDisplayedStat } from "./stat-display";
 
 type MetricPolarity = "higher" | "lower" | "neutral";
@@ -280,10 +284,14 @@ function collectMapRows(
   return rows;
 }
 
+function weightRow(a: DetailStat, b: DetailStat): NumericRowSpec {
+  return { ...field("重量", "Weight", "负重"), left: amount(a, "weight"), right: amount(b, "weight"), polarity: "lower" };
+}
+
 function renderDescriptionCompare(
   host: HTMLElement,
   names: [string, string],
-  descs: [string, string],
+  descs: string[],
   collapsed = false,
 ): void {
   if (!descs[0] && !descs[1]) return;
@@ -304,15 +312,13 @@ function renderDescriptionCompare(
 }
 
 function defaultSkillText(response: EntryDetailResponse): string {
-  const sec = sectionByKind(response, "skill");
-  const data = sec?.data as SkillData | undefined;
-  const slot = data?.active_slot;
-  const active = slot?.active_skill ?? data?.records?.[0];
+  const skill = defaultSkill(response);
+  const data = sectionByKind(response, "skill")?.data as SkillData | undefined;
+  const active = skill?.active ?? (!data?.active_slot && data?.records?.length === 1 && data.records[0]);
   if (!active) return "";
   const name = entryLabel("", active.name_zh, active.name_en);
-  if (!slot) return name;
-  const repTag = slot.is_replaceable ? t("可替换战灰", "Ash Compatible") : t("不可替换", "Fixed");
-  return [name, repTag].join(" · ");
+  if (!skill) return name;
+  return name + " · " + (skill.slot.is_replaceable ? t("可替换战灰", "Ash Compatible") : t("不可更换", "Fixed"));
 }
 
 function renderWeaponComparison(
@@ -335,12 +341,12 @@ function renderWeaponComparison(
       missing + " · No stats for these settings. Missing stats are excluded.",
     )));
     if (!stats[0] && !stats[1]) {
-      renderDescriptionCompare(host, names, [description(responses[0]), description(responses[1])]);
+      renderDescriptionCompare(host, names, responses.map(description));
       return;
     }
   }
   const rows: NumericRowSpec[] = [
-    { ...field("重量", "Weight", "负重"), left: amount(a, "weight"), right: amount(b, "weight"), polarity: "lower" },
+    weightRow(a, b),
     ...collectMapRows([a, b], "requirements", ["需求", " Req"], "lower"),
     ...collectMapRows([a, b], "attack_power", ["基础攻击", " Attack"], "higher", { floor: true }),
     ...collectMapRows([a, b], "scaling_coefficients", ["补正系数", " Scaling"], "higher"),
@@ -369,7 +375,8 @@ function renderWeaponComparison(
     textRows.push({ ...field(label, en, left, right), left, right,
       identical: slots[0].setup?.[key] === slots[1].setup?.[key] });
   }
-  const heading = raw ? t("武器与盾牌数值（取整前）", "Weapon & Shield Parameters") : t("武器与盾牌数值对比", "Weapon & Shield Stats");
+  const heading = (raw ? t("武器与盾牌数值（取整前）", "Weapon & Shield Parameters") : t("武器与盾牌数值对比", "Weapon & Shield Stats"))
+    + (selected.some(Boolean) ? t(" · 不计附加效果", " · Base stats only") : "");
   host.append(createComparisonTable(heading, names, rows, showDiff, textRows, raw));
 }
 
@@ -377,12 +384,8 @@ function armorResistances(a: DetailStat, b: DetailStat, paired: boolean) {
   const individual = () => collectMapRows([a, b], "resistances", ["抗性", " Resistance"], "higher");
   if (!paired) return individual();
   const rows: NumericRowSpec[] = [];
-  for (const [label, en, alias, first, second] of [
-    ["免疫力", "Immunity", "中毒 猩红腐败", "poison", "scarlet_rot"],
-    ["健壮度", "Robustness", "出血 冻伤", "bleed", "frost"],
-    ["理智度", "Focus", "催眠 发狂", "sleep", "madness"],
-    ["抗死度", "Vitality", "咒死 死亡", "death_blight", undefined],
-  ] as const) {
+  for (const [label, en, [first, second]] of resistanceGroups) {
+    const alias = second ? MECHANIC_LABELS[first] + " " + MECHANIC_LABELS[second] : "咒死 死亡";
     const left = amount(a, "resistances", first), right = amount(b, "resistances", first);
     if (statValue(left) === null || statValue(right) === null || (second &&
         (left !== amount(a, "resistances", second) || right !== amount(b, "resistances", second)))) return individual();
@@ -402,7 +405,7 @@ function renderArmorComparison(
   const b = applicable(stats[1]);
   const showDiff = sameProjection(host, basis, ...stats);
   const rows: NumericRowSpec[] = [
-    { ...field("重量", "Weight", "负重"), left: amount(a, "weight"), right: amount(b, "weight"), polarity: "lower" },
+    weightRow(a, b),
     { ...field("强韧度", "Poise"), left: amount(a, "poise"), right: amount(b, "poise"), polarity: "higher" },
     ...collectMapRows([a, b], "damage_negation", ["减伤率", " Negation"], "higher", { unit: "%" }),
     ...armorResistances(a, b, !!gear),
@@ -422,7 +425,7 @@ function renderTalismanComparison(
   const a = applicable(firstStat(responses[0], "equipment"));
   const b = applicable(firstStat(responses[1], "equipment"));
   const rows: NumericRowSpec[] = [
-    { ...field("重量", "Weight", "负重"), left: amount(a, "weight"), right: amount(b, "weight"), polarity: "lower" },
+    weightRow(a, b),
     ...(gear?.numbers ?? []),
   ];
   const showDiff = statValue(a.weight) !== null && statValue(b.weight) !== null && sameProjection(host, basis, a, b);
@@ -430,10 +433,7 @@ function renderTalismanComparison(
   const table = createComparisonTable(title, names, rows, showDiff, gear?.text);
   if (gear?.note) table.caption!.append(node("span", "comparison-wearables-note", gear.note));
   host.append(table);
-  renderDescriptionCompare(host, names, [
-    description(responses[0]),
-    description(responses[1]),
-  ], gear?.preview);
+  renderDescriptionCompare(host, names, responses.map(description), gear?.preview);
 }
 
 function renderSpellComparison(
@@ -461,10 +461,7 @@ function renderSpellComparison(
     },
   ];
   host.append(createComparisonTable(t("法术消耗与需求", "Spell Costs & Requirements"), names, rows, showDiff, textRows));
-  renderDescriptionCompare(host, names, [
-    description(responses[0]),
-    description(responses[1]),
-  ]);
+  renderDescriptionCompare(host, names, responses.map(description));
 }
 
 function renderSkillComparison(
@@ -535,9 +532,8 @@ function renderEnemyComparison(
       });
     }
   }
-  const resKeys = ["poison", "scarlet_rot", "bleed", "frost", "sleep", "madness", "death_blight"];
   const textRows: TextRowSpec[] = [];
-  for (const key of resKeys) {
+  for (const key of resistanceKeys) {
     const ra = a?.resistances?.[key];
     const rb = b?.resistances?.[key];
     if (!ra && !rb) continue;
@@ -699,19 +695,17 @@ function captionSearch(table: HTMLTableElement, state: ComparisonFilterState): v
   if (rows.length < LONG_TABLE) return;
   const key = table.classList.contains("comparison-table--facts") ? "factsQuery" : "query";
   const filter = fieldMatcher(rows);
-  const toggle = node("button", "button button--quiet comparison-field-toggle");
-  toggle.type = "button";
+  const title = t("查找对比项", "Find rows");
+  const toggle = quietButton(title, () => show(Boolean(panel.hidden)), "button button--quiet comparison-field-toggle");
   const panel = node("div", "comparison-field-panel");
   panel.id = "compare-fields-" + ++searchPanelNumber;
   toggle.setAttribute("aria-controls", panel.id);
-  const status = node("span", "muted");
-  status.setAttribute("role", "status");
+  const status = statusElement("span", "muted");
   const input = fieldInput(state[key] ?? "", apply, () => show(false));
-  const title = t("查找对比项", "Find rows");
   function apply() {
     state[key] = input.value;
     const count = filter(input.value);
-    status.textContent = count ? t("显示 " + count + " / " + rows.length + " 项", "Showing " + count + " of " + rows.length)
+    status.textContent = !input.value.trim() ? "" : count ? t("显示 " + count + " / " + rows.length + " 项", "Showing " + count + " of " + rows.length)
       : t("没有匹配项，请清空搜索。", "No matching rows. Clear the search to show all.");
   }
   function show(open: boolean, focus = true) {
@@ -720,13 +714,8 @@ function captionSearch(table: HTMLTableElement, state: ComparisonFilterState): v
     toggle.textContent = open ? t("清空并收起", "Clear and close") : title;
     if (!open) input.value = "";
     apply();
-    if (focus) {
-      const target = open ? input : toggle;
-      target.focus({ preventScroll: true });
-      target.scrollIntoView?.({ block: "nearest", behavior: "instant" });
-    }
+    if (focus) focusPicker(open ? input : toggle);
   }
-  toggle.onclick = () => show(Boolean(panel.hidden));
   panel.append(input, status);
   table.caption!.append(toggle, panel);
   show(Boolean(input.value), false);
@@ -740,8 +729,8 @@ function differencesToolbar(table: HTMLTableElement, state: ComparisonFilterStat
   toolbar.setAttribute("role", "group");
   toolbar.setAttribute("aria-label", t("指标筛选", "Filter stats"));
   const buttons = node("div", "comparison-filter__buttons");
-  const status = node("span", "muted comparison-filter__status");
-  status.setAttribute("role", "status");
+  const same = rows.every(row => row.dataset.result === "same" || row.dataset.result === "unavailable");
+  const status = statusElement("span", "muted comparison-filter__status");
   const filterRows = fieldMatcher(rows);
   const search = rows.length >= LONG_TABLE ? fieldInput(state.query ?? "", apply) : null;
   const matches = (row: HTMLTableRowElement, mode?: string) =>
@@ -753,28 +742,27 @@ function differencesToolbar(table: HTMLTableElement, state: ComparisonFilterStat
     for (const button of buttons.querySelectorAll("button")) {
       button.setAttribute("aria-pressed", String(button.dataset.compareFilter === state.mode));
     }
-    status.textContent = !visible ? t("没有匹配项。清空搜索或切换筛选。", "No matches. Clear the search or change the filter.")
+    status.textContent = !visible ? t("没有匹配项，请调整筛选。", "No matches. Adjust the filters.")
       : state.query || state.mode !== "all" ? t(`显示 ${visible} / ${rows.length} 项`, `Showing ${visible} of ${rows.length}`)
-      : state.raw ? t("差值按取整前的数值计算，最多保留五位小数。", "Differences use raw parameters, displayed to five decimal places.")
-      : t("差值按显示值计算，正负只表示增减。", "Differences use displayed values. Signs indicate direction only.");
+      : same ? t("可比项没有差异。", "No differences in comparable fields.")
+      : state.raw ? t("差值取整前计算，显示至多五位小数。", "Raw differences, up to five decimals.")
+      : t("按显示值计算，正负仅表示增减。", "Displayed values. Signs indicate direction.");
   }
   let selected = "all";
-  for (const [filter, label] of [
+  if (!same) for (const [filter, label] of [
     ["all", t("全部", "All")], ["changes", t("只看不同", "All changes")], ["different", t("数值变化", "Stat changes")],
     ["text", t("文字变化", "Text changes")], ["missing", t("仅单侧", "One side only")],
   ] as const) {
     if (filter === "changes" && !["different", "text"].every(mode => rows.some(row => matches(row, mode)))) continue;
     const count = rows.filter(row => matches(row, filter)).length;
     if (!count && filter !== "different") continue;
-    const button = node("button", "button button--quiet", label + " " + count);
-    button.type = "button";
+    const button = quietButton(filter === "all" ? label : label + " " + count, () => { state.mode = filter; apply(); });
     button.dataset.compareFilter = filter;
     button.disabled = count === 0;
     if (count && state.mode === filter) selected = filter;
-    button.onclick = () => { state.mode = filter; apply(); };
     buttons.append(button);
   }
-  toolbar.append(buttons);
+  if (!same) toolbar.append(buttons);
   if (search) toolbar.append(search);
   toolbar.append(status);
   state.mode = selected;
@@ -796,10 +784,8 @@ export function renderComparisonData(
     const differentMode = (group === "armor" || group === "talisman")
       && (slots[0].context ?? "pve") !== (slots[1].context ?? "pve");
     if ((issue.reset || differentMode) && resetSettings) {
-      const reset = node("button", "button button--quiet", t("按基础数值对比", "Use base settings"));
-      reset.type = "button";
+      const reset = quietButton(t("按基础数值对比", "Use base settings"), resetSettings);
       reset.dataset.action = "compare-base-settings";
-      reset.onclick = resetSettings;
       notice.append(" ", reset);
     }
     host.append(notice);

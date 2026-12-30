@@ -103,6 +103,18 @@ function boundWeapon(article: string, member: string, useSkill = skill.id, useAs
   return item;
 }
 
+async function checkSkillPages(root: ParentNode) {
+  const builtIn = root.querySelector('[data-kind="built_in"]')!;
+  const optional = root.querySelector('[data-kind="ash_compatible"]')!;
+  expect(builtIn.querySelectorAll("li")).toHaveLength(1);
+  expect(optional.querySelectorAll("li")).toHaveLength(1);
+  const more = optional.querySelector<HTMLButtonElement>(".icon-lookup__more button")!;
+  expect(more.hidden).toBe(false);
+  more.click();
+  await vi.waitFor(() => expect(optional.querySelectorAll("li")).toHaveLength(2));
+  expect(more.hidden).toBe(true);
+}
+
 function scrolledPicker() {
   const f = setup();
   const { lookup } = f.picker();
@@ -312,7 +324,10 @@ describe("reverse lookup by object", () => {
       await vi.waitFor(() => expect(lookup.panel.textContent).toMatch(/未能核对|可安装此战灰/));
       expect(lookup.panel.querySelector('[data-kind="ash_compatible"]')).toBeNull();
       expect(lookup.panel.textContent).toContain("重试");
-      if (!byAsh) expect(skillHeadings(lookup.panel)).toEqual(["自带此战技 · 1"]);
+      if (!byAsh) {
+        expect(skillHeadings(lookup.panel)).toEqual(["自带此战技"]);
+        expect(lookup.panel.querySelectorAll('[data-kind="built_in"] li')).toHaveLength(1);
+      }
     },
   );
 
@@ -336,6 +351,66 @@ describe("reverse lookup by object", () => {
     more.click();
     await vi.waitFor(() => expect(rows()).toEqual([weapon.id, "er:weapon:104", "er:weapon:103"].map(id => entryHash(id))));
     expect(f.read.mock.calls.map(([, , q]) => [q.limit, q.cursor])).toEqual([[4, undefined], [12, "next"], [12, "next"]]);
+  });
+
+  it("restores an unmatched screenshot's name action and collapses stale candidates while checking one", async () => {
+    const f = setup();
+    const { lookup } = f.picker();
+    const open = lookup.recovery!.querySelector("button")!;
+    document.body.append(lookup.recovery!);
+    const picker = lookup.panel.querySelector("details")!;
+    const field = picker.querySelector("input")!;
+    const choices = picker.querySelector<HTMLElement>(".icon-lookup__candidates")!;
+    const result = lookup.panel.querySelector<HTMLElement>(".icon-lookup__result")!;
+    open.click();
+    expect(document.activeElement).toBe(field);
+    picker.querySelector("summary")!.click();
+    expect(picker.open).toBe(false);
+    expect(document.activeElement).toBe(open);
+    open.click();
+    f.suggestions.mockResolvedValue({ items: [skill, ash].map(item => ({ ...item, dataset: owner })), unavailable: [] });
+    field.value = "ceshi";
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true }));
+    expect(f.suggestions).not.toHaveBeenCalled();
+    field.value = "测试";
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await vi.waitFor(() => expect(choices.querySelectorAll("a")).toHaveLength(2));
+    const check = choices.querySelector("button")!;
+    check.click();
+    expect(choices.hidden).toBe(true);
+    expect(document.activeElement).toBe(result);
+    await vi.waitFor(() => expect(result.textContent).toContain("自带此战技"));
+    result.querySelector<HTMLButtonElement>(".icon-lookup__header button")!.click();
+    expect(choices.hidden).toBe(false);
+    expect(document.activeElement).toBe(check);
+    check.click();
+    field.value = "战灰";
+    field.dispatchEvent(new Event("input"));
+    expect(choices.hidden).toBe(false);
+    expect(result.hidden).toBe(true);
+    expect(lookup.panel.textContent).toContain("上次查找的候选");
+    let finish!: (data: EntrySuggestions) => void;
+    f.suggestions.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    lookup.changeCrop!();
+    expect(f.suggestions.mock.calls.at(-1)![2].aborted).toBe(true);
+    finish({ items: [{ ...skill, dataset: owner }], unavailable: [] });
+    await Promise.resolve();
+    expect(picker.open).toBe(false);
+    expect(field.value).toBe("");
+    expect(choices.childElementCount).toBe(0);
+    open.click();
+    field.value = "测试";
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await vi.waitFor(() => expect(choices.querySelectorAll("a")).toHaveLength(2));
+    field.value = "";
+    field.dispatchEvent(new Event("input"));
+    picker.querySelector("summary")!.click();
+    expect(picker.open).toBe(false);
+    expect(choices.childElementCount).toBe(2);
+    lookup.changeCrop!();
+    expect(choices.childElementCount).toBe(0);
+    expect(f.image).not.toHaveBeenCalled();
   });
 
   it("keeps a confirmed screenshot match when an earlier name lookup finishes late", async () => {
@@ -382,12 +457,14 @@ describe("reverse lookup by object", () => {
     expect(f.read).not.toHaveBeenCalled();
     expect(f.load).not.toHaveBeenCalled();
     checks[0]!.click();
-    await vi.waitFor(() => expect(skillHeadings(lookup.panel)).toEqual(["可安装此战灰 · 2"]));
+    await vi.waitFor(() => expect(skillHeadings(lookup.panel)).toEqual(["可安装此战灰"]));
+    expect(lookup.panel.querySelectorAll(".icon-lookup__group li")).toHaveLength(1);
+    expect(lookup.panel.querySelector<HTMLButtonElement>(".icon-lookup__more button")?.hidden).toBe(false);
     expect(f.read).toHaveBeenCalledOnce();
     expect(f.read.mock.calls[0]!.slice(0, 2)).toEqual([ash.id, version]);
     expect(lookup.panel.textContent).not.toContain("自带此战技");
     checks[1]!.click();
-    await vi.waitFor(() => expect(skillHeadings(lookup.panel)).toEqual(["自带此战技 · 1", "可安装此战灰 · 2"]));
+    await vi.waitFor(() => expect(skillHeadings(lookup.panel)).toEqual(["自带此战技", "可安装此战灰"]));
     expect(f.read.mock.calls.slice(1).map(([id, , filter]) => [id, filter.direction, filter.kind])).toEqual([
       [skill.id, "in", "built_in"], [skill.id, "in", "ash_compatible"],
     ]);
@@ -422,7 +499,7 @@ describe("reverse lookup by object", () => {
     setLocale("en", false);
     const f = setup();
     const lookup = vi.spyOn(f.other, "entryDetail").mockResolvedValue(detail());
-    const read = vi.spyOn(f.other, "entryLinks").mockImplementation(async (id, _, filter) => links(id, filter.kind, mod));
+    const read = vi.spyOn(f.other, "entryLinks").mockImplementation(async (id, _, filter) => links(id, filter.kind, mod, filter.cursor));
     f.suggestions.mockResolvedValue({ items: [owner, owner, mod, "offline"].map(dataset => ({ ...skill, dataset })), unavailable: [] });
     const { find, input, dialog, trigger } = f.home();
     find("Example");
@@ -432,10 +509,11 @@ describe("reverse lookup by object", () => {
     expect(lookup).not.toHaveBeenCalled();
     const row = dialog.querySelectorAll(".icon-lookup__option")[1]!;
     row.querySelector("button")!.click();
-    await vi.waitFor(() => expect(skillHeadings(dialog)).toEqual(["Default skill on · 1", "Compatible equipment · 2"]));
+    await vi.waitFor(() => expect(skillHeadings(dialog)).toEqual(["Default skill on", "Compatible equipment"]));
     expect(dialog.querySelector(".icon-lookup__group li a")?.textContent).toBe("Example sword");
     expect(f.read).not.toHaveBeenCalled();
     expect(read).toHaveBeenCalledTimes(2);
+    await checkSkillPages(dialog);
     expect(input.value).toBe("Example");
     for (const result of dialog.querySelectorAll<HTMLAnchorElement>(".icon-lookup__result a")) {
       const params = new URL(result.href).searchParams;
@@ -530,8 +608,9 @@ describe("reverse lookup by object", () => {
     expect(f.read).not.toHaveBeenCalled();
     trigger.click();
     await vi.waitFor(() => expect(skillHeadings(document)).toEqual(locale === "zh"
-      ? ["自带战技 · 1", "可通过战灰安装的战技 · 2"] : ["Default skill · 1", "Skills available via ashes · 2"]));
+      ? ["自带战技", "可通过战灰安装的战技"] : ["Default skill", "Skills available via ashes"]));
     expect(f.read.mock.calls.map(([, , filter]) => filter.direction)).toEqual(["out", "out"]);
+    await checkSkillPages(document);
     expect(f.load).not.toHaveBeenCalled();
     expect(f.suggestions).not.toHaveBeenCalled();
     expect(f.image).not.toHaveBeenCalled();
@@ -616,7 +695,7 @@ describe("reverse lookup by object", () => {
       ...links(skill.id, "built_in"), availability, total: 0, items: [],
     }));
     cards.querySelectorAll<HTMLButtonElement>(".icon-lookup-confirm")[1]!.click();
-    await vi.waitFor(() => expect(skillHeadings(lookup.panel)).toEqual(["自带此战技", "可安装此战灰 · 2"]));
+    await vi.waitFor(() => expect(skillHeadings(lookup.panel)).toEqual(["自带此战技", "可安装此战灰"]));
     expect(lookup.panel.querySelector('[data-kind="built_in"] p')?.textContent)
       .toBe(availability === "empty" ? "当前没有符合条件的记录。" : "当前资料不足。");
     if (availability === "empty") {
@@ -642,7 +721,7 @@ describe("reverse lookup by object", () => {
       ...last, items: [...last.items, { ...last.items[0]!, id: weapon.id + "3" }],
     });
     cards.querySelector<HTMLButtonElement>(".icon-lookup-confirm")!.click();
-    await vi.waitFor(() => expect(skillHeadings(lookup.panel)).toEqual(["可安装此战灰 · 3"]));
+    await vi.waitFor(() => expect(skillHeadings(lookup.panel)).toEqual(["可安装此战灰"]));
     const more = lookup.panel.querySelector<HTMLButtonElement>(".icon-lookup__more button")!;
     const hashes = () => [...lookup.panel.querySelectorAll<HTMLAnchorElement>("li > a")].map(a => a.hash);
     more.click();

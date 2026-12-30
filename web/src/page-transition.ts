@@ -24,6 +24,7 @@ export function pageTransitions(root: HTMLElement) {
     let top: number;
     const request = { key, drawn: false, ready: false, cancel: () => end("cancel") };
     active = request;
+    let outgoing = root.querySelector<HTMLElement>("main:not([inert])");
 
     // Background tabs can stop capturing frames before the browser calls update.
     const fallback = () => end("skip");
@@ -35,6 +36,8 @@ export function pageTransitions(root: HTMLElement) {
     function clearDeadline() {
       window.clearTimeout(deadline);
       document.removeEventListener("visibilitychange", hidden);
+      if (outgoing) outgoing.inert = false;
+      outgoing = null;
     }
 
     function end(reason: "cancel" | "skip" | "finish") {
@@ -74,6 +77,13 @@ export function pageTransitions(root: HTMLElement) {
     }
 
     try {
+      if (outgoing) {
+        const focus = outgoing.querySelector<HTMLElement>(":focus");
+        outgoing.inert = true;
+        // A repeated Enter can reach the old focus before Chromium applies inertness.
+        focus?.blur();
+        if (active !== request) return;
+      }
       turn = document.startViewTransition(update);
     } catch (error) {
       fallback();

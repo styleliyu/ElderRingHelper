@@ -220,18 +220,24 @@ it("keeps missing library identities out of the player controls, including old r
   expect(host.textContent + playerLabels).not.toMatch(/lost-library|er:weapon:1|legacy_row_key/);
 });
 
-it("recovers an English-only entry when the old title is an identifier, without leaking it in a tooltip", async () => {
+it.each([
+  ["guide-2026-12-25.3", "法环重铸"],
+  ["notes-2026-12-25.3", "法环重铸"],
+  ["2.3.4.1-guide-2026-12-25.3", "法环重铸 · 2.3.4.1"],
+  ["alpha-guide-2026-12-25.3", "法环重铸 · Alpha"],
+])("recovers an English-only entry and shows only the player release for %s", async (version, title) => {
   const old = { ...item, label: item.id };
   const owner = "reforged-guide";
   library.set(owner, old, true);
   const lookup = vi.fn().mockResolvedValue(new Map([[item.id, { entity_id: item.id, entity_type: "weapon",
     name_zh: item.id, name_en: "Sword of Night" }]]));
-  dispose = renderSavedPage(host, library, owner, undefined, { entrySummaries: lookup }, { datasets, selected });
+  const choices = datasets.map(choice => choice.id === owner ? { ...choice, version } : choice);
+  dispose = renderSavedPage(host, library, owner, undefined, { entrySummaries: lookup }, { datasets: choices, selected });
   const row = ownerRow(owner);
   await vi.waitFor(() => expect(row.querySelector(".saved-item__link")?.textContent).toBe("Sword of Night"));
   expect(row.querySelector(".saved-item__link")?.getAttribute("title")).toBeNull();
-  expect(row.querySelector(".saved-item__source")?.getAttribute("title")).toContain("资料 2026-12-25");
-  expect(row.querySelector(".saved-item__source")?.getAttribute("title")).not.toContain("guide-");
+  expect(row.querySelector(".saved-item__source")?.getAttribute("title")).toBe(title);
+  expect(row.outerHTML).not.toMatch(/(?:guide|notes)-2026|2026-12-25/);
   expect(target(row).searchParams.get("dataset")).toBe(owner);
   expect(target(row).hash).toContain(encodeURIComponent(old.id));
   expect(library.list(owner)).toEqual([old]);

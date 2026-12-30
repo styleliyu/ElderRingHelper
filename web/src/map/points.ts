@@ -2,15 +2,13 @@ import { element } from "../dom";
 import { sheetKey, type MapPoints, type MapSheet } from "../api/map-points";
 import { t } from "../i18n";
 import { mountSpatialView, type SpatialViewOptions, type SpatialViewState } from "./spatial-view";
+import { sheetName } from "./labels";
 
-function layerName(sheet: MapSheet, ordinal: number) {
+function sheetOption(sheet: MapSheet, ordinal: number) {
   const { space, source } = sheet;
-  const layer = space.map_layer === "underground" ? t("地下", "Underground")
-    : space.map_layer === "realm_of_shadow" ? t("幽影之地", "Realm of Shadow") : t("交界地地表", "Lands Between");
   const entry = source.routes[0]!;
   const name = t(entry.name, entry.name_en || entry.name);
-  const floor = t("楼层 " + space.floor, "Floor " + space.floor);
-  return [ordinal + ". " + layer, floor, name + (source.routes.length > 1 ? " …" : "")].join(" · ");
+  return ordinal + ". " + sheetName(space) + " · " + name + (source.routes.length > 1 ? " …" : "");
 }
 
 export function showPoints(
@@ -20,11 +18,10 @@ export function showPoints(
   if (signal.aborted || !data.sheets.length) return;
   const label = element("label", "map-sheet-picker");
   const title = element("span", undefined, t("已核验的相对位置", "Verified relative positions"));
-  const note = element("small", undefined, t("仅标出已核验的拾取点与宝箱。下方文字列表保留全部线索。",
-    "Only verified pickups and chests are marked. The list below includes all clues."));
+  const note = element("small", undefined, t("仅标出已核验的拾取点与宝箱。", "Only verified pickups and chests are marked."));
   const select = element("select");
-  select.setAttribute("aria-label", t("选择位置图与楼层", "Select a map and floor"));
-  for (const [i, sheet] of data.sheets.entries()) select.add(new Option(layerName(sheet, i + 1), String(i)));
+  select.ariaLabel = t("选择位置图与楼层", "Select a map and floor");
+  for (const [i, sheet] of data.sheets.entries()) select.add(new Option(sheetOption(sheet, i + 1), String(i)));
   select.selectedIndex = Math.max(0, initial ? data.sheets.findIndex(s => sheetKey(s.space) === sheetKey(initial)) : 0);
   label.append(title);
   if (data.sheets.length > 1) label.append(select);

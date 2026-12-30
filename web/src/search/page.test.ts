@@ -5,7 +5,7 @@ import { ApiClientError } from "../api/client";
 import { fixtureSearchResponse } from "../api/fixtures";
 import type { SearchRequest, SearchResponse } from "../api/types";
 import { setLocale } from "../i18n";
-import { mountSearchPage } from "./page";
+import { mountSearchPage, searchAnchor } from "./page";
 
 type SearchApi = Pick<ApiClient, "search">;
 
@@ -37,6 +37,24 @@ function mount(query: string, api: SearchApi = resolvedApi(), guideDataset?: str
 }
 
 afterEach(() => setLocale("zh", false));
+
+it.each(["icon", "lookup", "filters"])("returns to the %s launcher instead of a closed modal's fields", kind => {
+  const workspace = document.createElement("main");
+  const sheet = kind === "filters";
+  workspace.innerHTML = `<form><div class="search-primary">
+    <input role="combobox" aria-expanded="true" id="suggestions">
+    <button id="trigger" ${sheet ? 'class="filter-orb"' : 'aria-haspopup="dialog"'} aria-expanded="true"></button>
+  </div></form>
+  <${sheet ? 'aside aria-modal="true"' : 'dialog open'} class="${kind === "icon" ? "visual-shared" : kind}">
+    <input ${kind === "lookup" ? "" : 'id="draft"'} value="private"><ul></ul>
+  </${sheet ? "aside" : "dialog"}>`;
+  document.body.append(workspace);
+  workspace.querySelector<HTMLInputElement>("input[value=private]")!.focus();
+  expect(searchAnchor(workspace)).toEqual({ scrollY: window.scrollY, focus: "trigger" });
+  workspace.querySelector<HTMLInputElement>("#suggestions")!.focus();
+  expect(searchAnchor(workspace).focus).toBe("suggestions");
+  workspace.remove();
+});
 
 describe("verified weapon scaling", () => {
   it.each(["zh", "en"] as const)("shows the grade, level and requirements separately in %s", async locale => {
@@ -498,6 +516,26 @@ describe("catalog navigation while results are pending", () => {
     },
   );
 
+  it.each([false, true])("distinguishes a queued pager focus scroll from a later movement (%s)", async moved => {
+    const { container, results, next, finish, dispose } = await pendingCatalog();
+    try {
+      vi.stubGlobal("scrollY", 1900);
+      next.focus();
+      expect(searchAnchor(container).focus).toBe(next.id);
+      next.click();
+      window.dispatchEvent(new Event("scroll"));
+      expect(searchAnchor(container).focus).toBeNull();
+      if (moved) {
+        vi.stubGlobal("scrollY", 1600);
+        window.dispatchEvent(new Event("scroll"));
+      }
+      finish();
+      await tick();
+      expect(results.scrollIntoView).toHaveBeenCalledTimes(moved ? 0 : 1);
+      expect(document.activeElement).toBe(moved ? document.body : results.querySelector("h2"));
+    } finally { vi.unstubAllGlobals(); dispose(); }
+  });
+
   it.each(["deep", "visible", "wheel", "scroll", "indirect", "drawer"])(
     "only reveals an offscreen catalog on direct sidebar category changes (%s)", async via => {
       const { results, armor, container, finish, dispose } = await pendingCatalog();
@@ -561,6 +599,65 @@ describe("catalog navigation while results are pending", () => {
 });
 
 describe("search page", () => {
+  it("retries a transient load-more failure once per click without discarding prior rows", async () => {
+    let failures = 2;
+    const search = vi.fn(async (body: SearchRequest) => {
+      if (body.cursor && failures-- > 0) throw new ApiClientError("offline", "network");
+      const data = fixtureSearchResponse(body);
+      const id = body.cursor ? "second" : "first";
+      const row = { ...data.groups[0]!.results[0]!, entity_id: id, article_entity_id: id, group_id: "group:" + id };
+      return { ...data, groups: [{ name: row.entity_type, total: 2, results: [row] }], total: 2,
+        ordered_result_ids: [id], weak_total: 0, weak_results: [], next_cursor: body.cursor ? null : "second-page" };
+    });
+    const { container, dispose } = mount("q=剑", apiFrom(search));
+    try {
+      await tick();
+      const first = container.querySelector(".result-link")!;
+      const retry = () => container.querySelector<HTMLButtonElement>(".search-append-error button")!;
+      const more = container.querySelector<HTMLButtonElement>(".pagination button")!;
+      more.focus();
+      more.click();
+      await tick();
+      expect(document.activeElement).toBe(retry());
+      expect(container.querySelector(".pagination button:enabled")).toBeNull();
+      retry().click();
+      retry().click();
+      await tick();
+      expect(container.querySelectorAll(".search-append-error")).toHaveLength(1);
+      expect(search).toHaveBeenCalledTimes(3);
+      retry().click();
+      await tick();
+      expect(search.mock.calls.slice(1).map(([request]) => request.cursor)).toEqual(["second-page", "second-page", "second-page"]);
+      expect(container.querySelector(".result-link")).toBe(first);
+      expect(container.querySelectorAll(".result-link")).toHaveLength(2);
+      expect(retry()).toBeNull();
+      expect(document.activeElement).toBe(container.querySelectorAll(".result-link")[1]);
+    } finally { dispose(); container.remove(); }
+  });
+
+  it("returns focus after a retry without taking it back from a new draft", async () => {
+    const search = vi.fn(async (request: SearchRequest) => fixtureSearchResponse(request));
+    search.mockRejectedValueOnce(new Error("offline"));
+    const { container, dispose } = mount("q=剑", apiFrom(search));
+    try {
+      await tick();
+      const retry = () => container.querySelector<HTMLButtonElement>(".state-panel--error button")!;
+      retry().focus();
+      retry().click();
+      await tick();
+      expect(document.activeElement).toBe(container.querySelector(".results-header h2"));
+      search.mockRejectedValueOnce(new Error("offline"));
+      const input = container.querySelector<HTMLInputElement>("[name=query]")!;
+      input.form!.requestSubmit();
+      await tick();
+      retry().focus();
+      retry().click();
+      input.focus();
+      await tick();
+      expect(document.activeElement).toBe(input);
+    } finally { dispose(); container.remove(); }
+  });
+
   it.each(["zh", "en"] as const)("appends rows without replacing open configurations or adding totals on cursor expiry (%s)", async lang => {
     setLocale(lang, false);
     const search = vi.fn(async (body: SearchRequest) => {

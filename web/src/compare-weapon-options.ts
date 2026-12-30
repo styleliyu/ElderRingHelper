@@ -5,7 +5,7 @@ import { compareSlotsHash, type CompareSlot } from "./compare-state";
 import { comparisonWeaponOptions, handConfig } from "./compare-workshop";
 import { button, element } from "./dom";
 import { coatingPicker } from "./entry-detail/weapon-coating";
-import { workshopPicker } from "./entry-detail/workshop-picker";
+import { finishPicker, restorePicker, workshopPicker } from "./entry-detail/workshop-picker";
 import { entryLabel } from "./saved-label";
 import "./compare-weapon-options.css";
 
@@ -14,7 +14,7 @@ type Pair<T> = [T, T];
 type Side = typeof sides[number];
 type Field = "ash" | "coating";
 
-export function weaponOptionPanel() {
+export function weaponOptionPanel(updateLayout: (run: () => void) => void) {
   const panel = element("details", "compare-weapon-options");
   const summary = element("summary", undefined, "武器工坊 · 战灰与附魔");
   const grid = element("div", "compare-weapon-options__grid");
@@ -62,20 +62,31 @@ export function weaponOptionPanel() {
       host.replaceChildren(element("span", "muted", "读取中…"));
       const options = await comparisonWeaponOptions(slot, detail, book, api, signal).catch(() => undefined);
       if (!active()) return;
-      host.removeAttribute("aria-busy");
+      let requested: HTMLElement | null = null;
+      const replace = (...nodes: HTMLElement[]) => updateLayout(() => {
+        if (!active()) return;
+        finishPicker(host, () => {
+          host.removeAttribute("aria-busy");
+          host.replaceChildren(...nodes);
+          return host.querySelector<HTMLElement>("summary, button") ?? summary;
+        });
+        if (requested) restorePicker(requested);
+      });
       const ash = slot.setup?.ash ?? "", coating = slot.setup?.coating ?? "";
       if (!options || (ash && !options.ashes?.choices.some(item => item.id === ash))
         || (coating && !options.coatings.some(item => item.id === coating))) {
-        host.replaceChildren(element("span", "muted", "无法确认可用的战灰或附魔"), button("重试", () => {
-          if (active()) void render(side, host, signal);
-        }, "text-link"));
+        const retry = button("重试", () => {
+          if (!active()) return;
+          host.tabIndex = -1;
+          host.focus({ preventScroll: true });
+          void render(side, host, signal);
+        });
+        replace(element("span", "muted", "无法确认可用的战灰或附魔"), retry);
         return;
       }
       const control = (field: Field) => (side ? "right" : "left") + "-weapon-" + field;
-      // Both pickers report their initial selection while mounting.
-      let mounted = false;
       function change(field: Field, value: string) {
-        if (!mounted || !hand || !active() || value === (field === "ash" ? ash : coating)) return;
+        if (!fields.isConnected || !hand || !active() || value === (field === "ash" ? ash : coating)) return;
         slot.upgrade = hand.level;
         slot.affinity = hand.affinity;
         slot.context = "shared";
@@ -90,21 +101,21 @@ export function weaponOptionPanel() {
       if (options.ashes?.choices.length) {
         workshopPicker(fields, "ash", "战灰", "自带 · " + options.ashes.name, options.ashes.choices,
           ash, item => change("ash", item?.id ?? ""));
-      } else unavailable("战灰", options.fixed ? "不可更换" : "暂无适配资料");
+      } else if (options.fixed) unavailable("战技", options.fixed + " · 不可更换");
+      else unavailable("战灰", "暂无适配资料");
       if (options.coatings.length) {
         coatingPicker(fields, options.coatings, coating, item => change("coating", item?.id ?? ""));
       } else unavailable("附魔", options.canEnchant ? "暂无适配资料" : "不可附魔");
       fields.querySelectorAll(".ash-note, .coating-note").forEach(note => note.remove());
-      host.replaceChildren(fields);
-      mounted = true;
       for (const field of ["ash", "coating"] as const) {
         const trigger = fields.querySelector<HTMLElement>("." + field + "-picker > summary");
         if (!trigger) continue;
         trigger.dataset.compareControl = control(field);
         trigger.setAttribute("aria-label", (side ? "右侧" : "左侧") + (field === "ash" ? "战灰" : "附魔")
           + " · " + trigger.textContent);
-        if (control(field) === focus && document.activeElement === document.body) trigger.focus({ preventScroll: true });
+        if (control(field) === focus) requested = trigger;
       }
+      replace(fields);
     }
 
     function toggle() {

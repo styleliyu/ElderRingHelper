@@ -127,6 +127,13 @@ describe("entry enrichments", () => {
     expect(root.querySelector(".mechanic-card")?.textContent).toContain("法魂 3.0.2.0");
     expect(root.querySelector(".mechanic-card")?.textContent).not.toContain("regulation-");
   });
+  it("keeps playable versions and omits build dates in equipment comparisons", () => {
+    const stats = ["1.17.1", "tht-1.17.1-2026.09.28/regulation-11711000", "2026.12.26",
+      "convergence-2026.12.26", "tht-2026.12.26"].map(game_version => ({ game_version, weight: 3 }));
+    const root = renderDetailSection(section({ stats }, "weapon"), entry);
+    expect(root.textContent).toContain("重回巅峰 1.17.1");
+    expect(root.textContent).not.toMatch(/2026|regulation-/);
+  });
   it("keeps equipment zeros, unknown values and units in grouped rows", () => {
     const root = renderDetailSection(section({ stats: [{
       projection_version: "p10-equipment-v1", weight: 10, upgrade_level: 0, affinity: "standard",
@@ -189,10 +196,11 @@ describe("entry enrichments", () => {
     const render = (items: unknown[]) => renderDetailSection(section({ links: items }, "geography"), entry);
     try {
       setLocale("en", false);
-      const group = render(links).querySelector("details")!;
+      const group = render([links[0], links[0]]).querySelector("details")!;
       expect(group.open).toBe(true);
       expect(group.querySelector("summary")?.textContent).toBe("Related Locations");
       expect(group.querySelectorAll("a")).toHaveLength(1);
+      expect(group.querySelector("small")?.textContent).toBe("Field treasure");
       expect(group.querySelector("a")?.getAttribute("href")).toBe("#/entry/er%3Aplace%3A40020");
       const view = render([...links, { ...link, note: "宝箱" }, { ...link, entity_id: "er:place:2" },
         { ...link, name_en: "Other room" }, { ...link, entity_id: "" },
@@ -202,7 +210,7 @@ describe("entry enrichments", () => {
       expect([...places.querySelectorAll("a")].map(a => a.textContent)).toEqual([
         link.name, link.name, link.name, "Other room",
       ]);
-      expect(places.querySelector("small")?.textContent).toBe("Chest");
+      expect([...places.querySelectorAll("small")].map(n => n.textContent)).toEqual(["Field treasure", "Chest"]);
       expect(view.querySelector('[data-relation="item"] summary')?.textContent).toBe("Items Found Here");
       expect(view.querySelectorAll('[data-relation="item"] a')).toHaveLength(2);
       expect(render([{ ...link, relation: "item", entity_id: "" }]).querySelector("details")).toBeNull();
@@ -210,7 +218,12 @@ describe("entry enrichments", () => {
     const chinese = render([...links, links[0]]);
     expect(chinese.querySelector("summary")?.textContent).toBe("相关地点");
     expect(chinese.querySelectorAll("a")).toHaveLength(2);
-    expect([...chinese.querySelectorAll("small")].map(n => n.textContent)).toEqual(links.map(row => row.note));
+    expect([...chinese.querySelectorAll("small")].map(n => n.textContent)).toEqual(["场景宝物", "宝箱"]);
+    const uniform = render([links[0], { ...link, entity_id: "er:place:200", note: "场景宝物；触发条件参见获取方式" }]);
+    expect(uniform.querySelectorAll("a")).toHaveLength(2);
+    expect(uniform.querySelectorAll("small")).toHaveLength(1);
+    expect(uniform.querySelector("details > small")?.textContent).toBe("场景宝物");
+    expect(uniform.textContent).not.toContain("获取方式");
   });
 
   it("keeps partial event locations and acquisition hints explicit in both languages", () => {

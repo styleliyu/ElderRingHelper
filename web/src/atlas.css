@@ -4,6 +4,22 @@
   background-color: var(--color-canvas);
 }
 .app-shell--search .main-content { padding-top: 0; }
+.app-shell[data-page="entry"] > .main-content { padding-top: .5rem; }
+.app-shell[data-page="map"] .main-content {
+  max-width: calc(80rem + var(--atlas-gutter) * 2);
+  margin-inline: auto;
+}
+.app-shell[data-page="map"] .main-content:has(.has-atlas, .map-loading) {
+  max-width: 112rem;
+  padding-top: .4rem;
+}
+.app-shell[data-page="map"] .main-content:has(.has-atlas, .map-loading) > .page-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
 .scope-paused {
   display: flex;
   align-items: center;
@@ -87,8 +103,6 @@
   font-weight: 500;
   font-size: 1rem;
 }
-.site-nav [hidden] { display: none; }
-.auxiliary-tools .auxiliary-places { display: none; }
 .nav-link:hover, .nav-link[aria-current] { color: var(--color-accent-strong); }
 .nav-link[aria-current]::before {
   content: "";
@@ -190,8 +204,7 @@
 
 }
 .app-shell[data-page="feedback"] > .main-content { --page-inset: max(var(--atlas-gutter), (100% - 48rem) / 2); }
-.app-shell[data-page="integrations"] > .main-content,
-.app-shell[data-page="entry"] > .main-content:has(.quest-reading) { --page-inset: max(var(--atlas-gutter), (100% - 72rem) / 2); }
+.app-shell[data-page="integrations"] > .main-content { --page-inset: max(var(--atlas-gutter), (100% - 72rem) / 2); }
 .app-shell--multiple .site-header { --color-line: rgb(203 184 137 / .25); }
 .app-shell--guide {
   --color-accent: var(--library-color, #d4b473);
@@ -293,6 +306,8 @@
   .site-header .dataset-picker__trigger { gap: .35rem; padding-inline: .42rem; }
 }
 @media (max-width: 24rem) {
+  .site-header { column-gap: .23rem; padding-inline: 2.25vw; }
+  .site-header .dataset-control { margin-inline-end: 0; }
   .site-header .brand-title, .site-header .site-nav .nav-link .entry-sigil { display: none; }
   .site-header .dataset-picker__trigger { max-width: 39vw; }
 }
@@ -311,10 +326,11 @@
 }
 @container masthead (max-width: 22rem) {
   .site-header .brand-title, .site-header .site-nav .nav-link .entry-sigil { display: none; }
+  .site-header .dataset-picker__trigger { padding-inline: .22rem; gap: .22rem; max-width: 43vw; }
 }
 @container masthead (max-width: 17rem) {
-  .site-header .nav-link.nav-places:lang(en) { display: none; }
-  .auxiliary-tools .auxiliary-places:lang(en) { display: flex; }
+  .site-header .site-nav:lang(en) { gap: 0; }
+  .site-header .nav-link:lang(en) { padding-inline: 0; flex-basis: 44px; }
   .app-shell--multiple .dataset-picker__trigger .entry-sigil { display: inline-flex; width: 1rem; }
   .app-shell--multiple .dataset-picker__label { display: none; }
 }
@@ -332,6 +348,8 @@
   }
   .site-header .dataset-control { margin: 0; }
   .site-header .dataset-picker__trigger { padding-inline: 4px; gap: 4px; }
+}
+@container masthead (max-width: 14rem) {
   .site-header .site-nav { height: auto; flex-wrap: wrap; }
-  .site-header .nav-link { flex-basis: 26%; height: auto; min-height: 1.8rem; }
+  .site-header .site-nav .nav-link { flex-basis: 26%; height: auto; min-height: 1.8rem; }
 }

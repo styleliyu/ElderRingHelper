@@ -6,7 +6,6 @@
   overflow-wrap: anywhere;
   text-align: start;
 }
-.multi-icon-dialog [hidden] { display: none; }
 .multi-icon-heading, .multi-icon-group > header {
   display: flex;
   align-items: center;
@@ -77,7 +76,7 @@
 .multi-icon-crop [role="status"]:not(:empty) { color: var(--color-error); padding-block: .5rem; }
 .multi-icon-crop canvas:not([hidden]) { max-height: 32dvh; }
 .multi-icon-matches { min-width: 0; }
-.multi-icon-matches .multi-icon-progress { color: var(--color-accent-strong); scroll-margin-top: 5rem; }
+.multi-icon-matches .multi-icon-progress { color: var(--color-accent-strong); scroll-margin-top: .75rem; }
 .multi-icon-group { border-top: 1px solid var(--color-line); padding-top: .75rem; }
 .multi-icon-group > header { flex-wrap: wrap; margin-bottom: .75rem; }
 .multi-icon-group > header h3 { font-size: 1.125rem; }
@@ -88,12 +87,12 @@
 .multi-icon-cards .multi-icon-more { margin: .5rem auto 0; display: block; min-height: 2.75rem; }
 
 @media (min-width: 57rem) {
-  .multi-icon-dialog:not(.icon-search)[data-matches] { width: min(95vw, 84rem); }
-  .multi-icon-dialog:not(.icon-search)[data-matches] .multi-icon-layout {
+  .multi-icon-dialog:not(.icon-search) { width: min(95vw, 84rem); height: 90dvh; }
+  .multi-icon-dialog:not(.icon-search) .multi-icon-layout {
     grid-template-columns: clamp(20rem, 28vw, 26rem) minmax(0, 1fr);
     gap: var(--dialog-gap);
   }
-  .multi-icon-dialog:not(.icon-search)[data-matches] .multi-icon-setup {
+  .multi-icon-dialog:not(.icon-search) .multi-icon-setup {
     position: sticky;
     top: 5rem;
     align-self: start;

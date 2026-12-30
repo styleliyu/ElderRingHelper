@@ -28,9 +28,7 @@ function sideLabel(choice: DatasetChoice, detail: EntryDetailResponse, side: Rea
   const { context, affinity, upgradeLevel } = parseDetailState(new URLSearchParams(side.query));
   const settings = statContext({ context: context || null, affinity, upgrade_level: upgradeLevel });
   if (!title || internalGuideText(settings)) return;
-  const label = node("span");
-  label.append(node("strong", "", title), node("small", "", [datasetShortName(choice), settings].filter(Boolean).join(" · ")));
-  return label;
+  return { title, caption: [datasetShortName(choice), settings].filter(Boolean).join(" · ") };
 }
 
 export async function loadReadingPairs(
@@ -77,9 +75,9 @@ export async function loadReadingPairs(
     toggle.hidden = items.length <= PREVIEW_SIZE;
     if (toggle.hidden) expanded = false;
     toggle.setAttribute("aria-expanded", String(expanded));
-    toggle.textContent = expanded ? t("收起", "Show less") : t(`全部 ${items.length} 组`, `View all ${items.length}`);
+    toggle.textContent = expanded ? t("收起", "Show less") : t("全部并读", "View all");
     toggle.setAttribute("aria-label", expanded ? t("收起常用并读", "Show fewer saved pairs")
-      : t(`查看全部 ${items.length} 组常用并读`, `View all ${items.length} saved pairs`));
+      : t("查看全部常用并读", "View all saved pairs"));
     // A new save can push the return target down while the reader is away.
     const preview = items.slice(0, PREVIEW_SIZE);
     if (returnRow?.parentElement === list && !preview.includes(returnRow)) preview[PREVIEW_SIZE - 1] = returnRow;
@@ -100,9 +98,15 @@ export async function loadReadingPairs(
     open.dataset.homePairKey = key;
     if (history.state?.homeView?.key === key) returnRow = row;
     open.href = selectionHref(pair[0].dataset, ids, detailHash(pair[0].id, parseDetailState(new URLSearchParams(pair[0].query))));
-    const names = [first, second].map(label => Array.from(label.children, part => part.textContent).join(" · ")).join(" / ");
+    const labels = first.title === second.title
+      ? [{ title: first.title, caption: first.caption + " / " + second.caption }] : [first, second];
+    const names = labels.map(side => side.title + " · " + side.caption).join(" / ");
     open.setAttribute("aria-label", t("继续并读", "Reopen pair") + " · " + names);
-    open.append(first, second);
+    for (const { title, caption } of labels) {
+      const label = node("span");
+      label.append(node("strong", "", title), node("small", "", caption));
+      open.append(label);
+    }
     const remove = button(t("移除", "Remove"));
     remove.setAttribute("aria-label", t("移除常用并读", "Remove saved pair") + " · " + names);
     const hide = () => {
@@ -118,7 +122,7 @@ export async function loadReadingPairs(
       }
       const visible = list.querySelectorAll<HTMLAnchorElement>("li:not([hidden]) > a");
       const next = visible[index] ?? visible[index - 1];
-      (next ?? input).focus({ preventScroll: true });
+      (next ?? input).focus();
       const state = history.state;
       if (state?.homeView?.key === key) {
         const homeView = next ? { key: next.dataset.homePairKey, top: next.getBoundingClientRect().top } : undefined;

@@ -64,8 +64,10 @@ export function attachSuggestions(
     input.setAttribute("aria-expanded", "false");
     input.removeAttribute("aria-activedescendant");
     menu.hidden = true;
-    list.replaceChildren();
-    links = [];
+    if (links.length) {
+      links = [];
+      list.replaceChildren();
+    }
     active = -1;
   };
   const select = (index: number) => {
@@ -212,7 +214,8 @@ export function attachSuggestions(
     if (event.relatedTarget instanceof Node && menu.contains(event.relatedTarget)) return;
     dismiss();
   }, events);
-  menu.addEventListener("mousedown", event => { if (event.button === 0) event.preventDefault(); }, events);
+  // Keep focus on the combobox while the browser handles click, auxclick or the context menu.
+  menu.addEventListener("mousedown", event => event.preventDefault(), events);
   document.addEventListener("pointerdown", event => {
     if (event.target !== input && event.target instanceof Node && !menu.contains(event.target)) dismiss();
   }, events);

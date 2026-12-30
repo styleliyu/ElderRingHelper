@@ -5,7 +5,6 @@
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
-.saved-library [hidden] { display: none !important; }
 .saved-tools, .saved-context-banner, .saved-context-banner__others,
 .saved-backup__controls, .saved-backup__receipt, .saved-checklist, .saved-routes,
 .saved-failure, .saved-changes, .saved-filters, .saved-section__heading {
@@ -44,7 +43,6 @@
 }
 .saved-backup__controls, .saved-backup__receipt:not(:empty),
 .saved-backup__status:not(:empty), .saved-backup__preview:not(:empty) { margin-top: .55rem; }
-.saved-backup__controls small { font-size: .8rem; }
 .saved-checklist__title, .saved-routes__title { margin: 0; font: 600 1rem var(--font-display); }
 .saved-checklist__scope, .saved-routes__scope { flex: 1 1 15rem; }
 .saved-checklist__status, .saved-routes__status { flex-basis: 100%; color: var(--color-accent-strong); }
@@ -244,7 +242,8 @@
   scroll-margin-top: calc(var(--atlas-header-height, 0px) + 1rem);
 }
 .saved-note small { display: block; margin-top: .2rem; font-variant-numeric: tabular-nums; }
-.saved-library:has(.saved-loadout[open], .crafting-list-panel[open]) .saved-empty--initial { display: none; }
+.saved-library:has(.saved-tools > details[open], .crafting-list-panel[open],
+  .quest-journal__review[open], .quest-journal__actions > button + button) .saved-empty--initial { display: none; }
 .saved-empty {
   padding-block: clamp(2rem, 8vh, 5rem);
   text-align: center;

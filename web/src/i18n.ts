@@ -486,9 +486,8 @@ export const CLASS_GEAR_SLOT_LABELS_EN: Record<string, string> = {
 
 export const GEOGRAPHY_NOTES_EN: Record<string, string> = {
   "宝箱": "Chest",
-  "宝箱；触发条件参见获取方式": "Chest. See acquisition details when available.",
-  "场景宝物；触发条件参见获取方式": "Field treasure. See acquisition details when available.",
-  "场景事件奖励；触发条件参见获取方式": "Event reward. See acquisition details when available.",
+  "场景宝物": "Field treasure",
+  "场景事件奖励": "Event reward",
   "场景事件奖励，触发条件未确认。": "Event reward. Trigger conditions are unconfirmed.",
   "出现场所": "Encounter location",
 };

@@ -2,6 +2,7 @@ import { ApiClientError, type ApiClient } from "./api/client";
 import { mountComparison, type CompareDatasetChoice, type CompareSlot, type MountComparisonOptions } from "./compare";
 import { createStatePanel } from "./components/state-panel";
 import { datasetReferenceLabel } from "./dataset-selection";
+import { statusElement } from "./dom";
 import { t } from "./i18n";
 import { isGuideDataset } from "./datasets";
 
@@ -26,8 +27,7 @@ async function comparisonChoices(request: Registry, current: string) {
     : [{ id: current, label: datasetReferenceLabel(current), available: true }];
   const notice = legacy
     ? t("只能对比同一资料库中的词条。", "This service supports comparisons within the current dataset only.")
-    : t("暂时无法读取资料库列表。可在当前库中对比，或刷新重试。",
-      "The dataset list is temporarily unavailable. Compare entries here or refresh to try again.");
+    : t("暂时无法读取资料库列表。可用当前库，或刷新重试。", "Library list unavailable. Use this library or refresh.");
   return { datasets, notice };
 }
 
@@ -37,8 +37,7 @@ export function mountRegisteredComparison(
   let disposed = false;
   let unmount: (() => void) | undefined;
   host.replaceChildren(createStatePanel({
-    kind: "loading", title: t("正在准备对比", "Loading comparison"),
-    message: t("正在查找可用的资料库。", "Checking available datasets."),
+    kind: "loading", title: t("正在准备对比", "Loading comparison"), message: "",
   }));
   void comparisonChoices(request, options.defaultDataset).then(({ datasets, notice }) => {
     if (disposed) return;
@@ -63,12 +62,9 @@ export function mountRegisteredComparison(
       },
     });
     if (notice || skipped) {
-      note = document.createElement("p");
-      note.className = "search-notice";
-      note.setAttribute("role", "status");
+      note = statusElement("p", "search-notice");
       note.textContent = notice || t(
-        "部分词条所属的资料库不可用，请重新选择。",
-        "Some entries belong to unavailable datasets. Choose replacements in the empty slots.",
+        "部分词条所属的资料库不可用，请重新选择。", "Some libraries are unavailable. Pick replacement entries.",
       );
       host.prepend(note);
     }

@@ -1,4 +1,5 @@
 import type { EntryDetailResponse } from "./api/types";
+import { matchesSettings } from "./compare-basis";
 import {
   canonicalAffinity, compareGroupForType, comparisonDatasetName, enemyStats, entryType, weaponStat,
   type CompareDatasetChoice,
@@ -29,7 +30,7 @@ export interface ComparisonPlan {
   sources: Pair<PlanSource>;
 }
 
-export type PlanCandidate = { plan: ComparisonPlan; issue?: never } | { plan?: never; issue: string };
+export type PlanCandidate = { plan: ComparisonPlan; settings: string[]; issue?: never } | { plan?: never; issue: string };
 export type PlanRestore =
   | { plan: ComparisonPlan; details: Pair<EntryDetailResponse>; changed: boolean }
   | { issue: string };
@@ -103,31 +104,27 @@ export function readComparisonPlans() {
 
 export function writeComparisonPlan(plan: ComparisonPlan, previous?: ComparisonPlan): string {
   if (!validPlan(plan)) return t("方案名称或词条配置无效。", "The name or configuration is invalid.");
-  const key = planKey(plan);
-  try {
-    const storage = window.localStorage;
-    const saved = storage.getItem(key);
-    if (saved !== (previous ? JSON.stringify(previous) : null)) {
-      return t("方案已变更，请重新打开列表。", "Local data changed. Reopen the plan list.");
-    }
-    storage.setItem(key, JSON.stringify(plan));
-    return "";
-  } catch {
-    return t("本机保存失败。请检查权限和剩余空间，或复制对比链接。", "Could not save. Check browser storage and free space, or copy the comparison link.");
-  }
+  return changePlan(planKey(plan), previous, plan);
 }
 
 export function removeComparisonPlan(plan: ComparisonPlan): string {
-  const key = planKey(plan);
+  return changePlan(planKey(plan), plan);
+}
+
+export const changedPlanMessage = () => t("方案已变更，请重新打开列表。", "Local data changed. Reopen the plan list.");
+
+function changePlan(key: string, previous?: ComparisonPlan, next?: ComparisonPlan) {
   try {
     const storage = window.localStorage;
-    if (storage.getItem(key) !== JSON.stringify(plan)) {
-      return t("方案已变更，请重新打开列表。", "Local data changed. Reopen the plan list.");
+    if (storage.getItem(key) !== (previous ? JSON.stringify(previous) : null)) {
+      return changedPlanMessage();
     }
-    storage.removeItem(key);
+    if (next) storage.setItem(key, JSON.stringify(next));
+    else storage.removeItem(key);
     return "";
   } catch {
-    return t("未能删除本机方案，请检查浏览器存储权限。", "Could not delete this plan. Check browser storage permissions.");
+    return next ? t("本机保存失败。请检查权限和剩余空间，或复制对比链接。", "Could not save. Check storage or copy the comparison link.")
+      : t("未能删除本机方案，请检查浏览器存储权限。", "Could not delete this plan. Check browser storage permissions.");
   }
 }
 
@@ -167,7 +164,7 @@ export function currentComparisonPlan(
   }
   const pair: Pair<CompareSlot> = [{ ...slots[0] }, { ...slots[1] }];
   const sources: PlanSource[] = [];
-  const titles: string[] = [];
+  const settings: string[] = [];
   for (const side of [0, 1] as const) {
     const slot = pair[side];
     const detail = details[side]!;
@@ -189,14 +186,11 @@ export function currentComparisonPlan(
       || (group !== "weapon" && hasWeaponSetting)
       || (group !== "enemy" && slot.phase)
       || (group === "enemy" && !guide && !phase)
-      || (group === "weapon" && !guide && (!stat
-        || (slot.upgrade != null && slot.upgrade !== stat.upgrade_level)
-        || (slot.affinity && canonicalAffinity(slot.affinity) !== canonicalAffinity(stat.affinity))
-        || (stat.context && stat.context !== "shared" && stat.context !== (slot.context ?? "pve"))));
+      || (group === "weapon" && !guide && (!stat || !matchesSettings(slot, stat)));
     if (unsupported) return {
       issue: t("当前资料不支持此配置，请重置或更换词条。", "These settings are unavailable. Reset them or choose a different entry."),
     };
-    titles.push([slot.label, extras?.ash, extras?.coating].filter(Boolean).join(" · "));
+    settings.push([extras?.ash, extras?.coating].filter(Boolean).join(" · "));
     sources.push({
       revision: revision(choice), build: detail.build_id ?? "", canonicalId: detail.entry.entity_id, guide,
       ...(phase?.variant_id ? { variant: phase.variant_id } : {}),
@@ -205,7 +199,8 @@ export function currentComparisonPlan(
   if (JSON.stringify(slotKey(pair[0], sources[0]!)) === JSON.stringify(slotKey(pair[1], sources[1]!))) {
     return { issue: t("两侧为相同词条且配置一致，请更换一侧。", "Both entries and settings are identical. Change one side.") };
   }
-  return { plan: {
+  const titles = pair.map((slot, i) => [slot.label, settings[i]].filter(Boolean).join(" · "));
+  return { settings, plan: {
     name: titles.map(title => title.length > 48 ? title.slice(0, 47) + "…" : title).join(" ⇄ "),
     slots: pair, sources: [sources[0]!, sources[1]!],
   } };

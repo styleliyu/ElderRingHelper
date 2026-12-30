@@ -2,7 +2,7 @@ type Title = { id: string; name: string };
 export type MechanicTopic = { label: string; titles: RegExp[]; condition?: RegExp; labels?: string[] };
 
 // The patterns order titles inside one library. Conditions come from that entry's visible facts.
-const topics = new Map<string, MechanicTopic[]>([
+export const topics = new Map<string, MechanicTopic[]>([
   ["convergence", [
     { label: "职业与开局", titles: [/职业/, /开局|初始解锁/] },
     { label: "装备与附魔", titles: [/防具.*附魔/, /附魔.*分类|弓箭.*补正/, /武器.*强化|触媒/] },
@@ -48,8 +48,8 @@ const topics = new Map<string, MechanicTopic[]>([
     { label: "版本差异与补救", titles: [/版本.*差异/, /旧攻略|旧版/, /追忆.*补救/] },
   ]],
   ["onimusha-guide", [
-    { label: "职业与商店", titles: [/职业|初始/, /商店/], condition: /初始等级|起始能力|商人/ },
-    { label: "坐骑与界面", titles: [/坐骑|机关马/, /界面|设置/], condition: /替换对象|菜单路径|显示选择/ },
+    { label: "职业与商店", titles: [/职业|初始/, /商店/] },
+    { label: "坐骑与界面", titles: [/坐骑|机关马/, /界面|设置/] },
   ]],
   ["golden-age-guide", [
     { label: "首领与再战", titles: [/首领.*弹反/, /首领.*复活|再战/, /首领.*血量|首领.*周目/], condition: /处决|复活|再战|周目/ },

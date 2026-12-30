@@ -241,8 +241,11 @@ def test_topic_probe_checks_home_tile_and_reports_only_verified_totals(monkeypat
     stale = smoke.run_case(browser, 320, 5198, "test_topic", 1000)
     assert not stale["ok"] and "topic_groups" not in stale
     response.json.return_value["relation_total"] = 2
+    tile.click.reset_mock()
     result = smoke.run_case(browser, 320, 5198, "test_topic", 1000)
     assert result["ok"]
+    assert tile.click.call_count == 2
+    page.locator.assert_any_call('.quest-tabs a[href="#/topic/quest-choices?view=choices"]')
     assert (result["topic_groups"], result["topic_articles"], result["topic_relations"]) == (1, 1, 2)
     assert "private" not in json.dumps([wrong, outdated, mismatch, extra, stale, result])
 

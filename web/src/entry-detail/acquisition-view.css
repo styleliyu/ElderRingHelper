@@ -6,13 +6,15 @@
   color: var(--color-muted);
   font-size: .86rem;
 }
-.acquisition-filter select {
-  min-width: 0;
-  width: auto;
-  max-width: 100%;
-  padding: .42rem .65rem;
+.acquisition-map-retry {
   min-height: 2.5rem;
-  font-size: inherit;
+  font-size: .92rem;
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: start;
+  cursor: pointer;
 }
 .acquisition-card .acquisition-price {
   display: flex;
@@ -24,14 +26,41 @@
 .acquisition-price span { color: var(--color-muted); font-size: .84rem; }
 .acquisition-card .acquisition-caveat { color: var(--color-muted); font-size: .84rem; }
 .acquisition-card .acquisition-conditions li + li { margin-top: .35rem; }
-.acquisition-card .acquisition-references { font-size: .82rem; color: var(--color-muted); }
-.acquisition-aggregate-summary[hidden],
-.acquisition-more-toggle[hidden] { display: none; }
-.acquisition-references > summary { cursor: pointer; width: fit-content; }
-.acquisition-references[open] { display: grid; gap: .35rem; }
-.acquisition-card[data-acquisition-id] { scroll-margin-top: var(--entry-scroll-offset, 8rem); }
+.acquisition-card p.acquisition-conditions { padding: 0; }
+.acquisition-card > p { text-wrap: balance; font-feature-settings: "palt"; }
+.acquisition-sites { margin: .25rem 0; padding: 0; list-style: none; font-variant-numeric: tabular-nums; }
+.acquisition-sites li { display: flex; justify-content: space-between; gap: .5rem; }
+.acquisition-sites span { white-space: nowrap; }
+.acquisition-conditions a { vertical-align: middle; }
+.acquisition-conditions .entry-thumbnail {
+  width: 1.5rem;
+  height: 1.5rem;
+  flex-basis: 1.5rem;
+  margin-inline-end: .2rem;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.acquisition-details {
+  min-width: 0;
+  font-size: .88rem;
+  color: var(--color-muted);
+  overflow-wrap: anywhere;
+}
+.acquisition-details > summary { cursor: pointer; width: fit-content; padding-block: .25rem; }
+.acquisition-details > summary:is(:hover, :focus-visible) { color: var(--color-accent-strong); }
+.acquisition-details :is(.acquisition-original, .acquisition-references) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .2rem .8rem;
+  padding-block: .3rem;
+}
+.acquisition-details strong { font-size: .85rem; }
+.acquisition-details :is(a, summary) { min-height: 1.5rem; }
+.acquisition-card, .acquisition-more-toggle { scroll-margin-top: var(--entry-scroll-offset, 8rem); }
 @media (max-width: 36rem) {
-  .acquisition-filter select { min-height: 2.75rem; }
-  .acquisition-references summary,
-  .acquisition-card .acquisition-original summary { padding-block: .4rem; }
+  .acquisition-details :is(a, summary) { min-height: 2.75rem; }
+  .acquisition-details a { display: inline-flex; align-items: center; }
+  .acquisition-details summary { padding-block: .6rem; }
 }

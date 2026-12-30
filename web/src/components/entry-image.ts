@@ -1,4 +1,4 @@
-import { button as makeButton, element } from "../dom";
+import { button as makeButton, element, statusElement } from "../dom";
 import type { ApiClient } from "../api/client";
 import type { EntryImage, ImageResource } from "../api/types";
 import { IMAGE_VARIANT_ZH_TO_EN, isEn, t } from "../i18n";
@@ -106,15 +106,26 @@ export function entryPicture(image: EntryImage | null | undefined, name: string,
   tools.append(title, close);
   const display = element("div", "entry-image-dialog__display");
   const switcher = element("div", "entry-image-dialog__switcher");
-  const selectedLabel = element("span");
-  selectedLabel.setAttribute("role", "status");
+  const selectedLabel = statusElement("span");
   const unavailable = () => t("图片暂时无法加载", "Image unavailable");
   const showSelected = (): void => {
     const enlarged = imageNode(selected, name, false);
     enlarged.addEventListener("error", () => {
-      if (display.contains(enlarged)) display.textContent = unavailable();
+      if (!display.contains(enlarged)) return;
+      const message = statusElement("div", undefined, unavailable());
+      message.append(makeButton(t("重试", "Retry"), () => {
+        refresh();
+        close.focus();
+      }));
+      display.replaceChildren(message);
     }, { once: true });
     display.replaceChildren(enlarged);
+  };
+  const refresh = (): void => {
+    img.hidden = button.disabled = false;
+    hint.textContent = zoomLabel;
+    setImageSource(img, selected);
+    if (dialog.open) showSelected();
   };
   button.onclick = () => {
     showSelected();
@@ -126,8 +137,10 @@ export function entryPicture(image: EntryImage | null | undefined, name: string,
   close.onclick = () => dialog.close();
   dialog.addEventListener("click", event => { if (event.target === dialog) dialog.close(); });
   dialog.addEventListener("close", () => {
+    if (dialog.open) return;
     display.replaceChildren();
-    button.focus({ preventScroll: true });
+    const target = button.disabled ? figure.querySelector<HTMLButtonElement>('[aria-pressed="true"]') : button;
+    target?.focus({ preventScroll: true });
   });
   img.addEventListener("error", () => {
     if (!variants.length) {
@@ -151,14 +164,10 @@ export function entryPicture(image: EntryImage | null | undefined, name: string,
       if (active) selectedLabel.textContent = choice.textContent;
       choice.setAttribute("aria-pressed", String(active));
       choice.onclick = () => {
-        img.hidden = false;
-        button.disabled = false;
-        hint.textContent = zoomLabel;
         selected = variant.detail;
         selectedLabel.textContent = choice.textContent;
-        setImageSource(img, selected);
+        refresh();
         figure.closest(".entry-heading")?.classList.toggle("entry-heading--wide", selected.width > selected.height * 1.2);
-        if (dialog.open) showSelected();
         for (const sibling of buttons) sibling.setAttribute("aria-pressed", String(sibling === choice));
       };
       return choice;

@@ -145,6 +145,15 @@ it("compares fractional shield guard boost without truncating the inputs or diff
   expect(visible()).toContainEqual(["防御强度", "60.72", "50.6", "-10.12"]);
 });
 
+it("never infers that an unresolved default skill is fixed", () => {
+  const left = detail({}, "weapon", "未确认战技");
+  const right = detail({}, "weapon", "已确认战技");
+  left.sections[1]!.data!.active_slot = { state: "unresolved", is_replaceable: false };
+  renderComparisonData(host, [left, right], slots, ["A", "B"], "weapon", false);
+  expect(host.textContent).not.toMatch(/未确认战技|不可更换|不可替换|可替换战灰/);
+  expect(host.textContent).toContain("已确认战技");
+});
+
 it("distinguishes numeric changes, text changes, one-sided fields and absent data", () => {
   const left = detail({
     weight: null, requirements: { strength: 12, faith: 0 }, attack_power: { physical: 1500.91 },
@@ -158,6 +167,9 @@ it("distinguishes numeric changes, text changes, one-sided fields and absent dat
   renderComparisonData(host, [left, right], slots, ["剑", "剑"], "weapon", false);
   expect(host.querySelector('[data-result="unavailable"] th')?.textContent).toBe("重量");
   expect(visible()).toContainEqual(["力气补正系数", "1", "1", "0"]);
+  expect(filter("all").textContent).toBe("全部");
+  expect(filter("different").textContent).toBe("数值变化 3");
+  expect(filter("text").textContent).toBe("文字变化 1");
   filter("different").click();
   expect(visible()).toEqual([
     ["力气需求", "12", "10", "-2"], ["物理基础攻击", "1,500", "2,510", "+1,010"],
@@ -226,6 +238,14 @@ it("does not compare different metrics merely because they have the same element
   filter("missing").click();
   expect(visible()).toHaveLength(4);
   expect(visible().every(row => row.at(-1) === "暂无数据")).toBe(true);
+});
+
+it("reports identical comparable values without showing empty change filters", () => {
+  const same = detail({ weight: 3, requirements: { strength: 10 }, attack_power: { fire: 100 } });
+  renderComparisonData(host, [same, same], slots, ["甲", "乙"], "weapon", false);
+  expect(host.querySelector(".comparison-filter__status")?.textContent).toContain("没有差异");
+  expect(host.querySelector("[data-compare-filter]")).toBeNull();
+  expect(visible()).toHaveLength(3);
 });
 
 it("keeps a verified shared setting compatible with implicit shared data, and omits ambiguous rows", () => {

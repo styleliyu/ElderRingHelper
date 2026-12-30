@@ -2,10 +2,13 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ApiClient } from "../api/client";
 import { fixtureEntryDetail } from "../api/fixtures";
 import type { DatasetChoice, GuideLink } from "../api/types";
+import type { CheckedRecipe } from "../crafting-list-store";
 import { setLocale } from "../i18n";
 import { entryHash } from "../router";
 import { guideProfile } from "./guide-profile";
 import { guideLinks } from "./guide-links";
+import { checkedGuideRecipe } from "./guide-link-data";
+import { recipeCalculator } from "./guide-recipes";
 import { mountEntryDetailPage } from "./page";
 
 const dataset: DatasetChoice = { id: "autumn-guide", label: "秋色", scope: "excerpt", available: true };
@@ -125,6 +128,33 @@ it("copies a localized shopping list and explains a denied clipboard", async () 
   await vi.waitFor(() => expect(status.textContent).toContain("manually"));
 });
 
+it.each(["success", "denied", "edit"])("ignores a delayed clipboard result after a later %s with the same list", async scenario => {
+  let finish!: () => void;
+  const writeText = vi.fn().mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+    finish = scenario === "denied" ? resolve : () => reject(new Error("denied"));
+  }));
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  const { section } = render([first, second]);
+  const copy = section.querySelector<HTMLButtonElement>(".guide-recipe__footer button")!;
+  const status = section.querySelector(".guide-recipe__footer small")!;
+  copy.click();
+  if (scenario === "edit") {
+    const input = section.querySelector("input")!;
+    enter(input, "51");
+    enter(input, "50");
+  } else {
+    if (scenario === "denied") writeText.mockRejectedValueOnce(new Error("denied"));
+    else writeText.mockResolvedValueOnce(undefined);
+    copy.click();
+    await vi.waitFor(() => expect(status.textContent).toContain(scenario === "denied" ? "手动复制" : "已复制"));
+    expect(writeText.mock.calls[1]).toEqual(writeText.mock.calls[0]);
+  }
+  const latest = status.textContent;
+  finish();
+  await Promise.resolve();
+  expect(status.textContent).toBe(latest);
+});
+
 it("clears stale totals and disables copying on invalid or unsafe inputs", () => {
   const { section } = render([first, second]);
   const input = section.querySelector("input")!;
@@ -138,6 +168,40 @@ it("clears stale totals and disables copying on invalid or unsafe inputs", () =>
   enter(input, "1");
   expect(copy.disabled).toBe(false);
   expect(section.querySelector(".guide-recipe__result")?.textContent).toBe("需要 1 批 · 实际产出 50 · 多出 49");
+});
+
+it.each(["guide", "game"])("restores only the inventory switch for the same visit, build and product (%s)", mode => {
+  const detail = detailFor([first, second]);
+  const guide = checkedGuideRecipe(detail, dataset.id)!;
+  const recipe: CheckedRecipe = mode === "guide" ? guide : {
+    entry: { ...detail.entry, entity_id: "er:goods:8" }, dataset: "eldenring", build_id: "test",
+    recipeId: "8", requiresNote: false, rows: [{ link: branch, input: 2, output: 50 }],
+  };
+  const mount = (view = recipe) => {
+    const panel = recipeCalculator(view);
+    document.body.replaceChildren(panel);
+    return panel.querySelector<HTMLInputElement>(".guide-recipe__subtract input")!;
+  };
+  history.replaceState({ p10Navigation: 971 }, "");
+  const toggle = mount();
+  expect(toggle.checked).toBe(false);
+  toggle.click();
+  enter(document.querySelector(".guide-recipe__target input")!, "73");
+  enter(document.querySelector(".guide-recipe__inventory input")!, "31");
+  expect(mount().checked).toBe(true);
+  expect(document.querySelector<HTMLInputElement>(".guide-recipe__target input")!.value).toBe("50");
+  expect(document.querySelector<HTMLInputElement>(".guide-recipe__inventory input")!.value).toBe("");
+  expect(history.state).toEqual({ p10Navigation: 971 });
+  expect(mount({ ...guide, dataset: "other", build_id: recipe.build_id, entry: recipe.entry }).checked).toBe(false);
+  expect(mount({ ...recipe, build_id: "other" }).checked).toBe(false);
+  expect(mount({ ...recipe, entry: { ...recipe.entry, entity_id: "other" } }).checked).toBe(false);
+  history.replaceState({ p10Navigation: 972 }, "");
+  expect(mount().checked).toBe(false);
+  history.replaceState({ p10Navigation: 971 }, "");
+  const restored = mount();
+  expect(restored.checked).toBe(true);
+  restored.click();
+  expect(mount().checked).toBe(false);
 });
 
 it("optionally subtracts inventory without changing the recipe or copying items already on hand", () => {
@@ -231,6 +295,21 @@ it("filters a large number of incoming recipes by either language and jumps to t
   expect(visible()).toHaveLength(11);
   expect(more.getAttribute("aria-expanded")).toBe("true");
   expect(document.activeElement).toBe(visible()[6]!.querySelector("a"));
+  more.scrollIntoView = vi.fn();
+  more.focus();
+  more.click();
+  expect(more.scrollIntoView).toHaveBeenCalledWith({ block: "center", behavior: "instant" });
+  expect(visible()).toHaveLength(6);
+  more.dispatchEvent(new MouseEvent("click", { detail: 1 }));
+  expect(document.activeElement).toBe(visible()[6]!.querySelector("a"));
+  vi.stubGlobal("scrollY", 2000);
+  vi.stubGlobal("scrollTo", vi.fn());
+  more.getBoundingClientRect = () => new DOMRect(0, more.getAttribute("aria-expanded") === "true" ? 312 : -1240, 95, 44);
+  more.focus();
+  more.click();
+  expect(window.scrollTo).toHaveBeenCalledWith({ top: 448, behavior: "instant" });
+  expect(document.activeElement).toBe(more);
+  expect(visible()).toHaveLength(6);
   const input = section.querySelector("input")!;
   enter(input, "秋箭９");
   expect(more.hidden).toBe(true);

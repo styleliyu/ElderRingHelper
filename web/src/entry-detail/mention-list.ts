@@ -1,7 +1,8 @@
 import type { MentionSource, ReadingMentions } from "../api/reading-mentions";
-import { button, element, textLink } from "../dom";
+import { button, element, statusElement, textLink } from "../dom";
 import type { PanelHistory } from "../entry-reading";
 import { displayEntryNames, t, type Locale } from "../i18n";
+import { onSearchInput } from "../search/interaction";
 import { mentionFieldLabel, mentionHref } from "./chapter-mentions";
 import { entryTypeLabel } from "./entry-controls";
 import type { MentionView } from "./reading-mentions";
@@ -55,9 +56,9 @@ function sourceRow(item: MentionSource, entityId: string, guide: boolean, groupe
 
 function sourceList(entityId: string, guide: boolean) {
   const host = element("div", "reading-mentions__sources");
-  const groups = new Map<string, { heading: HTMLElement; list: HTMLUListElement }>();
+  const groups = new Map<string, HTMLUListElement>();
   let displayed: MentionSource[] = [];
-  const render = (items: MentionSource[], page: number, expanded: boolean, complete: boolean) => {
+  const render = (items: MentionSource[], page: number, expanded: boolean) => {
     const targets: SourceThumbnail[] = [];
     const start = page * PAGE_SIZE;
     const visible = items.slice(start, start + (expanded ? PAGE_SIZE : SUMMARY_SIZE));
@@ -71,24 +72,17 @@ function sourceList(entityId: string, guide: boolean) {
       for (const item of visible) {
         if (expanded && !groups.has(item.entity_type)) {
           const group = element("div", "reading-mentions__group");
-          const heading = element("h3");
           const list = element("ul");
-          groups.set(item.entity_type, { heading, list });
-          group.append(heading, list);
+          groups.set(item.entity_type, list);
+          group.append(element("h3", undefined, entryTypeLabel(item.entity_type)), list);
           host.append(group);
         }
-        const list = groups.get(item.entity_type)?.list ?? summary;
+        const list = groups.get(item.entity_type) ?? summary;
         const { row, target } = sourceRow(item, entityId, guide, expanded);
         list.append(row);
         targets.push(target);
       }
       displayed = visible;
-    }
-    for (const [type, { heading, list }] of groups) {
-      const count = items.filter(item => item.entity_type === type).length;
-      const shown = list.childElementCount;
-      const amount = shown === count ? String(count) : `${shown} / ${count}`;
-      heading.textContent = entryTypeLabel(type) + (complete ? " (" + amount + ")" : "");
     }
     return targets;
   };
@@ -121,7 +115,7 @@ function groupSelect(
     for (const option of select.options) {
       if (!option.value) continue;
       const count = available.get(option.value) ?? 0;
-      option.textContent = label(option.value) + " (" + count + ")";
+      option.textContent = label(option.value) + (rows.length < items.length ? " (" + count + ")" : "");
       option.disabled = !count && !option.selected;
     }
   };
@@ -151,7 +145,8 @@ function filtersFor(items: MentionSource[], initial: MentionView, guide: boolean
     change();
     search.focus({ preventScroll: true });
   });
-  search.oninput = type.select.onchange = field.select.onchange = change;
+  onSearchInput(search, change);
+  type.select.onchange = field.select.onchange = change;
   host.append(search);
   if (!type.select.hidden) host.append(type.select);
   if (!field.select.hidden) host.append(field.select);
@@ -167,7 +162,7 @@ function filtersFor(items: MentionSource[], initial: MentionView, guide: boolean
     return byType.filter(field.accepts);
   };
   const state = () => ({ query: search.value, sourceType: type.select.value, field: field.select.value });
-  return { host, matches, state };
+  return { host, matches, state, active: () => !clear.hidden };
 }
 
 // Only a complete cursor chain can supply cross-page counts or a negative search result.
@@ -197,14 +192,12 @@ export async function mountMentionList(options: ListOptions) {
   area.dataset.sectionKind = "mentions";
   const header = element("h2", undefined, t("其他词条中的提及", "Mentioned in other entries"));
   header.tabIndex = -1;
-  const note = element("p", "muted", lang
-    ? t("点名称查看中文概述或图鉴分栏中的原文。提及不代表适用。", "Open a name to read the English summaries or guide sections. Mentions do not imply compatibility.")
-    : t("点名称定位原文，也可先预览上下文。提及不代表适用。", "Select a name to read the passage or preview its context. Mentions do not imply compatibility."));
-  const status = element("div", "reading-mentions__count muted");
-  status.setAttribute("role", "status");
+  const status = statusElement("div", "reading-mentions__count muted");
   const list = sourceList(entityId, !!lang);
   const nav = element("div", "reading-mentions__nav");
-  area.append(header, note, status, list.host, nav);
+  area.append(header);
+  if (lang) area.append(element("p", "muted", t("中文概述与图鉴分栏", "English summaries and guide sections")));
+  area.append(status, list.host, nav);
   let expanded = initial.expanded && total > SUMMARY_SIZE;
   let page = typeof initial.page === "number" && Number.isSafeInteger(initial.page) && initial.page >= 0
     ? initial.page : initial.cursors.length;
@@ -226,16 +219,14 @@ export async function mountMentionList(options: ListOptions) {
     const pages = Math.ceil(count / PAGE_SIZE);
     page = Math.min(page, Math.max(0, pages - 1));
     const displayedPage = expanded && sources ? page : 0;
-    const targets = list.render(matches, displayedPage, expanded, !!sources);
+    const targets = list.render(matches, displayedPage, expanded);
     nav.replaceChildren();
-    status.hidden = !expanded && total > SUMMARY_SIZE;
-    status.textContent = count === total
-      ? t(`共 ${total} 个来源`, `${total} sources`)
-      : t(`找到 ${count} 个来源，共 ${total} 个`, `${count} of ${total} sources`);
+    status.hidden = !expanded || (!!sources && !filters?.active());
+    status.textContent = status.hidden ? "" : t(`找到 ${count} 个来源，共 ${total} 个`, `${count} of ${total} sources`);
     if (expanded && !sources) {
       status.textContent = failed
         ? t(`共 ${total} 个来源，暂时只能显示前 ${first.items.length} 个。`, `Only the first ${first.items.length} of ${total} sources are available.`)
-        : t(`正在读取全部 ${total} 个来源…`, `Loading all ${total} sources…`);
+        : t("正在读取更多来源…", "Loading more sources…");
       if (failed) nav.append(button(t("重试", "Retry"), () => void load()));
     }
     if (expanded && pages > 1 && !failed) {
@@ -253,13 +244,8 @@ export async function mountMentionList(options: ListOptions) {
         if (expanded && !sources) void load();
       });
       toggle.setAttribute("aria-expanded", String(expanded));
-      if (expanded) nav.append(toggle);
-      else {
-        const label = element("label", "reading-mentions__expand");
-        toggle.setAttribute("aria-label", t(`查看全部 ${total} 个来源`, `View all ${total} sources`));
-        label.append(toggle, t(`${total} 个来源`, `${total} sources`));
-        nav.append(label);
-      }
+      if (!expanded) toggle.setAttribute("aria-label", t("查看全部来源", "View all sources"));
+      nav.append(toggle);
     }
     if (!expanded || sources || !initial.expanded) history?.write("mentions", {
       expanded, cursors: [], ...(lang && { lang }), ...(expanded && { page, ...filters?.state() }),

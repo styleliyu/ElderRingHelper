@@ -1,11 +1,9 @@
 import type { EntryDetailResponse, GuideLink, ModItemFact } from "../api/types";
 import { hasText, verifiedGuideLinks } from "./guide-link-data";
-import type { inventory, Offer } from "./guide-stock-data";
+import { inventoryVersion, MERCHANT_ID, MERCHANTS, stockNameKey as key, type inventory, type Offer } from "./guide-stock-data";
 
 type Stock = NonNullable<ReturnType<typeof inventory>>;
-const SHOP = /^er:npc:reforged-guide-merchant-[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const GOODS = /^er:(?:ammo|armor|consumable|item|material|shield|talisman|weapon):reforged-guide-[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const MERCHANTS = "https://err.fandom.com/wiki/Merchants#";
+const GOODS = /^er:(?:ammo|armor|consumable|item|material|shield|spirit_ash|talisman|weapon):reforged-guide-[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 function readable(detail: EntryDetailResponse, dataset: string) {
   const { entry } = detail;
@@ -23,8 +21,8 @@ function related(link: GuideLink, direction: GuideLink["direction"], item: strin
     && link.recipe == null && link.qualifier_zh == null && link.qualifier_en == null;
 }
 
-function key(name: string) {
-  return name.normalize("NFKC").toLowerCase().replace(/[’‘]/gu, "'").replace(/[\s【】[\]]/gu, "");
+function spelling(name: string) {
+  return name.toLowerCase().replaceAll(" ", "");
 }
 
 // The inventory has already checked both translations. Preserve each tier's
@@ -50,9 +48,9 @@ function tier(offer: Offer, zh: string, en: string) {
 
 export function stockItemLinks(detail: EntryDetailResponse, dataset: string, stock: Stock) {
   const targets = new Map<Offer, string>();
-  if (stock.partial || !readable(detail, dataset) || !SHOP.test(detail.entry.entity_id)) return targets;
+  if (stock.partial || !readable(detail, dataset) || !MERCHANT_ID.test(detail.entry.entity_id)) return targets;
   const links = verifiedGuideLinks(detail, dataset);
-  if (!links.length || !inventorySources(detail)?.has(detail.entry.name_en!)) return targets;
+  if (!links.length || !inventorySources(detail, stock)?.has(detail.entry.name_en!)) return targets;
   const zh = stock.raw.flatMap(fact => fact.value_zh.split("、"));
   const en = stock.raw.flatMap(fact => fact.value_en.split(" · "));
   const rows = stock.rows.map((offer, i) => ({ offer, quote: tier(offer, zh[i]!, en[i]!) }));
@@ -61,29 +59,30 @@ export function stockItemLinks(detail: EntryDetailResponse, dataset: string, sto
     const matches = links.filter(link => key(link.name_zh) === cn || key(link.name_en) === english);
     const [link] = matches;
     if (!link || matches.length !== 1 || !related(link, "incoming", link.entity_id) || !GOODS.test(link.entity_id)
-        || link.name_zh !== offer.nameZh || link.name_en !== offer.nameEn
+        || link.name_zh !== offer.nameZh || spelling(link.name_en) !== spelling(offer.nameEn)
         || links.some(other => other !== link && other.entity_id === link.entity_id)) continue;
     const lots = rows.filter(row => key(row.offer.nameZh) === cn || key(row.offer.nameEn) === english);
     if (lots.some(row => !row.quote || row.offer.nameZh !== offer.nameZh || row.offer.nameEn !== offer.nameEn
         || row.offer.set !== offer.set)) continue;
-    if (link.evidence_zh === detail.entry.name_zh + "出售，" + lots.map(row => row.quote!.cn).join("、") + "。"
-        && link.evidence_en === "Sold by " + detail.entry.name_en + ", " + lots.map(row => row.quote!.english).join(" / ") + ".") {
-      targets.set(offer, link.entity_id);
+    // An item's quote can list limited stock first, just as the shop presents it.
+    const matchesQuote = () => link.evidence_zh === detail.entry.name_zh + "出售，" + lots.map(row => row.quote!.cn).join("、") + "。"
+      && link.evidence_en === "Sold by " + detail.entry.name_en + ", " + lots.map(row => row.quote!.english).join(" / ") + ".";
+    if (!matchesQuote()) {
+      lots.sort((a, b) => Number(a.offer.limit === null) - Number(b.offer.limit === null));
+      if (!matchesQuote()) continue;
     }
+    targets.set(offer, link.entity_id);
   }
   return targets;
 }
 
-function inventorySources(detail: EntryDetailResponse) {
+function inventorySources(detail: EntryDetailResponse, stock?: Stock) {
   const item = detail.mod_item;
-  if (!Array.isArray(item?.facts) || !Array.isArray(item.sources)) return;
-  const editions = item.facts.filter(f => f?.label_zh === "商店版本" || f?.label_en === "Inventory version");
-  const [edition] = editions;
-  const version = edition?.value_zh?.match(/^重铸 (\d+(?:\.\d+){1,5}) 商店清单。$/u)?.[1];
-  if (editions.length !== 1 || !version || edition?.label_zh !== "商店版本" || edition.label_en !== "Inventory version"
-      || edition.value_en !== "Reforged " + version + " shop inventory.") return;
+  if (!item || !Array.isArray(item.sources)) return;
+  const version = inventoryVersion(item.facts);
+  if (!version || (stock && stock.version !== version)) return;
   const sellers = new Set<string>();
-  let revision = "";
+  let revision = stock?.revision ?? "";
   for (const ref of item.sources) {
     if (!ref || typeof ref.url !== "string" || typeof ref.locator !== "string") return;
     if (!ref.url.startsWith(MERCHANTS) && !ref.locator.startsWith("ERR Wiki · Merchants · ")) continue;
@@ -93,7 +92,11 @@ function inventorySources(detail: EntryDetailResponse) {
     if (ref.url === MERCHANTS + "Supply_Pledge_Items" && ref.locator === "ERR Wiki · Merchants · Supply Pledge Items") continue;
     let merchant: string;
     try { merchant = decodeURIComponent(ref.url.slice(MERCHANTS.length)).replaceAll("_", " "); } catch { return; }
-    if (sellers.has(merchant) || ref.locator !== "ERR Wiki · Merchants · " + merchant + " · inventory " + version) return;
+    const shop = "ERR Wiki · Merchants · " + merchant;
+    const stock = shop + " · inventory " + version;
+    if (ref.locator === shop && item.sources.some(other => other?.url === ref.url
+        && other.revision === revision && other.locator === stock)) continue;
+    if (sellers.has(merchant) || ref.locator !== stock) return;
     sellers.add(merchant);
   }
   return sellers;
@@ -110,10 +113,11 @@ export function sellerLinks(detail: EntryDetailResponse, dataset: string, links:
     if (!label || fact.label_en !== "Shop" + (label[1] ?? "")
         || facts.some(other => other !== fact && (other?.label_zh === fact.label_zh || other?.label_en === fact.label_en
           || other?.value_zh === fact.value_zh || other?.value_en === fact.value_en))) continue;
-    const matches = links.filter(link => link.evidence_zh === fact.value_zh || link.evidence_en === fact.value_en);
+    const matches = links.filter(link => link.entity_type === "npc"
+      && (link.evidence_zh === fact.value_zh || link.evidence_en === fact.value_en));
     const [link] = matches;
     if (!link || matches.length !== 1 || !related(link, "outgoing", detail.entry.entity_id)
-        || !SHOP.test(link.entity_id) || !sources.has(link.name_en)
+        || !MERCHANT_ID.test(link.entity_id) || !sources.has(link.name_en)
         || link.evidence_zh !== fact.value_zh || link.evidence_en !== fact.value_en
         || !fact.value_zh.startsWith(link.name_zh + "出售，") || !fact.value_en.startsWith("Sold by " + link.name_en + ", ")
         || links.some(other => other !== link && (other.entity_id === link.entity_id

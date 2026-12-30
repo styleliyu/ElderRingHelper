@@ -242,7 +242,8 @@ export function readTogether(
       if (field === "type") {
         const entry = detail.entry;
         const hint = namesOnly ? "" : visible(isEn() ? entry.disambiguation_hint_en : entry.disambiguation_hint);
-        value = lines([entryTypeLabel(entry.detail_kind, entry.entity_type), hint, ...values]);
+        const type = entryTypeLabel(entry.detail_kind, entry.entity_type);
+        value = lines([[...new Set([type, ...values])].join(" · "), hint]);
       } else if (!namesOnly) {
         if (shared) value = lines([shared.pair[index]!]);
         else if (field === "about") value = about(article, values);

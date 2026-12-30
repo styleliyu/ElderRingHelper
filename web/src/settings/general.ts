@@ -1,4 +1,4 @@
-import { element, button as makeButton } from "../dom";
+import { button as makeButton, element, statusElement } from "../dom";
 import { getLocale, t, type Locale } from "../i18n";
 import { BrowserPreferences, type Preferences } from "./preferences";
 
@@ -73,7 +73,7 @@ export function mountGeneralSettings(
   const motionText = element("span", undefined, t("减少动画与平滑滚动", "Reduce motion & smooth scrolling"));
   controls.reduceMotion = motion;
   const motionHint = element("span", "settings-field__hint", t(
-    "同时遵循系统的减弱动态效果设置。",
+    "也会遵循系统的减弱动态设置。",
     "Also respects your OS reduced-motion preference.",
   ));
   motionText.append(motionHint);
@@ -93,8 +93,7 @@ export function mountGeneralSettings(
   const footer = element("div", "general-settings__footer");
   const reset = makeButton(t("恢复常规默认设置", "Reset defaults"));
   reset.addEventListener("click", () => preferences.reset());
-  const status = element("p", "settings-feedback");
-  status.setAttribute("role", "status");
+  const status = statusElement("p", "settings-feedback");
   footer.append(status, reset);
   section.append(footer);
   const update = (): void => {

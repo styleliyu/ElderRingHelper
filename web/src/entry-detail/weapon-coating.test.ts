@@ -5,6 +5,7 @@ import { panelHistory } from "../entry-reading";
 import { entryHash } from "../router";
 import { mountEntryDetailPage } from "./page";
 import { coatingPicker, projectCoating, type EffectLink } from "./weapon-coating";
+import { weaponReference } from "./weapon-reference";
 
 const fire = { id: "er:goods:1400", name: "测试油脂", name_en: null,
   coating: { field: "fire", amount: 7, seconds: 20, effect: null } };
@@ -129,12 +130,16 @@ function effects(level: number, links: EffectLink[] = [fire, bleed]) {
   };
 }
 
-async function workshop(links?: EffectLink[], query = new URLSearchParams()) {
+async function workshop(
+  links?: EffectLink[],
+  query = new URLSearchParams("context=shared&upgrade=0&affinity=standard&anchor=section-weapon"),
+) {
   const root = document.createElement("main");
   document.body.append(root);
   const url = location.href;
   const state = history.state;
   history.replaceState(null, "", entryHash(weapon) + (query.size ? "?" + query : ""));
+  const initialUrl = location.href;
   const api = new ApiClient({ fetcher: async input => {
     const url = new URL(String(input), location.href);
     if (url.pathname.endsWith("/detail") && url.searchParams.get("include") === "weapon") {
@@ -173,7 +178,7 @@ async function workshop(links?: EffectLink[], query = new URLSearchParams()) {
     [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent]);
   const value = (label: string) => [...root.querySelectorAll(".mechanic-list dt")]
     .find(term => term.textContent === label)?.nextElementSibling?.textContent;
-  return { root, read, choose, upgrade, coated, value };
+  return { root, read, choose, upgrade, coated, value, initialUrl };
 }
 
 describe("武器工坊附魔切换", () => {
@@ -210,7 +215,8 @@ describe("武器工坊附魔切换", () => {
   });
 
   it("重复选择不叠加，改用另一种油脂和撤销均从原数值恢复", async () => {
-    const { root, read, choose, coated, value } = await workshop();
+    const { root, read, choose, coated, value, initialUrl } = await workshop();
+    expect(location.href).toBe(initialUrl);
     choose(fire);
     choose(fire);
     expect(coated()).toEqual([["火", "7"]]);
@@ -220,12 +226,14 @@ describe("武器工坊附魔切换", () => {
     expect(root.querySelector(".workshop-coating")?.textContent).toBe(bleed.name);
     expect(root.querySelector(".coating-note")?.textContent).toContain("+4");
     expect(history.state.entryViews.coating).toBe(bleed.id);
+    expect(new URLSearchParams(location.hash.split("?")[1]).get("coating")).toBe(bleed.id);
     choose();
     expect(coated()).toEqual([]);
     expect(value("出血")).toBe("11 点");
     expect(root.querySelector(".coating-note")?.textContent).toBe("");
     expect(root.querySelector(".workshop-coating")?.textContent).toBe("");
     expect(history.state.entryViews.coating).toBe("");
+    expect(location.href).toBe(initialUrl);
     expect(read).toHaveBeenCalledTimes(1);
   });
 
@@ -251,7 +259,28 @@ describe("武器工坊附魔切换", () => {
     expect(root.querySelector(".stat-delta")?.textContent).toBe("−4 点");
     choose(bleed);
     expect(root.querySelector(".stat-delta")).toBeNull();
+    expect(root.querySelector(".stat-reference-note")?.textContent).toContain("可对照数值未变");
     expect(root.querySelector(".detail-stat.coated dd")?.textContent).toBe("15 点");
+  });
+
+  it("基准仅在同次访问保留，换词条或版本不会带入，取消后不再恢复", async () => {
+    const { root, choose } = await workshop();
+    const views = panelHistory(root, "eldenring", "build", weapon, history, location);
+    choose(bleed);
+    root.querySelector<HTMLButtonElement>(".stat-reference-toggle")!.click();
+    expect(views.read("workshopPin")).toBeGreaterThan(0);
+    expect(JSON.stringify(history.state)).not.toContain(bleed.name);
+    choose();
+    expect(panelHistory(root, "eldenring", "next", weapon, history, location).read("workshopPin")).toBeUndefined();
+    expect(panelHistory(root, "eldenring", "build", "er:weapon:999", history, location).read("workshopPin")).toBeUndefined();
+    const section = root.querySelector<HTMLElement>('[data-section-kind="weapon"]')!;
+    const restored = weaponReference(section, [base()], views)!;
+    expect(restored.toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(restored.note.textContent).toContain(bleed.name);
+    expect(section.querySelector(".stat-delta")?.textContent).toBe("−4 点");
+    restored.toggle.click();
+    expect(section.querySelector(".stat-delta")).toBeNull();
+    expect(weaponReference(section, [base()], views)?.toggle.getAttribute("aria-pressed")).toBe("false");
   });
 
   it("跨配置回包和已经取消的旧请求都不能把附魔带回已确认的页面", async () => {
@@ -264,6 +293,10 @@ describe("武器工坊附魔切换", () => {
     await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
     const area = root.querySelector<HTMLElement>(".weapon-effects")!;
     expect(area.inert).toBe(true);
+    const pin = root.querySelector<HTMLButtonElement>(".stat-reference-toggle")!;
+    expect(pin.inert).toBe(true);
+    pin.click();
+    expect(pin.getAttribute("aria-pressed")).toBe("false");
     expect(area.getAttribute("aria-busy")).toBe("true");
     expect(area.querySelector(".coating-picker summary")?.textContent).toBe(bleed.name);
     expect(area.querySelector(".coating-note")?.textContent).not.toContain("+4");
@@ -274,6 +307,7 @@ describe("武器工坊附魔切换", () => {
     const state = () => root.querySelector<HTMLElement>(".weapon-effects")?.dataset.enchant;
     await vi.waitFor(() => expect(state()).toBe("unknown"));
     expect(area.inert).toBe(false);
+    expect(pin.inert).toBe(false);
     expect(area.hasAttribute("aria-busy")).toBe(false);
     expect(signal.aborted).toBe(true);
     release(effects(1));

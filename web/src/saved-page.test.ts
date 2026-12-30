@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { EntrySummaryItem } from "./api/types";
+import type { ApiClient } from "./api/client";
+import { setLocale } from "./i18n";
 import { renderSavedPage, SavedLibrary, savedSearch } from "./saved";
 
 const base = "eldenring", mod = "convergence";
@@ -47,6 +49,139 @@ function open() {
   vi.spyOn(link(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 210, 100, 24));
   link().click();
 }
+
+async function trialLoadout(p10Navigation: number, equipped = false) {
+  localStorage.clear();
+  const id = "er:weapon:3000000", build = "current";
+  const tryOn = { id: id + "?affinity=heavy&upgrade=12&setup=" + build, build };
+  const key = "elden-rag:loadout:v1:eldenring";
+  const previous = id + "?affinity=heavy&upgrade=18&setup=" + build;
+  if (equipped) localStorage.setItem(key, JSON.stringify({ gear: { right1: previous }, build }));
+  const query = new URLSearchParams({ try: tryOn.id, edition: build, mode: "pvp", section: "gear" });
+  history.replaceState({ ...initial, p10Navigation }, "", "#/saved?" + query);
+  const replace = vi.fn((hash: string) => history.replaceState(history.state, "", hash));
+  const context = { game_version: "1.17.1", context: "shared", affinity: "heavy", upgrade_level: 12 };
+  const source_refs = [{ kind: "fact", source_id: "local_regulation", game_version: context.game_version,
+    revision: "sha256:" + "a".repeat(64) }];
+  const entry = { entity_id: id, entity_type: "weapon", detail_kind: "weapon", name_zh: "混种大剑", availability: "available" };
+  const api = {
+    datasetId: base, localReader: () => api, wearableBatch: async () => ({ items: new Map() }),
+    entrySummaries: async () => new Map([[id, entry]]),
+    entryDetail: async (_id: string, params: URLSearchParams) => {
+      const config = params.get("upgrade_level") === "18" ? { ...context, upgrade_level: 18 } : context;
+      return {
+        entry, schema_version: "entry-detail-v1", profile: "local-full", status: "found", build_id: build, data_version: "1",
+        sections: [{ kind: "weapon", availability: "available", context: config, source_refs, data: {
+          detail_kind: "weapon", equipment_type: "weapon", stats: [{
+            ...config, source_refs, projection_version: "p10-equipment-v1", weight: 9,
+          }],
+        } }],
+      };
+    },
+  } as unknown as ApiClient;
+  dispose = renderSavedPage(host, library, base, undefined, api, {
+    replace, workshopBuild: Promise.resolve(build), tryOn,
+    datasets: [{ id: base, available: true, version: context.game_version,
+      capabilities: { entry_links: true, weapon_matrix: true, detail: true } }],
+  });
+  field("find").focus();
+  const put = () => host.querySelector<HTMLButtonElement>(".saved-loadout__pick button");
+  await vi.waitFor(() => expect(put()?.disabled).toBe(false));
+  expect(replace).not.toHaveBeenCalled();
+  return { id, previous, key, tryOn, query, replace, put };
+}
+
+it.each([["zh", 88, "重量 9", "将替换「"], ["en", 89, "Weight 9", "Replaces "]] as const)(
+  "已选装备的重量和换装对象跟随界面语言，预览不会自行装入（%s）", async (locale, nav, weight, action) => {
+    setLocale(locale, false);
+    try {
+      const { previous, key, replace, put } = await trialLoadout(nav, true);
+      const hand = host.querySelectorAll<HTMLSelectElement>(".saved-loadout__pick select")[1]!;
+      const note = host.querySelector(".saved-loadout__note")!;
+      hand.value = "left1";
+      hand.dispatchEvent(new Event("change"));
+      await vi.waitFor(() => expect(note.textContent).toContain(weight));
+      hand.value = "right1";
+      hand.dispatchEvent(new Event("change"));
+      await vi.waitFor(() => expect(note.textContent).toContain(action));
+      expect(note.textContent).toContain("+18");
+      expect(put()?.disabled).toBe(false);
+      expect(JSON.parse(localStorage.getItem(key)!).gear).toEqual({ right1: previous });
+      expect(replace).not.toHaveBeenCalled();
+    } finally {
+      setLocale("zh", false);
+    }
+  },
+);
+
+it.each([["重试", 81], ["修改负重", 82], ["修改负重再重试", 83]] as const)(
+  "成功装入主武器才清掉试装参数，存储中断后%s仍能记录返回位置", async (action, p10Navigation) => {
+    const { id, key, tryOn, query, replace, put } = await trialLoadout(p10Navigation);
+    const write = vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw new Error("offline"); });
+    if (action === "修改负重再重试") write.mockImplementationOnce(() => { throw new Error("offline"); });
+    try {
+      put()!.click();
+      expect(replace).not.toHaveBeenCalled();
+      expect(location.hash).toBe("#/saved?" + query);
+      if (action !== "重试") {
+        const limit = host.querySelector<HTMLInputElement>(".loadout-weight__controls input")!;
+        limit.value = "73.6";
+        limit.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      if (action !== "修改负重") {
+        expect(replace).not.toHaveBeenCalled();
+        host.querySelector<HTMLButtonElement>(".saved-loadout__message button")!.click();
+      }
+    } finally {
+      write.mockRestore();
+    }
+    expect(replace).toHaveBeenCalledExactlyOnceWith("#/saved?section=gear&loadout=1");
+    expect(JSON.parse(localStorage.getItem(key)!).gear.right1).toBe(tryOn.id);
+    if (action !== "重试") expect(JSON.parse(localStorage.getItem(key)!).limit).toBe(73.6);
+    const hand = host.querySelector<HTMLAnchorElement>(".saved-loadout__gear > ul a")!;
+    expect(hand.textContent).toBe("混种大剑 · 厚重 +12");
+    expect(hand.title).toBe("");
+    hand.click();
+    expect(history.state.savedView.key).toBe("gear:right1:" + id);
+  },
+);
+
+it.each([["确认", 84], ["失败后重试", 85], ["撤销", 86], ["另一页先保存", 87]] as const)(
+  "试装期间主动把另一档强化的同一把剑换到左手，%s", async (action, nav) => {
+    const { previous, key, tryOn, query, replace, put } = await trialLoadout(nav, true);
+    const [weapon, hand] = host.querySelectorAll<HTMLSelectElement>(".saved-loadout__pick select");
+    expect(weapon!.value).toBe(tryOn.id);
+    weapon!.value = previous;
+    weapon!.dispatchEvent(new Event("change"));
+    hand!.value = "left1";
+    hand!.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(put()?.disabled).toBe(false));
+    expect(replace).not.toHaveBeenCalled();
+    const write = vi.spyOn(Storage.prototype, "setItem");
+    if (action !== "确认") write.mockImplementationOnce(() => { throw new Error("offline"); });
+    try {
+      put()!.click();
+      if (action !== "确认") {
+        expect(JSON.parse(localStorage.getItem(key)!).gear).toEqual({ right1: previous });
+        expect(replace).not.toHaveBeenCalled();
+        if (action === "另一页先保存") localStorage.setItem(key, JSON.stringify({ gear: { right2: tryOn.id } }));
+        const selector = action === "撤销" ? ".saved-loadout__gear li:not([hidden]) button" : ".saved-loadout__message button";
+        host.querySelector<HTMLButtonElement>(selector)!.click();
+      }
+    } finally {
+      write.mockRestore();
+    }
+    const saved = JSON.parse(localStorage.getItem(key)!).gear;
+    if (action === "另一页先保存" || action === "撤销") {
+      expect(saved).toEqual(action === "撤销" ? {} : { right2: tryOn.id });
+      expect(location.hash).toBe("#/saved?" + query);
+      expect(replace).not.toHaveBeenCalled();
+    } else {
+      expect(saved).toEqual({ left1: previous });
+      expect(replace).toHaveBeenCalledExactlyOnceWith("#/saved?section=gear&loadout=1");
+    }
+  },
+);
 
 it("opens only the active base map and restores the exact link after the registry arrives", async () => {
   const choice = { id: base, available: true, capabilities: { map_routes: true } };
@@ -327,6 +462,148 @@ it("leaves a delayed search return alone after a user focuses another control", 
   await Promise.resolve();
   expect(document.activeElement).toBe(field("find"));
   expect(window.scrollTo).not.toHaveBeenCalled();
+});
+
+it("corrects offsets as nearby tools finish loading, then yields to the player", async () => {
+  mount();
+  open();
+  mount();
+  const box = vi.spyOn(link(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 210, 100, 24));
+  await Promise.resolve();
+  expect(document.activeElement).toBe(link());
+  const scroll = vi.mocked(window.scrollTo).mockClear();
+  box.mockReturnValue(new DOMRect(0, 810, 100, 24));
+  host.querySelector(".crafting-list-host")!.append(document.createElement("details"));
+  await Promise.resolve();
+  expect(scroll).toHaveBeenCalledWith({ top: 600, behavior: "instant" });
+  field("find").focus();
+  host.querySelector(".saved-tools")!.append(document.createElement("details"));
+  await Promise.resolve();
+  expect(scroll).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(field("find"));
+});
+
+it("finds the same dynamic recipe link after its panel and recipe arrive", async () => {
+  function renderMaterial() {
+    const link = document.createElement("a");
+    link.href = "#/entry/er%3Agoods%3A10";
+    link.dataset.saved = "craft:eldenring:" + link.hash;
+    host.querySelector(".crafting-list-host")!.append(link);
+    return link;
+  }
+  mount();
+  renderMaterial().click();
+  mount();
+  await Promise.resolve();
+  expect(host.querySelector(".crafting-list-host")?.hasAttribute("data-restore")).toBe(true);
+  const link = renderMaterial();
+  await Promise.resolve();
+  expect(document.activeElement).toBe(link);
+});
+
+it("remembers the exact attribute row when its nested equipment caption is tapped", async () => {
+  function addLinks() {
+    return ["strength", "dexterity"].map(attribute => {
+      const anchor = document.createElement("a");
+      anchor.href = "#/entry/er%3Aweapon%3A1";
+      anchor.dataset.saved = "gear:" + attribute + ":er:weapon:1";
+      anchor.append(document.createElement("small"));
+      host.querySelector(".saved-tools")!.append(anchor);
+      return anchor;
+    });
+  }
+  mount();
+  const second = addLinks()[1]!;
+  host.onclick = event => event.preventDefault();
+  second.querySelector("small")!.click();
+  expect(history.state.savedView.key).toBe("gear:dexterity:er:weapon:1");
+  mount();
+  const restored = addLinks()[1]!;
+  await Promise.resolve();
+  expect(document.activeElement).toBe(restored);
+});
+
+it.each([true, false])("ignores a late field change only from the outgoing article (%s)", async outgoing => {
+  const anchor = document.createElement("a");
+  anchor.href = "#/entry/er%3Aweapon%3A1";
+  anchor.dataset.saved = "gear:swap:er:weapon:1";
+  mount();
+  host.querySelector(".saved-tools")!.append(anchor);
+  host.onclick = event => event.preventDefault();
+  anchor.click();
+  mount();
+  const field = document.createElement("input");
+  const tools = host.querySelector(".saved-tools")!;
+  (outgoing ? document.body : tools).append(field);
+  field.dispatchEvent(new Event("change", { bubbles: true }));
+  field.remove();
+  tools.append(anchor);
+  await Promise.resolve();
+  expect(document.activeElement === anchor).toBe(outgoing);
+});
+
+it("keeps the translated viewport while equipment loads without taking focus from the language switch", async () => {
+  const language = document.createElement("button");
+  language.className = "lang-toggle";
+  document.body.append(language);
+  try {
+    mount();
+    vi.stubGlobal("scrollY", 780);
+    setLocale("en", false);
+    mount();
+    vi.stubGlobal("scrollY", 0);
+    language.focus();
+    await Promise.resolve();
+    const scroll = vi.mocked(window.scrollTo);
+    expect(scroll).toHaveBeenLastCalledWith({ top: 780, behavior: "instant" });
+    scroll.mockClear();
+    vi.stubGlobal("scrollY", 850);
+    host.querySelector(".saved-tools")!.append(document.createElement("details"));
+    await Promise.resolve();
+    expect(scroll).toHaveBeenLastCalledWith({ top: 780, behavior: "instant" });
+    expect(document.activeElement).toBe(language);
+    scroll.mockClear();
+    window.dispatchEvent(new WheelEvent("wheel"));
+    host.querySelector(".saved-tools")!.append(document.createElement("details"));
+    await Promise.resolve();
+    expect(scroll).not.toHaveBeenCalled();
+  } finally {
+    dispose?.();
+    dispose = undefined;
+    setLocale("zh", false);
+    language.remove();
+  }
+});
+
+it.each([
+  ["gear:right1:er:weapon:9060000", 219, true],
+  ["craft:reforged-guide:#/entry/er%3Agoods%3A1", 0, true],
+  ["gear:right1:er:weapon:9060000", 0, true],
+  ["gear:right1:er:weapon:9060000", 75, false],
+] as const)("distinguishes an article scroll clamp from a user scroll while waiting for %s at %i", async (key, y, restore) => {
+  const append = () => {
+    const control = document.createElement("a");
+    control.href = "#/entry/er%3Agoods%3A1";
+    control.dataset.saved = key;
+    host.querySelector(key.startsWith("gear") ? ".saved-tools" : ".crafting-list-host")!.append(control);
+    return control;
+  };
+  mount();
+  append().click();
+  vi.stubGlobal("scrollY", 700);
+  const height = vi.spyOn(document.documentElement, "scrollHeight", "get").mockReturnValue(innerHeight + (y === 0 ? 0 : 219));
+  mount();
+  await Promise.resolve();
+  vi.stubGlobal("scrollY", y);
+  if (key.startsWith("gear") && !y) {
+    host.querySelector(".saved-tools")!.append(document.createElement("div"));
+    await Promise.resolve();
+    height.mockReturnValue(innerHeight + 219);
+  }
+  window.dispatchEvent(new Event("scroll"));
+  const target = append();
+  await Promise.resolve();
+  expect(document.activeElement === target).toBe(restore);
 });
 
 it("keeps filters after removal without focusing the other library's identical id or replaying undo", async () => {

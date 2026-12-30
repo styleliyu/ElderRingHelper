@@ -34,7 +34,7 @@ it.each(["zh", "en"] as const)("keeps the quest clue label on entry, selection a
   const form = createSearchForm(state);
   document.body.append(form);
   const option = { value, count: 16, label: "支线奖励" };
-  const detail = { facets: { acquisition_types: [option] }, type_counts: { consumable: 16 } };
+  const detail = { facets: { acquisition_types: [option] }, type_counts: { consumable: 16 }, showCounts: true };
   form.dispatchEvent(new CustomEvent("facetdata", { detail }));
   const selected = form.querySelector<HTMLInputElement>("input[name=acquisition_types]:checked")!;
   expect(selected.value).toBe(value);

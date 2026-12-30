@@ -1,6 +1,6 @@
-import type { ApiClient } from "./api/client";
+import { temporaryFailure, type ApiClient } from "./api/client";
 import type { EntryDetailResponse, QuestlineData } from "./api/types";
-import { button, element, textLink } from "./dom";
+import { button, deferWhilePressed, element, textLink } from "./dom";
 import { branchPlan } from "./entry-detail/quest-branch-choice";
 import {
   questProgressKey, questProgressPrefix, readQuestProgress, type QuestDataset,
@@ -130,7 +130,44 @@ export function mountQuestJournal(
   const list = element("ul");
   section.append(element("h2", "", t("继续支线", "Resume quests")), list);
 
-  function addRemoval(row: HTMLElement, name: string, key: string, progress: Progress) {
+  let saved = history.state?.questJournal;
+  let restore: (() => void) | undefined;
+  if (saved) {
+    history.replaceState({ ...history.state, questJournal: undefined }, "");
+    for (const type of ["pointerdown", "keydown", "wheel", "touchstart"]) {
+      window.addEventListener(type, () => { saved = undefined; }, { signal, passive: true, once: true });
+    }
+  }
+
+  function trackReading(row: HTMLElement, key: string) {
+    const panel = row.querySelector("details");
+    // The same step can appear in the summary, the checklist and an earlier-item reminder.
+    const matches = (hash: string) => [...row.querySelectorAll("a")].filter(link => link.hash === hash);
+    row.addEventListener("click", event => {
+      const link = event.target instanceof Element && event.target.closest("a");
+      if (!link || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.defaultPrevented) return;
+      const questJournal = { key, hash: link.hash, index: matches(link.hash).indexOf(link), top: link.getBoundingClientRect().top,
+        open: panel?.open, filter: row.querySelector("select")?.value };
+      const state = history.state;
+      history.replaceState({ ...state, questJournal, savedView: state?.savedView && { ...state.savedView, key: undefined } }, "");
+    });
+    if (saved?.key !== key || !Number.isFinite(saved.top) || !Number.isSafeInteger(saved.index)) return;
+    restore = () => {
+      if (!saved || !row.isConnected || (document.activeElement !== document.body && !row.contains(document.activeElement))) return;
+      if (panel) panel.open = saved.open === true;
+      const filter = row.querySelector("select");
+      if (filter && filter.value !== saved.filter && [...filter.options].some(option => option.value === saved.filter)) {
+        filter.value = saved.filter;
+        filter.dispatchEvent(new Event("change"));
+      }
+      const link = matches(saved.hash)[saved.index];
+      if (!link || link.closest("[hidden],details:not([open])")) return;
+      link.focus({ preventScroll: true });
+      window.scrollBy({ top: link.getBoundingClientRect().top - saved.top, behavior: "instant" });
+    };
+  }
+
+  function addRemoval(row: HTMLElement, name: string, key: string, progress: Progress, refresh: () => HTMLElement | undefined) {
     const actions = element("div", "quest-journal__actions");
     const remove = button(t("清除进度", "Clear progress"), () => {
       const cancel = button(t("取消", "Cancel"), () => {
@@ -140,7 +177,12 @@ export function mountQuestJournal(
       const confirm = button(t("确认清除", "Confirm"), () => {
         if (!active()) return;
         if (!currentProgress(key, progress)) {
-          actions.replaceChildren(element("span", "muted", "进度已更新，请重开收藏页。"));
+          const latest = refresh();
+          const note = element("small", "muted", latest ? "进度已更新，未清除。" : "进度有变，请重新打开收藏页。");
+          if (latest) latest.prepend(note);
+          else actions.replaceChildren(note);
+          note.tabIndex = -1;
+          note.focus();
           return;
         }
         try { localStorage.removeItem(key); }
@@ -151,7 +193,7 @@ export function mountQuestJournal(
         }
         const next = row.nextElementSibling ?? row.previousElementSibling;
         row.remove();
-        if (!list.childElementCount) section.remove();
+        if (!list.childElementCount && !section.querySelector(":scope > [role=status]")) section.remove();
         (next?.querySelector("a") ?? host.querySelector<HTMLElement>("summary, button"))?.focus();
       }, "text-link");
       actions.replaceChildren(confirm, cancel);
@@ -168,32 +210,69 @@ export function mountQuestJournal(
     if (!active() || diagnostics.status !== "ready" || diagnostics.detail?.status !== "ready"
         || diagnostics.profile !== "local-full" || diagnostics.capabilities.quest_player_enabled !== true
         || typeof build !== "string" || !build.trim()) return;
+    const pending = records(prefix, build);
+    if (!pending.length) return;
+    const update = deferWhilePressed(section, signal).run;
     const canReadItems = () => active() && dataset.capabilities?.quest_rewards === true
       && dataset.capabilities.wiki_topics === true;
     const items = journalItemReader(api, build, signal, canReadItems);
-    for (const { key, entry } of records(prefix, build)) {
-      if (!active()) return;
-      try {
-        const detail = await api.entryDetail!<EntryDetailResponse>(entry, new URLSearchParams({ include: "questline" }), signal);
+    const show = (key: string, detail: EntryDetailResponse, quest: QuestlineData, previous?: HTMLElement): HTMLElement | undefined => {
+      const entry = detail.entry.entity_id;
+      const progress = readQuestProgress(key);
+      if (progress?.entry !== entry) return;
+      const current = journalRow(owner, detail, quest, progress);
+      if (!current) return;
+      trackReading(current.row, key);
+      addRemoval(current.row, current.name, key, progress, () => show(key, detail, quest, current.row));
+      if (previous) previous.replaceWith(current.row);
+      else list.append(current.row);
+      if (!section.parentNode) host.append(section);
+      restore?.();
+      void items(entry, quest, current.steps).then(groups => update(() => {
+        if (!groups.size || !canReadItems() || current.row.parentNode !== list) return;
+        if (!currentProgress(key, progress)) return;
+        showJournalItems(current, groups);
+        restore?.();
+      })).catch(() => { /* Keep the current checklist when its optional directory is unavailable. */ });
+      return current.body;
+    };
+    const notice = element("p", "muted", t("有支线暂时无法读取。", "Some quests couldn't be loaded."));
+    const retry = button(t("重试", "Retry"), () => { if (!retry.ariaDisabled) void read(); }, "text-link");
+    notice.setAttribute("role", "status");
+    notice.append(retry);
+    const read = async () => {
+      retry.ariaDisabled = "true";
+      retry.textContent = t("重试中…", "Retrying…");
+      let first: HTMLElement | undefined;
+      for (const record of pending.splice(0)) {
+        const { key, entry } = record;
         if (!active()) return;
-        if (detail.build_id !== build || detail.entry.entity_id !== entry) continue;
-        const sources = detail.sections.filter(source => questProgressKey(prefix, detail, source) === key);
-        if (sources.length !== 1) continue;
-        const progress = readQuestProgress(key);
-        if (progress?.entry !== entry) continue;
-        const quest = sources[0]!.data as unknown as QuestlineData;
-        const current = journalRow(owner, detail, quest, progress);
-        if (!current) continue;
-        addRemoval(current.row, current.name, key, progress);
-        list.append(current.row);
+        try {
+          const detail = await api.entryDetail!<EntryDetailResponse>(entry, new URLSearchParams({ include: "questline" }), signal);
+          if (!active()) return;
+          if (detail.build_id !== build || detail.entry.entity_id !== entry) continue;
+          const sources = detail.sections.filter(source => questProgressKey(prefix, detail, source) === key);
+          if (sources.length !== 1) continue;
+          const body = show(key, detail, sources[0]!.data as unknown as QuestlineData);
+          first ??= body;
+        } catch (error) {
+          if (temporaryFailure(error)) pending.push(record);
+        }
+      }
+      if (!active()) return;
+      if (pending.length) {
+        retry.ariaDisabled = null;
+        retry.textContent = t("重试", "Retry");
+        if (!notice.parentNode) section.append(notice);
         if (!section.parentNode) host.append(section);
-        void items(entry, quest, current.steps).then(groups => {
-          if (!groups.size || !canReadItems() || current.row.parentNode !== list) return;
-          if (!currentProgress(key, progress)) return;
-          showJournalItems(current, groups);
-        }).catch(() => { /* Keep the current checklist when its optional directory is unavailable. */ });
-      } catch { /* Never substitute local labels for a missing or restricted entry. */ }
-    }
+      } else {
+        const focused = retry === document.activeElement;
+        notice.remove();
+        if (!list.childElementCount) section.remove();
+        if (focused) (first?.querySelector("a") ?? host.querySelector<HTMLElement>("summary, button"))?.focus();
+      }
+    };
+    await read();
   };
   void load().catch(() => { /* An unconfirmed build cannot open a local checklist. */ });
   return () => { controller.abort(); section.remove(); };

@@ -47,7 +47,7 @@ function confirmed(catalog: CatalogSummary, [key, value]: Shortcut) {
   query.set(key === "types" ? "type" : key, value);
   const name = filterLabel(key, { value, count: row.count, label });
   if (!name || name === value) return;
-  return { query, name, count: row.count };
+  return { query, name };
 }
 
 function shortcuts(book: DatasetChoice, ids: string[], owner: string) {
@@ -63,11 +63,10 @@ function shortcuts(book: DatasetChoice, ids: string[], owner: string) {
   return choices.flatMap(choice => {
     const target = confirmed(catalog, choice);
     if (!target) return [];
-    const { name, count, query } = target;
+    const { name, query } = target;
     if (ids.length > 1) query.set("show", id);
     const link = textLink(selectionHref(owner, ids, "#/search?" + query), name);
-    link.setAttribute("aria-label", [title, name, count].join(" · "));
-    link.append(element("small", "muted", String(count)));
+    if (ids.length > 1) link.setAttribute("aria-label", title + " · " + name);
     return [link];
   });
 }

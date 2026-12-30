@@ -17,6 +17,13 @@ export function markCurrent(host: HTMLElement, target: Element) {
 const keyed = (host: HTMLElement) => [...host.querySelectorAll<HTMLElement>("[data-topic-key]")];
 const headerHeight = (host: HTMLElement) => parseFloat(getComputedStyle(host).getPropertyValue("--atlas-header-height")) || 0;
 
+// Reading a linked article can change the window size and column widths.
+export function topicOffset(target?: HTMLElement, top?: number) {
+  if (!target || top === undefined) return;
+  const rect = target.getBoundingClientRect();
+  if (rect.height) return rect.top - Math.max(headerHeight(target), Math.min(top, innerHeight - rect.height));
+}
+
 // A selection in the sticky index can replace a long list while its heading is off screen.
 export function revealStart(host: HTMLElement) {
   const delta = host.getBoundingClientRect().top - headerHeight(host);
@@ -35,15 +42,13 @@ function restoreTopicFocus(host: HTMLElement, options: TopicOptions, build: stri
   const target = typeof saved === "string" ? find(saved) ?? find(saved.replace(/\/get$/, "")) : undefined;
   const focus = prior?.toolbar
     ? host.closest(".app-shell")?.querySelector<HTMLElement>(prior.toolbar === "language" ? ".lang-toggle" : ".dataset-picker__trigger")
-    : target ?? host.querySelector<HTMLElement>("[aria-current]");
+    : target ?? host.querySelector<HTMLElement>("a[aria-current]");
   focus?.focus({ preventScroll: true });
-  if (!prior || (!target && !prior.toolbar)) return focus?.scrollIntoView?.({ block: "center" });
+  if (!prior || (!target && !prior.toolbar)) return focus?.scrollIntoView?.({ block: "center", behavior: "instant" });
   if (list) list.scrollTop = prior.offset;
   if (prior.expanded) host.querySelector(".topic-setup")?.setAttribute("open", "");
-  // The viewport and column width can both change during side reading.
-  const rect = target?.getBoundingClientRect();
-  const top = rect?.height && prior.top !== undefined
-    ? scrollY + rect.top - Math.max(headerHeight(host), Math.min(prior.top, innerHeight - rect.height)) : prior.y;
+  const offset = topicOffset(target, prior.top);
+  const top = offset === undefined ? prior.y : scrollY + offset;
   const restore = () => scrollTo({ top: Math.max(0, top), behavior: "instant" });
   if (top || scrollY) restore();
   // A late footer can extend the scroll range below the last reward.

@@ -1,5 +1,6 @@
 import type { ApiClient } from "../api/client";
 import type { DetailStat, EntryDetailResponse } from "../api/types";
+import { renderNow } from "../dom";
 import { displayEntryNames, t } from "../i18n";
 import { entryHash, selectionHref, topicHash } from "../router";
 import { element } from "./matrix-table";
@@ -16,6 +17,7 @@ const COMBAT = "er:mechanic:vanilla-two-hand-and-combat";
 const PHYSICK = "er:mechanic:vanilla-wondrous-physick";
 
 export interface MechanicOptions {
+  updateLayout?: typeof renderNow;
   api: ApiClient;
   detail: EntryDetailResponse;
   signal: AbortSignal;
@@ -251,7 +253,7 @@ function relatedRule(root: HTMLElement, options: MechanicOptions, mechanic: Conn
   const area = element("div", undefined, "mechanic-links mechanic-links--related mechanic-links--inline");
   const group = groups.get(host) ?? element("div", undefined, "mechanic-guides");
   groups.set(host, group);
-  const note = kind === "weapon" || kind === "armor" || mechanic.id === LOAD ? undefined
+  const note = kind === "weapon" || kind === "armor" || mechanic.id === LOAD || evidence.label ? undefined
     : element("span", evidence.note, "mechanic-links__reason");
   const id = options.detail.entry.entity_id;
   let jump = element("a", undefined, "text-link");
@@ -284,12 +286,21 @@ function relatedRule(root: HTMLElement, options: MechanicOptions, mechanic: Conn
       setTarget();
       return;
     }
-    jump.textContent = mechanic.weapon ? t("补正等级与战灰质变", "Scaling and affinities") : name(detail);
+    const weight = mechanic.id === LOAD && root.querySelector(".entry-scalar-strip dt");
+    if (weight && weight.textContent === t("重量", "Weight")) {
+      jump.title = name(detail);
+      jump.textContent = weight.textContent;
+      weight.replaceChildren(jump);
+      return;
+    }
+    jump.textContent = mechanic.weapon ? t("补正等级与战灰质变", "Scaling and affinities") : evidence.label ?? name(detail);
     area.append(jump);
     if (note) area.append(note);
-    position.replaceWith(area);
-    if (!group.parentNode) host.append(group);
-  }).catch(() => undefined).finally(() => position.remove());
+    (options.updateLayout ?? renderNow)(() => {
+      position.replaceWith(area);
+      if (!group.parentNode) host.insertBefore(group, host.querySelector(":scope > .entry-topics"));
+    });
+  }).catch(() => undefined);
   if (stat || kind === "weapon") return {
     update(next: DetailStat) {
       stat = next;

@@ -72,6 +72,14 @@ describe("atlas navigation", () => {
     expect(follow("#/topic/collections", topic).topicFrom).toBe(keep ? "#/topic/collections" : undefined);
     expect(follow("#/topic/collections?set=wind", topic).topicFrom).toBe(keep ? "#/topic/collections?set=wind" : undefined);
     expect(follow("#/topic/collections-extra", topic).topicFrom).toBeUndefined();
+    const quest = "#/topic/quest-choices?tab=items";
+    const tabs = document.createElement("nav");
+    tabs.className = "quest-tabs";
+    tabs.append(link);
+    expect(follow(quest, "#/topic/quest-choices").topicFrom).toBe(keep ? quest : undefined);
+    expect(follow("#/saved", topic).topicFrom).toBeUndefined();
+    link.className = "collection-journal__link";
+    expect(follow("#/saved?view=topics", topic).topicFrom).toBe(keep ? "#/saved?view=topics" : undefined);
     expect(follow(topic, entry).acquisitionOrigin?.hash).toBe(keep ? topic : undefined);
     expect(follow(entry, "#/entry/er%3Aweapon%3A9").entryFrom).toBe(keep ? entry : undefined);
   });

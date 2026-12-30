@@ -42,14 +42,16 @@ function homePanels(home: HTMLElement, sidebar: HTMLElement | null, signal: Abor
   };
   return {
     pressed,
+    run,
     async load(slot: HTMLElement, fill: (panel: HTMLElement) => Promise<void>) {
       const panel = slot.cloneNode() as HTMLElement;
       if (slot === sidebar) home.classList.add("wiki-home--split");
       try { await fill(panel); } catch { panel.hidden = true; }
       if (signal.aborted) return;
       if (panel.hidden) {
-        if (slot === sidebar) run(() => {
-          home.classList.remove("wiki-home--split");
+        if (slot === sidebar || !slot.hidden) run(() => {
+          slot.hidden = true;
+          if (slot === sidebar) home.classList.remove("wiki-home--split");
           restore?.();
         });
         return;
@@ -70,7 +72,8 @@ function search(navigate: (hash: string) => void, signal: AbortSignal, namesOnly
   input.autocomplete = "off";
   input.name = "query";
   input.maxLength = 200;
-  input.placeholder = namesOnly ? t("中英文名称", "Search by name") : t("词条名称或描述", "Search by name, alias or description");
+  input.placeholder = namesOnly ? t("中英文名称", "Name") : t("名称或描述", "Name or text");
+  input.ariaDescription = namesOnly ? t("中英文名称", "Search by name") : t("词条名称或描述", "Search by name, alias or description");
   input.ariaKeyShortcuts = "/";
   const key = node("kbd", "search-shortcut", "/");
   key.ariaHidden = "true";
@@ -183,8 +186,9 @@ export function mountHome(
   const categories = directory(books, ids);
   home.append(intro, recent, checklist, pairs, categories, feature);
   host.append(home);
-  const panels = homePanels(home, categories.hidden ? null : feature, signal, homePosition(home, input, signal));
-  void panels.load(recent, panel => loadRecent(panel, api, books, ids, signal, input, panels.pressed,
+  const restorePosition = homePosition(home, input, signal);
+  const panels = homePanels(home, categories.hidden ? null : feature, signal, restorePosition);
+  void panels.load(recent, panel => loadRecent(panel, recent, api, books, ids, signal, input, panels,
     (link, key) => visitKeys.set(link, key))).catch(() => {});
   if (books.filter(item => item.capabilities?.detail === true && !isNameOnlyCatalog(item)).length >= 2) {
     void panels.load(pairs, async panel => {
@@ -206,7 +210,10 @@ export function mountHome(
       return data;
     });
     void library.then(data => {
-      if (!signal.aborted && data?.items.length) input.placeholder = t("词条名称、描述或专题", "Search entries, descriptions or topics");
+      if (!signal.aborted && data?.items.length) {
+        input.placeholder = t("词条或专题", "Entry or topic");
+        input.ariaDescription = t("词条名称、描述或专题", "Search entries, descriptions or topics");
+      }
     });
     void panels.load(feature, panel => loadTopics(panel, client, ids, signal, readingOnly, library, index)).catch(() => {});
     if (!readingOnly && vanilla) {
@@ -220,7 +227,7 @@ export function mountHome(
     && (!book.release || (book.release.dataset === book.id && book.release.game === "eldenring"))) {
     void panels.load(feature, async panel => {
       const { loadModMechanics } = await import("../mod-mechanics");
-      await loadModMechanics(panel, api, book, signal);
+      await loadModMechanics(panel, api, book, signal, restorePosition);
     }).catch(() => {});
   }
   if (ids.length > 1 && books.filter(item => item.id !== "eldenring").length > 1) {

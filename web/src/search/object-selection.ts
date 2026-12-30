@@ -50,9 +50,7 @@ export function objectSelection(
 }
 
 function emptyMessage(material: boolean, many: boolean) {
-  if (material) return many
-    ? t("已收录的配方没有同时用到全部所选材料。", "No recorded recipe uses all selected ingredients.")
-    : t("已收录的配方没有同时使用这两种材料。", "No recorded recipe uses both materials.");
+  if (material) return t("已收录的配方没有同时使用全部所选材料。", "No recorded recipe uses all selected ingredients.");
   return many
     ? t("已收录的武器中没有能分别安装全部所选战技的。", "No recorded weapon accepts every selected skill.")
     : t("已收录的武器中没有两种战技都能装的。", "No recorded weapon accepts both alternatives.");
@@ -64,8 +62,7 @@ export async function selectionResults(
 ) {
   const many = entries.length > 2;
   const material = entries[0]!.item.type === "material";
-  status.textContent = many ? t("正在核对整组记录…", "Checking all entries…")
-    : t("正在核对双方的全部记录…", "Checking both complete lists…");
+  status.textContent = t("正在核对所选词条…", "Checking selected entries…");
   const group = many
     ? await sharedRelations(entries.map(pick => pick.item), api, signal, href, entries.map(pick => pick.detail))
     : await commonLinks(entries[0]!.item, entries[1]!.item, api, signal, href);

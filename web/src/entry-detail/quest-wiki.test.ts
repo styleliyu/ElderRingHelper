@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { ApiClient } from "../api/client";
+import { ApiClient, ApiClientError } from "../api/client";
 import { fixtureEntryDetail } from "../api/fixtures";
 import type { EntryDetailResponse, QuestStageData } from "../api/types";
 import { createApp } from "../app";
 import { setLocale } from "../i18n";
+import { mountQuestJournal } from "../quest-journal";
 import { renderDetailSection } from "./registry";
 import { questStageAnchor, questTextFragment } from "./quest-text";
-import { restoreQuestPosition, type QuestPosition } from "./quest-navigation";
-import { mountQuestProgress } from "./quest-progress";
+import { questPanels, restoreQuestPosition, restoreQuestStops, type QuestPosition } from "./quest-navigation";
+import { mountQuestProgress, questProgressKey, questProgressPrefix } from "./quest-progress";
 import { mountEntryDetailPage } from "./page";
 
 const text = "  🐺前往测试地点。<img src=x onerror=alert(1)>  ";
@@ -41,7 +42,167 @@ function response(): EntryDetailResponse {
   return result;
 }
 
+function journal() {
+  const data = response();
+  const source = data.sections[0]!;
+  source.data!.characters = [{ entity_id: data.entry.entity_id, role: "character" }];
+  const steps = source.data!.stages as QuestStageData[];
+  steps[0]!.transitions[0]!.transition_type = "normal";
+  steps[1]!.warning_zh = "";
+  const dataset = { id: "eldenring", available: true, capabilities: { quest_rewards: true } };
+  const key = questProgressKey(questProgressPrefix(dataset)!, data, source)!;
+  const entryDetail = vi.fn().mockResolvedValue(data);
+  const api = { datasetId: dataset.id, entryDetail, diagnostics: vi.fn().mockResolvedValue({
+    profile: "local-full", status: "ready", capabilities: { quest_player_enabled: true },
+    detail: { status: "ready", build_id: data.build_id },
+  }) } as unknown as ApiClient;
+  return { data, dataset, key, api, entryDetail };
+}
+
 describe("Wiki quest reading", () => {
+  it("restores story notes, closed warnings and late itineraries independently of the return link", () => {
+    const detail = response();
+    (detail.sections[0]!.data!.stages as QuestStageData[])[0]!.warning_zh = "对话前确认条件。";
+    const root = document.createElement("div");
+    const render = () => renderDetailSection(detail.sections[0]!, detail.entry) as HTMLDetailsElement;
+    const source = render();
+    source.querySelector<HTMLInputElement>(".quest-notes-toggle")!.checked = true;
+    source.querySelector<HTMLDetailsElement>(".quest-caution")!.open = false;
+    source.querySelector<HTMLDetailsElement>(".quest-conditions")!.open = true;
+    const stop = document.createElement("details");
+    stop.className = "quest-itinerary";
+    stop.innerHTML = '<summary id="first-stop"></summary>';
+    stop.open = true;
+    source.prepend(stop);
+    const panels = questPanels(source);
+    const target = render();
+    root.append(target);
+    const saved = { entityId: detail.entry.entity_id, buildId: detail.build_id, dataVersion: detail.data_version ?? null,
+      profile: detail.profile, open: true, stage: null, focusId: null, scrollY: 0, panels };
+    const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    try {
+      expect(restoreQuestPosition(root, detail, { ...saved, buildId: "stale" })).toBe(false);
+      expect(target.querySelector<HTMLInputElement>(".quest-notes-toggle")!.checked).toBe(false);
+      expect(restoreQuestPosition(root, detail, saved)).toBe(true);
+      expect(target.querySelector<HTMLInputElement>(".quest-notes-toggle")!.checked).toBe(true);
+      expect(target.querySelector<HTMLDetailsElement>(".quest-conditions")!.open).toBe(true);
+      expect(target.querySelector<HTMLDetailsElement>(".quest-caution")!.open).toBe(false);
+      stop.open = false;
+      target.prepend(stop);
+      restoreQuestStops(target, saved.panels);
+      expect(stop.open).toBe(true);
+      expect(JSON.stringify(panels)).not.toContain("回顾");
+    } finally {
+      scroll.mockRestore();
+    }
+  });
+
+  it.each([false, true])("keeps the same journal checklist link unless a new interaction intervenes (%s)", async interrupted => {
+    const { data, dataset, key, api } = journal();
+    const id = questStageAnchor("er:quest:test:stage:s1");
+    localStorage.setItem(key, JSON.stringify({ entry: data.entry.entity_id, done: [[id, 1]] }));
+    const historyState = history.state;
+    const scroll = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+    const root = document.createElement("div");
+    root.addEventListener("click", event => event.preventDefault());
+    document.body.append(root);
+    const panel = () => root.querySelector<HTMLDetailsElement>(".quest-journal__review")!;
+    const first = () => panel().querySelector<HTMLAnchorElement>(".quest-journal__steps a")!;
+    let dispose = mountQuestJournal(root, api, dataset);
+    try {
+      await vi.waitFor(() => expect(panel()).not.toBeNull());
+      expect(panel().querySelector("summary")?.textContent).toBe("回看步骤 · 未勾 1 步");
+      expect(panel().querySelector('option[value="all"]')?.textContent).toBe("全部记录");
+      panel().open = true;
+      const filter = panel().querySelector("select")!;
+      filter.value = "all";
+      filter.dispatchEvent(new Event("change"));
+      vi.spyOn(first(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 117, 180, 60));
+      first().click();
+      expect(history.state.questJournal).toMatchObject({ open: true, filter: "all", top: 117 });
+      expect(JSON.stringify(history.state.questJournal)).not.toContain("测试旅程");
+      dispose();
+      dispose = mountQuestJournal(root, api, dataset);
+      if (interrupted) window.dispatchEvent(new Event("wheel"));
+      await vi.waitFor(() => expect(panel()).not.toBeNull());
+      expect(panel().open).toBe(!interrupted);
+      if (interrupted) expect(scroll).not.toHaveBeenCalled();
+      else {
+        expect(panel().querySelector("select")?.value).toBe("all");
+        expect(document.activeElement).toBe(first());
+        expect(scroll).toHaveBeenLastCalledWith({ top: -117, behavior: "instant" });
+      }
+    } finally {
+      dispose();
+      root.remove();
+      localStorage.removeItem(key);
+      history.replaceState(historyState, "");
+      scroll.mockRestore();
+    }
+  });
+
+  it("replaces stale journal progress and announces the update instead of deleting the newer bookmark", async () => {
+    const { data, dataset, key, api } = journal();
+    const save = (n: number) => localStorage.setItem(key, JSON.stringify({
+      entry: data.entry.entity_id, done: [], bookmark: [questStageAnchor("er:quest:test:stage:s" + n), n],
+    }));
+    const root = document.createElement("div");
+    document.body.append(root);
+    save(1);
+    const dispose = mountQuestJournal(root, api, dataset);
+    try {
+      const first = () => root.querySelector<HTMLButtonElement>(".quest-journal__actions button")!;
+      await vi.waitFor(() => expect(first()).not.toBeNull());
+      first().click();
+      save(2);
+      first().click();
+      expect(document.activeElement?.textContent).toBe("进度已更新，未清除。");
+      expect(root.querySelector(".quest-journal__links a")?.textContent).toContain("第 2 步");
+      expect(localStorage.getItem(key)).toContain("stage:s2");
+      expect(first().textContent).toBe("清除进度");
+      first().click();
+      first().click();
+      expect(localStorage.getItem(key)).toBeNull();
+      expect(root.querySelector(".quest-journal")).toBeNull();
+    } finally {
+      dispose();
+      root.remove();
+      localStorage.removeItem(key);
+    }
+  });
+
+  it("retries interrupted journal reads once and never substitutes saved labels for restricted data", async () => {
+    const { data, dataset, key, api, entryDetail } = journal();
+    const root = document.createElement("div");
+    document.body.append(root);
+    const saved = JSON.stringify({ entry: data.entry.entity_id, done: [[questStageAnchor("er:quest:test:stage:s1"), 1]] });
+    localStorage.setItem(key, saved);
+    entryDetail.mockRejectedValueOnce(new ApiClientError("private", "network"));
+    let dispose = mountQuestJournal(root, api, dataset);
+    try {
+      await vi.waitFor(() => expect(root.querySelector("[role=status]")).not.toBeNull());
+      expect(root.textContent).not.toMatch(/private|测试旅程/);
+      const retry = root.querySelector("button")!;
+      retry.focus();
+      retry.click();
+      retry.click();
+      await vi.waitFor(() => expect(root.querySelector(".quest-journal__links a")).not.toBeNull());
+      expect(document.activeElement).toBe(root.querySelector(".quest-journal__links a"));
+      expect(root.querySelector("[role=status]")).toBeNull();
+      expect(entryDetail).toHaveBeenCalledTimes(2);
+      dispose();
+      entryDetail.mockRejectedValueOnce(new ApiClientError("private", "http", 403));
+      dispose = mountQuestJournal(root, api, dataset);
+      await vi.waitFor(() => expect(entryDetail).toHaveBeenCalledTimes(3));
+      expect(root.childElementCount).toBe(0);
+      expect(localStorage.getItem(key)).toBe(saved);
+    } finally {
+      dispose();
+      root.remove();
+      localStorage.removeItem(key);
+    }
+  });
+
   it("preserves exact emoji/HTML text, creates safe links and rejects unresolved/stale spans", () => {
     const item = stage().mentions![0]!;
     const node = document.createElement("p");

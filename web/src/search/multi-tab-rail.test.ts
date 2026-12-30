@@ -95,6 +95,7 @@ describe("desktop dataset navigation", () => {
     const { left, right, tabs, choices, widths, measure, visible, select } = setup({ initial: 0 });
     measure(420);
     expect(left.getAttribute("aria-disabled")).toBe("true");
+    expect(tabs.style.getPropertyValue("--tab-width")).toBe(100 / 3 + "%");
     expect(left.tabIndex).toBe(-1);
     expect(right.getAttribute("aria-label")).toContain("right");
     expect(right.getAttribute("aria-controls")).toBe(tabs.id);
@@ -103,6 +104,7 @@ describe("desktop dataset navigation", () => {
     expect(manual).toBeGreaterThan(0);
     widths[2] = 180;
     measure();
+    expect(tabs.style.getPropertyValue("--tab-width")).toBe("100%");
     expect(tabs.scrollLeft).toBe(manual);
     expect(visible(0)).toBe(false);
     right.click();
@@ -159,6 +161,7 @@ describe("desktop dataset navigation", () => {
     right.focus();
     measure(1042);
     expect(left.hidden && right.hidden).toBe(true);
+    expect(tabs.style.getPropertyValue("--tab-width")).toBe("");
     expect(hint.style.visibility).toBe("hidden");
     expect(document.activeElement).toBe(choices[10]);
     measure(1330);

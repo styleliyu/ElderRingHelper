@@ -1,13 +1,14 @@
 import type { ApiClient } from "./api/client";
 import { enchantmentGroup } from "./api/enchantment-medium";
 import { attributes, matrixFields, type Attribute } from "./api/weapon-matrix";
-import { element, textLink } from "./dom";
+import { button, element, textLink } from "./dom";
 import { mechanicLabel } from "./entry-detail/entry-summary";
 import { configLabel, currentConfig } from "./entry-detail/mechanic-configuration";
 import { fixedBonus, projectCoating, spellCost } from "./entry-detail/weapon-coating";
 import type { readWorkshopConditions } from "./entry-detail/weapon-effects";
 import { attackAttributes, singleHandAttack } from "./entry-detail/workshop-attack";
 import { castingAttributes, castingEstimate } from "./entry-detail/workshop-casting";
+import { loadWeaponTools } from "./entry-detail/workshop-plans";
 import { estimateStatus, type StatusEstimate } from "./entry-detail/workshop-status";
 import { displayEntryNames } from "./i18n";
 import { attributeValue, equippedAttribute, signedBonus, type AttributeEffects } from "./loadout-attributes";
@@ -25,6 +26,7 @@ interface Outfit {
 interface Reading {
   controller: AbortController;
   pending: boolean;
+  failed?: boolean;
   row?: NonNullable<Awaited<ReturnType<typeof readWorkshopConditions>>>["row"];
 }
 
@@ -87,7 +89,7 @@ function estimate(item: EquippedHand | undefined, effects: AttributeEffects, pla
   const data = readings.get(hand);
   if (data?.pending) return { value: "读取中" };
   const row = data?.row;
-  if (!row) return { value: "暂无估算" };
+  if (!row) return { value: data?.failed ? "读取失败" : "暂无估算" };
   const stat = hand.stat;
   if (row.sorcery || row.incantation) {
     const metric = row.sorcery ? (row.incantation ? "both" : "sorcery") : "incantation";
@@ -122,8 +124,15 @@ function estimate(item: EquippedHand | undefined, effects: AttributeEffects, pla
   return result;
 }
 
-function weaponLabel(item: EquippedHand) {
-  return item.hand ? handLink(item.hand, item.name + " · " + configLabel(item.hand.config)) : item.name;
+function weaponLabel(item: EquippedHand, source: string, previous?: EquippedHand) {
+  const prefix = previous ? "→\u00a0" : "";
+  if (!item.hand) return prefix + item.name;
+  const config = configLabel(item.hand.config);
+  const name = item.name + " · " + config;
+  const label = previous?.hand?.config.id === item.hand.config.id ? config : name;
+  const link = handLink(item.hand, prefix + label, source);
+  if (previous) link.setAttribute("aria-label", name);
+  return link;
 }
 
 function difference(a: number | string, b: number | string) {
@@ -196,8 +205,9 @@ function appendCoating(rows: HTMLTableSectionElement, player: PlayerStats | null
   cell.colSpan = swapping ? 4 : 2;
   cell.className = "loadout-attack__coating";
   const caption = element("div");
-  caption.append(element("span", "muted", prefix + "附魔"),
-    textLink(datasetHref("eldenring", entryHash(link.id)), displayEntryNames(link.name, link.name_en).primary));
+  const target = textLink(datasetHref("eldenring", entryHash(link.id)), displayEntryNames(link.name, link.name_en).primary);
+  target.dataset.saved = "gear:" + choice.hand.config.id + ":" + link.id;
+  caption.append(element("span", "muted", prefix + "附魔"), target);
   cell.append(caption);
   if (group === "grease" || group === "drawstring") return appendGrease(caption, choice);
   const school = group === "sorcery" ? "魔法" : "祷告";
@@ -243,6 +253,12 @@ export function loadoutAttack(api: ApiClient, build: string, signal: AbortSignal
   let state: { before: Outfit; after?: Outfit; player: PlayerStats | null } | undefined;
   const live = () => !signal.aborted && api.datasetId === "eldenring" && active();
   const visible = () => live() && panel.open && !panel.hidden && panel.isConnected;
+  const retry = button("重试", () => {
+    if (!visible()) return;
+    for (const [hand, data] of readings) if (data.failed) readings.delete(hand);
+    title.focus({ preventScroll: true });
+    refresh();
+  }, "text-link");
 
   function clear() {
     for (const data of readings.values()) data.controller.abort();
@@ -262,7 +278,7 @@ export function loadoutAttack(api: ApiClient, build: string, signal: AbortSignal
     const table = element("table");
     table.setAttribute("aria-label", "单手攻击力、施法补正、异常累积估算与附魔效果及需求");
     const head = table.createTHead().insertRow();
-    for (const name of ["已装备", "当前", ...(after ? ["换装后", "变化"] : [])]) {
+    for (const name of ["武器", "当前", ...(after ? ["换装后", "变化"] : [])]) {
       const th = element("th", undefined, name);
       th.scope = "col";
       head.append(th);
@@ -276,17 +292,17 @@ export function loadoutAttack(api: ApiClient, build: string, signal: AbortSignal
       const second = after && selection(b, after, readings, build);
       const previous = estimate(a, before.effects, player, readings, build, first);
       const next = after && estimate(b, after.effects, player, readings, build, second);
-      const measures = previous.metric ? [labels[previous.metric]] : [];
-      if (next?.metric && next.metric !== previous.metric) measures.push(labels[next.metric]);
+      const measures = [...new Set([previous.metric, next?.metric])].flatMap(metric =>
+        metric ? [metric === "attack" && (first || second) ? "未附魔攻击力" : labels[metric]] : []);
       const rows = table.createTBody();
       const row = rows.insertRow();
       const th = element("th");
       th.scope = "row";
-      th.append(element("small", "muted", measures.length ? slot + " · " + measures.join(" → ") : slot));
-      if (a) th.append(weaponLabel(a));
+      th.append(element("small", "muted", measures.length ? slot + " " + measures.join(" → ") : slot));
+      if (a) th.append(weaponLabel(a, "attack"));
       const left = a?.hand?.config, right = b?.hand?.config;
       if (b && (!left || !right || left.id !== right.id || left.affinity !== right.affinity || left.level !== right.level)) {
-        th.append(a ? " → " : "", weaponLabel(b));
+        th.append(a ? " " : "", weaponLabel(b, "swap", a));
       }
       row.append(th);
       appendValues(row, previous.value, next?.value, comparable(previous.metric, next?.metric));
@@ -312,7 +328,9 @@ export function loadoutAttack(api: ApiClient, build: string, signal: AbortSignal
         appendValues(coated, previous.coated ?? "—", next ? next.coated ?? "—" : undefined);
       }
     }
-    content.append(table, element("p", "muted", "默认不附魔。计入防具与护符的常驻属性加成，不计伤害倍率和敌方防御。"));
+    content.append(table);
+    if ([...readings.values()].some(data => data.failed)) content.append(retry);
+    content.append(element("p", "muted", "计入防具与护符的常驻属性加成，不计伤害倍率和敌方防御。"));
   }
 
   async function request(hand: HandRequirements, detail: NonNullable<ReturnType<typeof handWeapon>>) {
@@ -320,12 +338,12 @@ export function loadoutAttack(api: ApiClient, build: string, signal: AbortSignal
     readings.set(hand, data);
     const current = () => !data.controller.signal.aborted && readings.get(hand) === data && visible();
     try {
-      const { readWorkshopConditions } = await import("./entry-detail/weapon-effects");
+      const { readWorkshopConditions } = await loadWeaponTools();
       if (!current()) return;
       const response = await readWorkshopConditions(api, detail, data.controller.signal);
       if (current() && response && response.stat === hand.stat) data.row = response.row;
     } catch {
-      // Other hand slots remain usable if one weapon has no readable correction data.
+      data.failed = true;
     } finally {
       if (current()) {
         data.pending = false;
@@ -366,7 +384,7 @@ export function loadoutAttack(api: ApiClient, build: string, signal: AbortSignal
     panel,
     update(before: Outfit, after: Outfit | undefined, player: PlayerStats | null) {
       panel.hidden = !live() || ![...before.hands, ...(after?.hands ?? [])].some(item => source(item, build));
-      if (panel.hidden) panel.open = false;
+      if (!before.hands.length && !after?.hands.length) panel.open = false;
       state = panel.hidden ? undefined : { before, after, player };
       refresh();
     },

@@ -1,8 +1,8 @@
 import type { DatasetChoice } from "../api/types";
-import { isGuideDataset } from "../datasets";
+import { isGuideDataset } from "../dataset-selection";
 import { t } from "../i18n";
 import type { CatalogResponse } from "./catalog";
-import { CATEGORIES, categoryCoverage } from "./categories";
+import { CATEGORIES, catalogFacets, categoryCoverage } from "./categories";
 import { CATALOG_FILTER_KEYS, parseSearchState, serializeSearchState, type SearchState } from "./state";
 
 export const GROUP_SIZE = 6;
@@ -121,17 +121,8 @@ export function unsupportedFilter(
       return t("未收录所选差异类型", "Selected comparison type unavailable");
     }
   }
-  const labels = {
-    weapon_types: t("武器类型", "Weapon types"),
-    effects: t("固有效果", "Passive effects"),
-    factions: t("阵营", "Factions"),
-    armor_slots: t("防具部位", "Armor slots"),
-    place_regions: t("所在区域", "Place regions"),
-    subcategories: t("物品类别", "Item categories"),
-    regions: t("获取地区", "Acquisition areas"),
-    acquisition_types: t("获取途径", "Acquisition methods"),
-    guide_roles: t("攻略内容与用途", "Guide topics and uses"),
-  };
+  const labels = Object.fromEntries(catalogFacets());
+  labels.subcategories = t("物品类别", "Item categories");
   for (const key of CATALOG_FILTER_KEYS) {
     const selected = filters[key];
     if (!selected?.length || key === "regions") continue;

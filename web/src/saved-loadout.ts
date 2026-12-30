@@ -1,14 +1,15 @@
 import type { ApiClient } from "./api/client";
 import type { DetailStat, EntryDetailResponse } from "./api/types";
 import { profileAmount } from "./compare-basis";
-import { button, element, textLink } from "./dom";
+import { button, deferWhilePressed, element, statusElement, textLink } from "./dom";
 import { entryHash } from "./router";
 import { wearableId } from "./api/wearable-effects";
-import { excludedLoadoutArmor, loadoutCatalog } from "./loadout-catalog";
+import { armorPart, excludedLoadoutArmor, loadoutCatalog } from "./loadout-catalog";
 import { bonuses, loadoutGear, validWearable } from "./loadout-gear";
 import { loadoutDefense, type DefenseSet } from "./loadout-defense";
 import { loadoutAttack } from "./loadout-attack";
-import { loadoutEffects, type EffectEntry } from "./loadout-effects";
+import { loadoutEffects, resourceRates, variesByOpponent, type EffectEntry } from "./loadout-effects";
+import { armorParts, resistanceKeys, workshopAvailable } from "./loadout-source";
 import { loadoutWeight } from "./loadout-weight";
 import { takeWorkshopStats } from "./player-stats";
 import { loadoutOutfits } from "./loadout-outfits";
@@ -26,7 +27,7 @@ import {
 import type { SavedRow } from "./saved-row";
 import "./saved-loadout.css";
 
-const armor = ["head", "body", "arms", "legs"];
+const armor = [...armorParts.keys()];
 const hands = ["right1", "right2", "right3", "left1", "left2", "left3"];
 const charms = ["charm1", "charm2", "charm3", "charm4"];
 const slots = [...hands, ...armor, ...charms];
@@ -37,6 +38,14 @@ type Reading = {
   wearableStat?: DetailStat;
   build?: string;
 };
+
+// Preserve trial inputs in this tab only. Re-read the gear and its effects on return.
+const visits = new Map<string | number, {
+  build: string; mode: string; metric: string; opened: boolean[]; candidate: string; slot: string;
+  weight: ReturnType<typeof loadoutWeight>["draft"];
+  attributes: ReturnType<typeof loadoutRequirements>["draft"];
+  outfit: ReturnType<typeof loadoutOutfits>["preview"];
+}>();
 
 function group(type: string): "weapon" | "armor" | "talisman" | undefined {
   if (type === "weapon" || type === "shield") return "weapon";
@@ -136,6 +145,7 @@ export function mountLoadout(
   host: HTMLElement, records: readonly SavedRow[], owner: string, datasets: () => SavedDatasets | undefined,
   api: Reader | undefined, signal: AbortSignal, workshopBuild?: Promise<string | undefined>,
   tryOn?: { id: string; build: string; mode?: "pve" | "pvp" }, openLoadout = false,
+  finishTrial?: () => void,
 ) {
   const panel = element("details", "saved-loadout");
   const summary = element("summary", "saved-loadout__summary", t("装备搭配与负重", "Equipment loadout"));
@@ -166,10 +176,8 @@ export function mountLoadout(
   const form = element("div", "saved-loadout__pick");
   const total = element("div", "saved-loadout__total");
   const result = element("output");
-  const note = element("span", "saved-loadout__note");
-  note.setAttribute("role", "status");
-  const message = element("span", "saved-loadout__message");
-  message.setAttribute("role", "status");
+  const note = statusElement("span", "saved-loadout__note");
+  const message = statusElement("span", "saved-loadout__message");
   const list = element("ul");
   const put = button(t("装入", "Equip"));
   field(form, t("选择装备", "Choose gear"), picker);
@@ -182,11 +190,10 @@ export function mountLoadout(
   const table = element("table");
   table.setAttribute("aria-label", heading);
   const header = table.createTHead().insertRow();
-  const metric = element("select");
+  const metric = element("select", "text-select");
   metric.setAttribute("aria-label", t("选择防具防护指标", "Armor stat"));
-  const resistances = ["poison", "scarlet_rot", "bleed", "frost", "sleep", "madness", "death_blight"];
   for (const [field, keys, suffix] of [["damage_negation", DAMAGE_TYPES, t("减伤率", " Negation")],
-    ["resistances", resistances, t("抗性", " Resistance")]] as const) {
+    ["resistances", resistanceKeys, t("抗性", " Resistance")]] as const) {
     for (const key of keys) metric.append(new Option(mechanicLabel(key) + suffix, field + "." + key));
   }
   for (const text of [t("防具", "Armor"), t("强韧度", "Poise"), metric]) {
@@ -196,8 +203,7 @@ export function mountLoadout(
     header.append(th);
   }
   const rows = table.createTBody();
-  const subtotal = element("p");
-  subtotal.setAttribute("role", "status");
+  const subtotal = statusElement("p");
   defense.append(element("summary", undefined, heading), table, subtotal);
   function canReadHands() {
     const choice = datasets()?.find(item => item.id === owner);
@@ -209,12 +215,24 @@ export function mountLoadout(
   function canReadPlans() {
     const book = datasets()?.find(item => item.id === owner);
     return !!build && canReadHands() && !!api?.entrySummaries && !!api.entryDetail
-      && book?.capabilities?.entry_links === true && book.capabilities.detail === true
-      && (book.release?.release ?? book.version) === "1.17.1";
+      && workshopAvailable(book) && book?.capabilities?.detail === true;
   }
+  const visit = window.navigation?.currentEntry?.key ?? history.state?.p10Navigation;
+  let prior = visits.get(visit);
+  let initialSlot = "";
+  const panels = () => [...body.querySelectorAll<HTMLDetailsElement>(".loadout-outfits, .saved-loadout__analysis details")];
+  const draft = () => gear && weight && build ? {
+    build, mode: mode.value, metric: protection.select.value, opened: panels().map(section => section.open),
+    candidate: trial ?? picker.value, slot: position.value, weight: weight.draft, attributes: requirements.draft, outfit: outfits?.preview,
+  } : undefined;
+  signal.addEventListener("abort", () => {
+    const state = draft();
+    if (visit == null || !panel.open || !state) return;
+    visits.set(visit, state);
+    if (visits.size > 24) visits.delete(visits.keys().next().value!);
+  }, { once: true });
   const requirements = loadoutRequirements(signal, () => panel.open && canReadHands(), showCandidate);
-  const planNote = element("small", "muted saved-loadout__plans");
-  planNote.setAttribute("role", "status");
+  const planNote = statusElement("small", "muted saved-loadout__plans");
   body.append(form, planNote, note, list, total, defense, message);
   const temporary = t("无法保存到本机，更改仅在本页有效。", "Storage unavailable. Changes last only on this page.");
   const missing = t("重量未知", "Weight unknown");
@@ -229,11 +247,14 @@ export function mountLoadout(
   let comparison: ReadonlyMap<string, string> | undefined;
   let trial: string | undefined;
   let trialOpened = false;
+  let commitTrial: (() => void) | undefined;
+  let acceptedGear: string | undefined;
   let selectedSlot = false;
   const local = owner === "eldenring" ? api?.localReader?.() : undefined;
   let trialStats = tryOn && local && api && readHandPlanKey(tryOn.id, tryOn.build)
     ? takeWorkshopStats(api, location.hash) : undefined;
   const advanced = () => !!local && canReadPlans();
+  const currentKeys = () => [...selected.values(), ...(comparison?.values() ?? []), trial ?? picker.value];
   try {
     const raw = stored = localStorage.getItem(key);
     const saved = raw && raw.length < 8192 ? JSON.parse(raw) : null;
@@ -252,22 +273,37 @@ export function mountLoadout(
     }
   } catch { message.textContent = temporary; }
 
-  function save() {
+  function save(equipped = false) {
     if (signal.aborted) return;
+    const pieces = Object.fromEntries(selected);
+    const selection = commitTrial && JSON.stringify(pieces);
+    if (equipped) acceptedGear = selection;
+    if (outfits?.panel.contains(document.activeElement)) outfits.selector.after(message);
+    else if (gear) form.before(message);
     try {
       if (localStorage.getItem(key) !== stored) {
         message.textContent = "配装已在另一页更改，刷新可查看。本页试装不会保存。";
         return;
       }
       const next = JSON.stringify({
-        gear: Object.fromEntries(selected), limit: max(), build: gear ? build : undefined,
+        gear: pieces, limit: max(), build: gear ? build : undefined,
         manualEndurance: weight?.manualEndurance,
       });
       localStorage.setItem(key, next);
       stored = next;
       storedBuild = gear ? build : undefined;
       message.textContent = "";
-    } catch { message.textContent = temporary; }
+    } catch {
+      message.replaceChildren(temporary, button(t("重试", "Retry"), () => {
+        focusGear();
+        save();
+      }, "text-link"));
+      return;
+    }
+    if (selection && selection === acceptedGear) {
+      commitTrial?.();
+      commitTrial = undefined;
+    }
   }
 
   function allowed(row: LoadoutItem) {
@@ -296,7 +332,7 @@ export function mountLoadout(
       const value = equipped(slot, id);
       active.push({
         slot: names.get(slot)!, name: items.get(id)?.label ?? absent(id),
-        hand: value?.hand, edition: value?.edition, pending: value?.pending || (!!resolving && id.includes("?")),
+        hand: value?.hand, edition: value?.edition, pending: pending(id),
       });
     }
     return active;
@@ -388,9 +424,8 @@ export function mountLoadout(
       selectedSlot = false;
       save();
       render();
-      if (picker.disabled) summary.focus();
-      else picker.focus();
-    });
+      (picker.disabled ? summary : picker).focus();
+    }, "text-link");
     line.append(element("span", "muted", names.get(slot)), name, weight, remove);
     list.append(line);
     return { slot, line, name, weight, remove };
@@ -399,7 +434,7 @@ export function mountLoadout(
   const outfitList = element("div", "saved-loadout__gear");
   const analysis = element("div", "saved-loadout__analysis");
   const bonusesLine = element("div", "saved-loadout__bonuses");
-  const mode = element("select", "saved-loadout__mode");
+  const mode = element("select", "saved-loadout__mode text-select");
   mode.setAttribute("aria-label", "装备效果适用对象");
   mode.append(new Option("对敌人", "pve"), new Option("对玩家", "pvp"));
   const protection = loadoutDefense();
@@ -407,17 +442,23 @@ export function mountLoadout(
   const defenseTitle = protection.panel.querySelector("summary")!;
   let weight: ReturnType<typeof loadoutWeight> | undefined;
   let catalog: ReturnType<typeof loadoutCatalog>;
+  function focusGear() {
+    const where = outfits?.panel.contains(document.activeElement) ? outfits.selector : picker.disabled ? summary : picker;
+    where.focus({ preventScroll: true });
+  }
   const retry = button("重试", () => {
     if (!gear || !advanced()) return;
+    focusGear();
     gear.retry();
     for (const [key, info] of readings) if (info.message && !info.pending) readings.delete(key);
     refresh();
   }, "text-link");
-  const failure = element("div", "saved-loadout__failure");
+  const failure = statusElement("div", "saved-loadout__failure");
   failure.append("部分装备未能读取。", retry);
   failure.hidden = true;
   function pending(id: string) {
-    return !!(gear?.resolving.has(id) || gear?.waiting.has(id) || readings.get(id)?.pending || (resolving && id.includes("?")));
+    return !!(gear?.resolving.has(id) || gear?.waiting.has(id) || readings.get(id)?.pending
+      || (resolving && plans?.has(id) && !workshopItems?.has(id)));
   }
 
   function verified(id: string) {
@@ -448,7 +489,7 @@ export function mountLoadout(
       }
       if (item.conflict_group) {
         const other = groups.get(item.conflict_group);
-        if (other) return "「" + other + "」与「" + row.label + "」不能同时佩戴";
+        if (other) return t(`「${other}」与「${row.label}」不能同时佩戴`, `${other} and ${row.label} cannot be worn together`);
         groups.set(item.conflict_group, row.label);
       }
     }
@@ -469,10 +510,7 @@ export function mountLoadout(
       if (armor.includes(slot)) worn.push({
         slot, name, id, protection: item && info?.protection, edition: info?.edition, pending: busy,
       });
-      const mod = item?.modifiers;
-      if (mod && (Object.keys({ ...mod.damage_rates_pve, ...mod.damage_rates_pvp })
-        .some(k => mod.damage_rates_pve[k] !== mod.damage_rates_pvp[k])
-        || mod.traits.some(t => t.pvp != null && t.value !== t.pvp))) changesByAttacker = true;
+      if (item && variesByOpponent(item)) changesByAttacker = true;
     }
     const load = weigh(pieces);
     const bonus = bonuses(entries, mode.value === "pvp");
@@ -506,26 +544,35 @@ export function mountLoadout(
     };
     bonusesLine.replaceChildren();
     if (!before.effects.pending && !after?.effects.pending) {
-      for (const [key, label] of [["hp_rate", "血量"], ["fp_rate", "专注值"], ["stamina_rate", "精力"]] as const) {
+      for (const [key, label] of resourceRates) {
         const a = before.effects.resources[key], b = after?.effects.resources[key] ?? a;
-        if (a === b && (a === 1 || before.entries.filter(row => row.item?.modifiers[key] != null).length <= 1)) continue;
-        bonusesLine.append(element("span", "", label + "上限 " + percent(a) + (a === b ? "" : " → " + percent(b))));
+        if ((a === b || a === 1 || b === 1)
+          && ![before, after].some(set => set && set.entries.filter(row => row.item?.modifiers[key] != null).length > 1)) continue;
+        bonusesLine.append(element("span", "", label + " " + percent(a) + (a === b ? "" : " → " + percent(b))));
       }
     }
     if (before.effects.conflict) note.append("这些护符不能同时佩戴，请卸下一件。");
-    failure.hidden = !gear?.failed && ![...readings.values()].some(info => info.message && !info.pending);
+    failure.hidden = !gear?.failed.has("") && !currentKeys().some(id => {
+      const info = readings.get(id);
+      return gear?.failed.has(id) || (info?.message && !info.pending);
+    });
     outfits?.refresh();
   }
   mode.onchange = showCandidate;
+
+  function setCandidate(id?: string) {
+    trial = id;
+    trialStats = undefined;
+    selectedSlot = false;
+    initialSlot = position.value = "";
+  }
 
   function choose(item: LoadoutItem, attacker?: "pvp" | "pve") {
     if (!gear || !advanced() || !panel.open || excludedLoadoutArmor(item.id)) return;
     outfits?.cancel();
     if (attacker) mode.value = attacker;
     gear.extra.set(item.id, item);
-    trial = item.id;
-    selectedSlot = false;
-    position.value = "";
+    setCandidate(item.id);
     refresh();
     (position.disabled ? picker : position).focus({preventScroll: true});
     form.scrollIntoView({ block: "nearest" });
@@ -544,19 +591,28 @@ export function mountLoadout(
     }
     catalog = loadoutCatalog(api, datasets, edition, lifetime, choose, requested => {
       if (!active()) return;
-      const slot = requested ?? (["head", "body", "arms", "legs"] as const).find(key => key === position.value);
+      const slot = requested ?? armorPart(position.value);
       const without = new Map(selected);
       if (slot) without.delete(slot);
       const maxWeight = check(without) === true ? weight?.maxPiece(snapshot(without).weight) : undefined;
       return {slot, maxWeight};
-    });
+    }, deferWhilePressed(panel, lifetime).layout);
+    if (prior?.build !== edition) prior = undefined;
     outfits = loadoutOutfits({
       build: edition, signal: lifetime, names, active, check,
       current: () => selected, label: key => items.get(key)?.option ?? items.get(key)?.label,
+      emptied(receipt) {
+        message.textContent ||= receipt;
+        (picker.disabled ? summary : picker).focus();
+      },
       preview(pieces) {
         if (!active()) return;
         comparison = pieces;
-        if (pieces) { picker.value = ""; trial = undefined; }
+        if (pieces) {
+          picker.value = "";
+          setCandidate();
+          outfits?.selector.after(planNote, failure);
+        } else form.before(planNote, failure);
         refresh();
       },
       apply(pieces) {
@@ -564,19 +620,29 @@ export function mountLoadout(
         selected.clear();
         for (const [slot, id] of pieces) selected.set(slot, id);
         comparison = undefined;
-        save();
+        save(true);
         render();
       },
-    });
+    }, prior?.outfit);
     body.classList.add("saved-loadout__body--full");
-    weight ??= loadoutWeight(limit, initialEndurance, edition);
+    weight ??= loadoutWeight(limit, initialEndurance, prior?.weight);
     for (const event of ["input", "change"]) weight.panel.addEventListener(event, () => catalog?.refreshBudget(), { signal: lifetime });
     outfitList.replaceChildren();
     if (catalog) outfitList.append(catalog);
-    outfitList.append(form, planNote, note, failure, list, outfits.panel, message);
+    outfitList.append(message, planNote, failure, form, note, list, outfits.panel);
     analysis.replaceChildren(weight.panel, bonusesLine, mode, effects.panel, protection.panel, requirements.panel, attack.panel);
     body.replaceChildren(outfitList, analysis);
-    if (catalog && !trial && !selected.size && !plans?.size && ![...items.values()].some(item => item.available)) {
+    if (prior) {
+      mode.value = prior.mode;
+      protection.select.value = prior.metric;
+      trial = prior.candidate || undefined;
+      initialSlot = prior.slot;
+      requirements.draft = prior.attributes;
+      const { opened } = prior;
+      panels().forEach((section, i) => section.open = !!opened[i]);
+      visits.delete(visit);
+      prior = undefined;
+    } else if (catalog && !trial && !selected.size && !plans?.size && ![...items.values()].some(item => item.available)) {
       outfits.refresh();
       if (outfits.panel.hidden) {
         catalog.open = true;
@@ -598,6 +664,11 @@ export function mountLoadout(
     if (signal.aborted || !panel.open) return;
     const id = picker.value, slot = position.value;
     const row = items.get(id);
+    const info = readings.get(id);
+    const mass = info?.weight == null ? missing : t(`重量 ${info.weight}`, `Weight ${info.weight}`);
+    const workshop = () => {
+      if (info?.hand?.plan) note.append(handLink(info.hand, t("查看工坊", "Review in workshop")));
+    };
     if (gear) {
       if (!advanced()) return;
       const swap = proposedSwap();
@@ -607,25 +678,23 @@ export function mountLoadout(
         return;
       }
       if (row?.available) {
-        const info = readings.get(id);
         const old = selected.get(slot);
         if (pending(id) || (swap && swap.state === undefined)) note.append("正在核对装备…");
         else if (swap && swap.state !== true) note.append(swap.state || "暂时无法装入");
         else if (!allowed(row).length) note.append("暂时无法确认这件装备的部位");
         else if (!slot) note.append("请选择要替换的部位");
-        else if (candidate && old) note.append("将替换「" + (items.get(old)?.label ?? names.get(slot)) + "」");
-        else if (candidate && info?.weight !== undefined) note.append("重量 " + info.weight);
-        if (info?.hand?.plan) note.append(handLink(info.hand, "查看工坊"));
+        else if (candidate && old) {
+          const name = items.get(old)?.label ?? names.get(slot);
+          note.append(t(`将替换「${name}」`, `Replaces ${name}`));
+        } else if (candidate && info?.weight !== undefined) note.append(mass);
+        workshop();
       } else if (trial) note.append(pending(trial) ? "正在读取装备…" : "当前版本无法试装这件装备");
       overview(candidate, swap?.vacated);
       return;
     }
     if (!row?.available || (row.plan && !canReadPlans())) return;
-    const info = readings.get(id);
-    note.textContent = info?.message ?? (info?.weight == null ? missing : t(`重量 ${info.weight}`, `Weight ${info.weight}`));
-    if (info?.hand?.plan) {
-      note.append(handLink(info.hand, t("查看工坊", "Review in workshop")));
-    }
+    note.textContent = info?.message ?? mass;
+    workshop();
     if (put.disabled || !hands.includes(slot) || !canReadHands() || !info?.hand || !info.edition
       || !allowed(row).includes(slot)) return;
     const next = new Map(selected);
@@ -658,10 +727,10 @@ export function mountLoadout(
       const row = items.get(id);
       const info = readings.get(id);
       const label = row?.label ?? absent(id);
-      name.textContent = label;
       const hand = showHands && hands.includes(slot) ? equipped(slot, id)?.hand : undefined;
-      if (hand) name.replaceChildren(handLink(hand, row?.option ?? label));
-      else if (gear && verified(id)) name.replaceChildren(textLink(entryHash(id), label));
+      const link = hand ? handLink(hand, row?.option ?? label) : gear && verified(id) ? textLink(entryHash(id), label) : undefined;
+      if (link) link.dataset.saved = "gear:" + slot + ":" + equipmentId(id);
+      if (!link?.isEqualNode(name.firstChild)) name.replaceChildren(link ?? label);
       weight.textContent = gear && pending(id) ? "读取中" : !row?.available ? t("不可用", "Unavailable")
         : !allowed(row).includes(slot) ? t("部位不符", "Slot mismatch")
         : info?.message ?? (info?.weight == null ? missing : String(info.weight));
@@ -693,6 +762,11 @@ export function mountLoadout(
         : choices.includes(before) ? before : choices.length === 1 ? choices[0]!
         : choices.find(slot => equipmentId(selected.get(slot) ?? "") === row.id)
           ?? (manual ? "" : choices.find(slot => !selected.has(slot)) ?? "");
+      if (initialSlot && choices.includes(initialSlot)) {
+        position.value = initialSlot;
+        selectedSlot = true;
+        initialSlot = "";
+      }
     }
     updateAction();
     if (!gear) calculate();
@@ -723,7 +797,7 @@ export function mountLoadout(
     });
   }
 
-  function refresh() {
+  function refresh(retryPlans = false) {
     if (signal.aborted) return;
     items.clear();
     for (const row of records) {
@@ -746,45 +820,49 @@ export function mountLoadout(
           trial ?? picker.value, !trialOpened && tryOn?.build === build ? tryOn.id : undefined])) {
         resolving?.abort();
         resolving = undefined;
-        workshopItems = undefined;
+        if (workshopItems) for (const key of workshopItems.keys()) if (!plans.has(key)) workshopItems.delete(key);
+        retryPlans = workshopItems?.size !== plans.size;
       }
     }
     const validTrial = tryOn && build === tryOn.build
       && (plans?.has(tryOn.id) || (wearableId(tryOn.id) && !excludedLoadoutArmor(tryOn.id)));
-    if (enabled && !trialOpened && (openLoadout || validTrial)) {
+    if (enabled && !trialOpened && (openLoadout || validTrial || prior?.build === build)) {
       trialOpened = true;
       if (validTrial) {
         trial = tryOn.id;
+        commitTrial = finishTrial;
         if (tryOn.mode) mode.value = tryOn.mode;
       }
       panel.open = true;
       requestAnimationFrame(() => {
-        if (panel.open && !signal.aborted) panel.scrollIntoView({ block: "start" });
+        if (panel.open && !signal.aborted && document.activeElement === document.body && !history.state?.savedView?.key) {
+          if (validTrial) summary.focus({ preventScroll: true });
+          panel.scrollIntoView({ block: "start" });
+        }
       });
     }
     if (enabled && panel.open && !gear && local && build && !request.signal.aborted) openLocal(local, build);
     if (permitted && build && api) {
-      if (panel.open && plans?.size && !workshopItems && !resolving) {
+      if (panel.open && plans?.size && (retryPlans || !workshopItems) && !resolving) {
         const task = resolving = new AbortController();
-        void planChoices(api, plans, build, task.signal).catch(() => new Map<string, LoadoutItem>()).then(result => {
+        const missing = new Map([...plans].filter(([key]) => !workshopItems?.has(key)));
+        void planChoices(api, missing, build, task.signal).catch(() => new Map<string, LoadoutItem>()).then(result => {
           if (signal.aborted || task.signal.aborted || resolving !== task) return;
           resolving = undefined;
-          if (canReadPlans()) workshopItems = result;
+          if (canReadPlans()) workshopItems = new Map([...(workshopItems ?? []), ...result]);
           refresh();
         });
       }
       for (const [key, row] of workshopItems ?? []) items.set(key, row);
-      if (trialStats && workshopItems && panel.open) {
-        if (enabled && validTrial && trial === tryOn.id && workshopItems.get(trial)?.available) {
-          requirements.previewStats(trialStats);
-        }
+      if (trialStats && panel.open && enabled && validTrial && trial === tryOn.id && workshopItems?.get(trial)?.available) {
+        requirements.previewStats(trialStats);
         trialStats = undefined;
       }
     }
     if (gear) {
       for (const [id, row] of gear.extra) items.set(id, row);
-      const keys = new Set([...selected.values(), ...(comparison?.values() ?? []), trial ?? picker.value]);
-      void gear.restore([...keys].filter(id => !items.get(id)?.available));
+      const keys = currentKeys();
+      void gear.restore(keys.filter(id => !items.get(id)?.available));
       void gear.inspect(keys);
     }
     for (const [id, reading] of readings) {
@@ -800,10 +878,17 @@ export function mountLoadout(
     const hint = gear ? "武器、盾牌、防具或护符" : hasPlans ? t("从收藏或工坊方案中选择", "Choose saved gear or a workshop plan")
       : t(`从${source}收藏中选择`, `Pick from ${source}`);
     picker.replaceChildren(new Option(hint, ""));
-    planNote.textContent = !hasPlans ? "" : resolving ? t("正在核对工坊方案…", "Checking workshop plans…")
-      : !workshopItems?.size ? t("无法确认方案，请重新展开重试。", "No verified plans. Reopen to retry.")
+    const incomplete = hasPlans && !resolving && workshopItems?.size !== plans?.size;
+    planNote.textContent = !hasPlans || (resolving && comparison) ? "" : resolving ? t("正在核对工坊方案…", "Checking workshop plans…")
+      : incomplete ? t("工坊方案暂不可用。", "Workshop plans unavailable.")
       : gear ? "" : t("只按质变和强化等级计算需求，不含附魔或工坊加点。",
-        "Requirements use affinity and upgrade level. Review ashes and coatings in the workshop. Saved stats are not applied.");
+        "Requirements use only affinity and upgrade, excluding buffs and saved stats.");
+    if (incomplete) {
+      planNote.append(button(t("重试", "Retry"), () => {
+        focusGear();
+        refresh(true);
+      }, "text-link"));
+    }
     if (hasPlans && workshopItems?.size) {
       const options = element("optgroup");
       options.label = t("工坊方案", "Workshop plans");
@@ -831,10 +916,8 @@ export function mountLoadout(
   }
 
   picker.onchange = () => {
-    trial = items.get(picker.value)?.plan ? picker.value : undefined;
-    selectedSlot = false;
+    setCandidate(items.get(picker.value)?.plan ? picker.value : undefined);
     outfits?.cancel();
-    position.value = "";
     if (items.get(picker.value)?.plan && readings.get(picker.value)?.message
         && !readings.get(picker.value)?.pending) readings.delete(picker.value);
     refresh();
@@ -874,23 +957,23 @@ export function mountLoadout(
       return;
     }
     place(selected, slot, picker.value);
-    save();
-    trial = undefined;
-    selectedSlot = false;
+    save(true);
+    setCandidate();
     picker.value = "";
     refresh();
     picker.focus();
   };
   function stop() {
-    trialStats = undefined;
     resetPlans();
+    if (gear && !signal.aborted && advanced()) {
+      prior = draft();
+      trialOpened = true;
+    } else setCandidate();
     gear = undefined;
     catalog = undefined;
     attack = undefined;
     outfits = undefined;
     comparison = undefined;
-    trial = undefined;
-    selectedSlot = false;
     picker.value = "";
     readings.clear();
     note.replaceChildren();

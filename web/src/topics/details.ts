@@ -11,9 +11,10 @@ import { articleName, kindName, scopeName, stepNumber, type RecordGroup } from "
 import { showQuestRecord } from "./quest-directory";
 
 export { node };
+export { onSearchInput as watchSearch } from "../search/interaction";
 
 export function control(cls: string, title: string, entries: string[], label: (id: string) => string, value: string | null) {
-  const select = node("select", cls);
+  const select = node("select", cls + " text-select");
   select.ariaLabel = title;
   select.add(new Option(title, ""));
   for (const key of new Set(entries)) select.add(new Option(label(key), key, false, key === value));

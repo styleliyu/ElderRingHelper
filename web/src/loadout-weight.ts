@@ -1,4 +1,5 @@
-import { element, textLink } from "./dom";
+import { element, statusElement, textLink } from "./dom";
+import { validCurve } from "./entry-detail/workshop-attack";
 import "./loadout-weight.css";
 
 export interface LoadState {
@@ -12,14 +13,8 @@ export interface LoadState {
   curve?: readonly number[];
 }
 
-function validCurve(curve?: readonly number[]) {
-  if (curve?.length !== 99) return;
-  let last = 0;
-  for (const value of curve) {
-    if (!Number.isFinite(value) || value <= 0 || value < last) return;
-    last = value;
-  }
-  return curve;
+function capacityCurve(curve?: readonly number[]) {
+  if (validCurve(curve) && curve[0]) return curve;
 }
 
 function decimal(value: number) {
@@ -108,11 +103,9 @@ function numericField(title: string, input: HTMLInputElement, max?: number) {
   return label;
 }
 
-// Keep the trial inputs across an in-tab trip to an equipment page. They never
-// become saved character stats or part of the loadout URL.
-let lastTrial: { build: string; base: string; target: string; mode: string } | undefined;
+interface WeightDraft { base: string; target: string; mode: string }
 
-export function loadoutWeight(limit: HTMLInputElement, initialEndurance?: number | null, build?: string) {
+export function loadoutWeight(limit: HTMLInputElement, initialEndurance?: number | null, draft?: WeightDraft) {
   const panel = element("section", "loadout-weight");
   panel.setAttribute("aria-label", "装备负重");
   const controls = element("div", "loadout-weight__controls");
@@ -128,10 +121,9 @@ export function loadoutWeight(limit: HTMLInputElement, initialEndurance?: number
   const goal = numericField("占比低于 (%)", target, 100);
   target.placeholder = "100";
   const hint = element("small", "muted");
-  const comparison = element("div", "loadout-weight__comparison");
+  const comparison = statusElement("div", "loadout-weight__comparison");
   const guide = loadBandGuide();
   guide.hidden = true;
-  comparison.setAttribute("role", "status");
   controls.append(basis, manual, endurance, goal);
   panel.append(controls, hint, comparison, guide);
   let current: LoadState | undefined;
@@ -139,16 +131,11 @@ export function loadoutWeight(limit: HTMLInputElement, initialEndurance?: number
   let manualEndurance = typeof initialEndurance === "number" && Number.isSafeInteger(initialEndurance)
     ? initialEndurance : null;
   let modeChosen = Boolean(limit.value);
-  if (build && lastTrial?.build === build) {
-    base.value = lastTrial.base;
-    target.value = lastTrial.target;
-    mode.value = lastTrial.mode;
+  if (draft) {
+    base.value = draft.base;
+    target.value = draft.target;
+    mode.value = draft.mode;
     modeChosen = true;
-  }
-
-  function rememberTrial() {
-    if (build) lastTrial = { build, base: base.validity.valid ? base.value : "",
-      target: target.validity.valid ? target.value : "", mode: mode.value };
   }
 
   function settings() {
@@ -168,7 +155,7 @@ export function loadoutWeight(limit: HTMLInputElement, initialEndurance?: number
     const { error, input, unconfirmed, useStat, entered } = options;
     if (error || !input.value || unconfirmed || !hasWeight(state) || state.partial || state.versions.size > 1
         || !Number.isFinite(state.rate) || state.rate <= 0 || !Number.isSafeInteger(state.endurance)) return;
-    const curve = useStat ? validCurve(state.curve) : undefined;
+    const curve = useStat ? capacityCurve(state.curve) : undefined;
     const derived = curve && capacityAt(curve, entered, state);
     if (useStat ? !derived : manualEndurance !== state.endurance) return;
     const capacity = derived?.capacity ?? entered * state.rate;
@@ -187,7 +174,7 @@ export function loadoutWeight(limit: HTMLInputElement, initialEndurance?: number
 
   function draw() {
     if (!current) return;
-    const curve = validCurve(current.curve);
+    const curve = capacityCurve(current.curve);
     if (!modeChosen && curve && !limit.value && document.activeElement !== limit) {
       mode.value = "stat";
       modeChosen = true;
@@ -220,8 +207,8 @@ export function loadoutWeight(limit: HTMLInputElement, initialEndurance?: number
         continue;
       }
       const delta = state.weight - current.weight;
-      const difference = after && complete && Math.abs(delta) > 1e-9 ? "（" + signed(delta) + "）" : "";
-      const weight = element("strong", undefined, decimal(state.weight) + difference);
+      const difference = after && complete && Math.abs(delta) > 1e-9 ? signed(delta) : "";
+      const weight = element("strong", undefined, decimal(state.weight) + (difference && "（" + difference + "）"));
       row.append(weight);
       if (error || !input.value || unconfirmed) continue;
       const result = estimate(state, options);
@@ -236,7 +223,7 @@ export function loadoutWeight(limit: HTMLInputElement, initialEndurance?: number
       guide.hidden = false;
       const { capacity, curve: activeCurve, score } = result;
       const { label, percent, ceiling } = loadBand(state.weight, capacity);
-      weight.append(" / " + decimal(capacity));
+      weight.textContent = decimal(state.weight) + " / " + decimal(capacity);
       const percentText = displayRatio(percent, threshold) + " · " + label;
       row.append(element("span", ceiling ? "" : "is-over", percentText));
       const boost = score && state.endurance ? "耐力 " + score : "";
@@ -245,23 +232,18 @@ export function loadoutWeight(limit: HTMLInputElement, initialEndurance?: number
       const roll = threshold <= 70 ? ""
         : ceiling && ceiling <= 70 ? "保持" + label + "档" + budgetHint(state, capacity, ceiling)
         : "降至中档" + budgetHint(state, capacity, 70);
-      const detail = [boost, rate, goalText, roll].filter(Boolean);
+      const detail = [difference && "重量 " + difference, boost, rate, goalText, roll].filter(Boolean);
       row.append(element("span", "loadout-weight__room", detail.join(" · ")));
     }
   }
   mode.onchange = () => {
     modeChosen = true;
-    rememberTrial();
     draw();
   };
-  target.oninput = base.oninput = () => {
-    rememberTrial();
-    draw();
-  };
+  target.oninput = base.oninput = draw;
   // Capture before the loadout's input handler persists this value alongside the currently equipped gear.
   limit.addEventListener("input", () => {
     modeChosen = true;
-    rememberTrial();
     manualEndurance = current && hasWeight(current) && !current.partial && current.versions.size <= 1
       && Number.isSafeInteger(current.endurance) ? current.endurance : null;
     draw();
@@ -269,6 +251,7 @@ export function loadoutWeight(limit: HTMLInputElement, initialEndurance?: number
   return {
     panel,
     maxPiece,
+    get draft() { return { base: base.value, target: target.value, mode: mode.value }; },
     get manualEndurance() { return limit.value ? manualEndurance : undefined; },
     update(state: LoadState, preview?: LoadState) {
       current = state;

@@ -1,4 +1,4 @@
-import { button as makeButton, element } from "../dom";
+import { button as makeButton, element, statusElement } from "../dom";
 import { ApiClientError, type ApiClient } from "../api/client";
 import type { EntryDetailResponse } from "../api/types";
 import { displayEntryNames, t } from "../i18n";
@@ -6,12 +6,12 @@ import { entryHash } from "../router";
 import type { SavedLibrary } from "../saved";
 import { detectCrops, MAX_CROP_CANDIDATES } from "./auto-crop";
 import { bindIconDialog, confirmObject, createIconLookup, type LookupApi } from "./icon-lookup";
-import { createIconQuery, CropReview, noIconQueryMatches, type CropHit } from "./icon-query";
+import { createIconQuery, CropReview, noIconQueryMatches, revealPickedIcon, type CropHit } from "./icon-query";
 import { mountIconSave } from "./icon-saved";
 import { displayedIcon, verifiedSource, type DisplayedIcon } from "./multi-icon-source";
 import { mountScreenshotBatch } from "./screenshot-batch";
 import type { BatchApi, BatchSource } from "./screenshot-batch-access";
-import { createGridEditor, type GridArea } from "./screenshot-grid";
+import { createGridEditor, focusCrop, type GridArea } from "./screenshot-grid";
 import { decodeLargeScreenshot, LARGE_SCREENSHOT_MAX_BYTES, largeScreenshotAction, largeScreenshotError } from "./large-screenshot";
 import { mountScreenshotReview, type ScreenshotReviewScope } from "./screenshot-review";
 import type { ScreenshotTopicsApi } from "./screenshot-topics";
@@ -106,6 +106,12 @@ export function matchesImageHeader(type: string, header: Uint8Array): boolean {
 
 function cropKey({ x, y, size }: Box) { return `${x},${y},${size}`; }
 
+export function cropPrivacy(host?: string) {
+  return host
+    ? t(`原图留在本机。确认后只把选区发给 ${host}。`, `The original stays on this device. Confirm to send only the crop to ${host}.`)
+    : t("原图留在本机，只发送你确认的选区。", "Only confirmed crops are sent. The original stays on this device.");
+}
+
 export function mountCropControls(
   dialog: HTMLDialogElement, submit: (rgb: string) => void, reset: (reading?: boolean) => void, review?: CropReview,
   saving?: ScreenshotReviewScope, lookup?: ReturnType<typeof createIconLookup>, batchSource?: BatchSource,
@@ -125,7 +131,7 @@ export function mountCropControls(
     element("span", "", t("也可粘贴或拖入 PNG、JPEG、WebP", "Or paste or drop a PNG, JPEG or WebP")));
   if (single) {
     input.autofocus = true;
-    input.title = t("原图留在本机，只发送你确认的选区。", "Only confirmed crops are sent. The original stays on this device.");
+    input.title = cropPrivacy();
   }
   const canvas = element("canvas");
   canvas.tabIndex = 0;
@@ -133,8 +139,7 @@ export function mountCropControls(
   canvas.setAttribute("aria-label", t("框选一个图标", "Crop one icon"));
   canvas.setAttribute("aria-description", instructions.textContent!);
   canvas.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight ArrowUp ArrowDown - = Home");
-  const status = element("p");
-  status.setAttribute("role", "status");
+  const status = statusElement("p");
   const send = button(t("用选区搜图", "Search selection"));
   send.className = "button button--primary";
   send.disabled = true;
@@ -174,11 +179,13 @@ export function mountCropControls(
   const summary = element("small");
   summary.setAttribute("aria-live", "polite");
   const next = button(t("下一个未查", "Next unchecked"));
-  const back = button(t("返回选区", "Back to crops"));
+  const back = button(t("选区列表", "Crop list"));
   back.onclick = () => {
-    const active = [...candidates, ...slots].find(slot => slot.key === cropKey(box));
+    const active = [...candidates, ...slots].find(slot => slot.key === cropKey(box)) ?? slots[0] ?? candidates[0];
     dialog.removeAttribute("data-review");
-    (active?.select ?? canvas).focus();
+    if (active && modes.hidden && modes.contains(active.select)) dialog.querySelector<HTMLButtonElement>(".icon-multiple")?.click();
+    if (active) active.select.focus();
+    else focusCrop(canvas);
   };
   bar.append(summary, next);
   const refreshSave = review && saving && mountIconSave(dialog, bar, review, saving);
@@ -194,11 +201,7 @@ export function mountCropControls(
         ?? [...dialog.querySelectorAll<HTMLButtonElement>(".icon-crop-pick:not(:disabled)")]
           .find(control => !control.closest("[hidden]"));
       if (!picked) return;
-      const shared = picked.closest("details");
-      if (shared) shared.open = true;
-      if (picked.closest(".visual-card:nth-child(n+5)")) {
-        picked.closest(".multi-icon-cards")?.querySelector<HTMLButtonElement>('.multi-icon-more[aria-expanded="false"]')?.click();
-      }
+      revealPickedIcon(picked);
       picked.focus({ preventScroll: true });
       picked.scrollIntoView?.({ block: "center" });
     });
@@ -210,10 +213,11 @@ export function mountCropControls(
   const modes = element("div", "icon-modes");
   const preview = headerTitle ? element("canvas", "icon-preview") : undefined;
   const matches = headerTitle ? element("div", "icon-matches") : undefined;
+  const libraries = () => matches?.querySelector<HTMLDetailsElement>(".icon-libraries");
   if (workspace && preview && matches) {
     dialog.classList.add("icon-search");
     const editor = element("div", "icon-editor");
-    const edit = button(t("返回框选", "Edit crop"));
+    const edit = button(t("调整选区", "Edit crop"));
     edit.classList.add("icon-edit");
     edit.setAttribute("aria-label", edit.textContent!);
     const multiple = button(t("多选", "Multiple"));
@@ -223,14 +227,17 @@ export function mountCropControls(
       const open = multiple.getAttribute("aria-expanded") !== "true";
       multiple.setAttribute("aria-expanded", String(open));
       modes.hidden = !open;
-      if (open) modes.scrollIntoView?.({ block: "nearest" });
+      if (open) {
+        const scope = libraries();
+        if (scope) scope.open = false;
+        modes.scrollIntoView?.({ block: "nearest" });
+      }
     };
     headerTitle?.after(multiple);
     modes.hidden = true;
     edit.onclick = () => {
       dialog.removeAttribute("data-review");
-      dialog.scrollTop = 0;
-      canvas.focus({ preventScroll: true });
+      focusCrop(canvas);
     };
     headerTitle?.before(edit);
     const selection = element("div", "icon-selection");
@@ -313,7 +320,7 @@ export function mountCropControls(
       if (unique.has(slot.key)) continue;
       unique.set(slot.key, slot);
       if (result?.hits.size && result.hits.size === review?.total) done++;
-      if (current) active = slot.select.getAttribute("aria-label")!;
+      if (current) active = [slot.name, result?.pick?.name].filter(Boolean).join(" · ");
     }
     // Folding suggested crops hides their thumbnails, but keeps their confirmed picks.
     batch?.sync(canvas.inert ? undefined : source, [...unique.values()]);
@@ -331,7 +338,8 @@ export function mountCropControls(
     if (query && bar.parentElement !== query) query.append(bar);
     else if (!query && bar.previousElementSibling !== (batch?.panel ?? choices)) (batch?.panel ?? choices).after(bar);
     if (!unique.size) { next.onclick = null; summary.textContent = ""; return; }
-    const message = [t(`已查 ${done}/${unique.size} 框`, `${done}/${unique.size} crops searched`), active].join(" · ");
+    const message = unique.size === 1 ? active
+      : [t(`已查 ${done}/${unique.size} 框`, `${done}/${unique.size} crops searched`), active].filter(Boolean).join(" · ");
     if (summary.textContent !== message) summary.textContent = message;
     const list = [...unique.values()];
     const index = list.findIndex(slot => slot.key === cropKey(box));
@@ -342,13 +350,13 @@ export function mountCropControls(
       return result && !result.pick && [...result.hits.values()].some(hit => hit.data.cards.length);
     });
     next.textContent = pending && !unchecked ? t("下一个待确认", "Next to review") : t("下一个未查", "Next unchecked");
-    next.disabled = !pending;
+    next.hidden = next.disabled = !pending;
     next.onclick = () => {
       if (!pending || !source || canvas.inert) return;
       selectCrop(pending.box);
       if (!unchecked) return;
       pending.select.scrollIntoView?.({ block: "nearest" });
-      canvas.focus();
+      focusCrop(canvas);
     };
   }
   function selectCrop(position: Box, after?: () => void) {
@@ -414,7 +422,7 @@ export function mountCropControls(
   }
   keep.onclick = () => {
     saveCrop();
-    canvas.focus({ preventScroll: true });
+    focusCrop(canvas);
   };
   if (review) review.keep = owner => {
     if (!source || canvas.inert || grid.active || (saving && !saving.current(owner))) return false;
@@ -504,6 +512,7 @@ export function mountCropControls(
   function draw(): void {
     if (!source) return;
     batch?.cancel();
+    lookup?.changeCrop?.();
     if (review) {
       if (review.key !== cropKey(box) && !suggested.has(review.key)
         && !slots.some(slot => slot.key === review.key)) review.records.delete(review.key);
@@ -603,20 +612,24 @@ export function mountCropControls(
   function reading(value: boolean): void {
     if (value) picks?.clearTopics();
     canvas.inert = adjust.inert = saved.inert = choices.inert = bar.inert = value;
-    modes.inert = value;
+    modes.inert = grid.panel.inert = value;
     const results = (matches ?? dialog).querySelector<HTMLElement>(":scope > section");
     if (results) results.inert = value;
     send.disabled = value || grid.active || !source || box.size < 16;
   }
   async function load(file?: File, large = false): Promise<void> {
-    if (!file) return;
+    if (!file || input.matches(":disabled")) return;
     batch?.clear();
     const current = ++generation;
     const previous = source;
     if (input.files?.[0] !== file) input.value = "";
     start = dragOrigin = undefined;
     reading(true);
-    if (previous) { reset(true); refreshSlots(); }
+    if (previous) {
+      reset(true);
+      refreshSlots();
+      input.focus({ preventScroll: true });
+    }
     status.textContent = t("正在读取图片…", "Reading image…");
     let failure = "无法读取图片，请选择有效的 PNG、JPEG 或 WebP。";
     let oversized = false;
@@ -653,13 +666,15 @@ export function mountCropControls(
         modes.before(status);
         workspace.style.setProperty("--ratio", String(width / height));
         workspace.style.setProperty("--image-width", Math.max(224, width * 1.5) + "px");
-        matches.scrollTop = dialog.scrollTop = 0;
+        const scope = libraries();
+        if (scope) scope.open = !previous && matches.offsetWidth < workspace.clientWidth;
+        matches.scrollTop = 0;
       }
       canvas.hidden = false;
       reading(false);
       draw();
       fileAction.textContent = t("更换图片", "Replace image");
-      canvas.focus({ preventScroll: true });
+      focusCrop(canvas);
     } catch (error) {
       if (current !== generation || !dialog.isConnected) return;
       if (source !== previous) clearPreview();
@@ -674,6 +689,7 @@ export function mountCropControls(
         });
         status.append(" ", action ?? "请先截取物品所在的区域。");
       }
+      if (document.activeElement === document.body) input.focus({ preventScroll: true });
     }
   }
   input.onchange = () => void load(input.files?.[0]);
@@ -811,8 +827,7 @@ export function iconSearchButton(
       title.textContent = name;
       if (check) dialog.append(check);
     }
-    const progress = element("p");
-    progress.setAttribute("role", "status");
+    const progress = statusElement("p");
     const results = element("section");
     results.setAttribute("aria-live", "polite");
     let controller: AbortController | undefined;
@@ -823,9 +838,9 @@ export function iconSearchButton(
     const filter = createIconQuery(() => {
       lookup?.clear();
       results.replaceChildren();
-      review?.restart();
+      review?.restart(filter.value);
       void run(true);
-    }, !similar);
+    });
     filter.panel.setAttribute("role", "group");
     filter.panel.setAttribute("aria-label", t("图文检索", "Image search"));
     const review = similar ? undefined : new CropReview((result, pixels) => {
@@ -882,6 +897,7 @@ export function iconSearchButton(
         return;
       }
       filter.panel.hidden = false;
+      if (progress.contains(document.activeElement)) filter.panel.querySelector("summary")?.focus();
       const active = controller = new AbortController();
       const current = () => !active.signal.aborted && dialog.isConnected;
       const discard = (error?: unknown) => {
@@ -947,7 +963,7 @@ export function iconSearchButton(
         if (!query) original = response;
         else if (original?.build_id !== response.build_id) original = undefined;
         if (lookup?.recovery && !next.querySelector('[data-match="strong"]')) {
-          next.querySelector("p")?.after(lookup.recovery);
+          next.append(lookup.recovery);
         }
         progress.replaceChildren();
         results.replaceChildren(...next.childNodes);
@@ -986,14 +1002,9 @@ export function iconSearchButton(
       scope: () => filter.value,
       prepare: () => { scope ??= JSON.stringify(request()); },
     }, title);
-    const matches = dialog.querySelector<HTMLElement>(".icon-matches");
-    if (matches) {
-      matches.append(filter.panel, progress, results);
-      if (lookup) matches.append(lookup.panel);
-    } else {
-      if (lookup) dialog.append(lookup.panel);
-      dialog.append(filter.panel, progress, results);
-    }
+    const matches = dialog.querySelector<HTMLElement>(".icon-matches") ?? dialog;
+    matches.append(filter.panel, progress, results);
+    if (lookup) matches.append(lookup.panel);
     const dismiss = (): void => {
       if (closeCurrent !== dismiss) return;
       closeCurrent = undefined;

@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApiClient } from "./api/client";
 import type { DetailStat, EntryDetailResponse } from "./api/types";
 import { mountComparison, type CompareSlot } from "./compare";
+import * as attack from "./compare-attack";
 import { PLAN_PREFIX, readComparisonPlans } from "./compare-plans";
 import { attributeChecker, checkRequirements, comparisonThresholds } from "./compare-requirements";
 import { renderComparisonData } from "./compare-table";
 import { setLocale } from "./i18n";
+import { clearPlayerStats, readPlayerStats } from "./player-stats";
 
 const left = { strength: 14, dexterity: 20, intelligence: 0, faith: 0, arcane: 0 };
 const right = { strength: 17, dexterity: 11, intelligence: 0, faith: 3, arcane: 0 };
@@ -29,6 +31,7 @@ afterEach(() => {
   host.remove();
   vi.unstubAllGlobals();
   setLocale("zh", false);
+  clearPlayerStats();
   for (const key of Object.keys(localStorage)) if (key.startsWith(PLAN_PREFIX)) localStorage.removeItem(key);
 });
 
@@ -95,6 +98,65 @@ function enter(key: string, value: string) {
   return field;
 }
 const outcome = (goal: string) => host.querySelector('[data-goal="' + goal + '"]')!;
+
+it("retries a failed attack calculation using the latest points without closing the requirement panel", async () => {
+  const read = vi.spyOn(attack, "readComparisonAttack")
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue({
+      fields: ["strength"],
+      render(player) {
+        const table = document.createElement("table");
+        table.textContent = String(player.strength);
+        return table;
+      },
+    });
+  try {
+    document.body.append(host);
+    const panel = attributeChecker().render("weapon", [pair[0], pair[0]], [detail(left), detail(right)],
+      ["A", "B"], { datasetId: "eldenring" } as ApiClient)!;
+    host.append(panel);
+    panel.open = true;
+    await vi.waitFor(() => expect(panel.textContent).toContain("重试"));
+    const field = enter("strength", "29");
+    const retry = [...panel.querySelectorAll("button")].find(control => control.textContent.includes("重试"))!;
+    retry.focus();
+    retry.click();
+    await vi.waitFor(() => expect(panel.querySelector(".compare-attack-result")?.textContent).toBe("29"));
+    expect(field.value).toBe("29");
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(retry.isConnected).toBe(false);
+    expect(document.activeElement).toBe(panel.querySelector("summary"));
+    enter("strength", "101");
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(panel.querySelector(".compare-attack-result")?.textContent).toBe("");
+    expect(panel.querySelector(".requirement-error")?.hasAttribute("hidden")).toBe(false);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+it("returns focus to the local attribute summary after clearing saved values and keeps the current input", () => {
+  document.body.append(host);
+  const panel = attributeChecker().render("weapon", [pair[0], pair[0]], [detail(left), detail(right)], ["A", "B"])!;
+  host.append(panel);
+  panel.open = true;
+  const player = panel.querySelector<HTMLDetailsElement>(".requirement-player")!;
+  player.open = true;
+  const action = (text: string) => [...player.querySelectorAll("button")].find(button => button.textContent === text)!;
+  const strength = enter("strength", "24");
+  action("保存已填属性").click();
+  expect(readPlayerStats()).toEqual({ strength: 24 });
+  enter("strength", "14");
+  action("载入属性").click();
+  expect(strength.value).toBe("24");
+  action("清除本机属性").click();
+  expect(readPlayerStats()).toBeNull();
+  expect(strength.value).toBe("24");
+  expect(document.activeElement).toBe(player.querySelector("summary"));
+  expect(player.textContent).toContain("已清除本机属性");
+  enter("strength", "20");
+  expect(player.textContent).not.toContain("已清除本机属性");
+});
 
 describe("curated mod entries", () => {
   const guidePair: [CompareSlot, CompareSlot] = [

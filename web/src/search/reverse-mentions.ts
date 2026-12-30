@@ -70,7 +70,9 @@ export async function readMentions(ctx: ReverseContext): Promise<ReverseGroup[]>
         note: entryTypeLabel(item.entity_type) + " · " + fieldName(item.field_label),
       };
     });
-    if (!cursor && ctx.article) {
+    if (!cursor && ctx.article && data.outgoing.length) {
+      await ctx.mentionsReady;
+      if (!current()) throw new Error("Mention lookup changed");
       const outgoing = mountedMentions(ctx.article, data)
         .filter(link => ownsEntry(owner, link.id, link.id.split(":")[1] ?? ""))
         .map(link => ({ label: link.text, href: ctx.href(link.id), note: fieldName(link.field?.label) }));
