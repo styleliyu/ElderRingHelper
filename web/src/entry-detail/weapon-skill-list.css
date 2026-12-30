@@ -1,4 +1,3 @@
-.weapon-skills [hidden] { display: none; }
 #section-skill .skill-slot .entry-name-en { font: .875rem/1.5 var(--font-body); color: var(--color-muted); margin: 0; }
 #section-skill .skill-slot .detail-tag { background: none; border: 0; padding: 0; color: var(--color-muted); font-size: .875rem; }
 #section-skill .skill-slot .entry-thumbnail { width: 2.75rem; height: 2.75rem; flex-basis: 2.75rem; background: none; border: 0; padding: 0; }

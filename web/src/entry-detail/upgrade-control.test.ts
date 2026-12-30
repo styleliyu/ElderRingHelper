@@ -58,6 +58,22 @@ describe("强化等级", () => {
     expect(change).toHaveBeenCalledTimes(3);
   });
 
+  it("键盘选至边界时把焦点交给等级输入框，仍可用方向键调整", () => {
+    const { input, action, key, change } = setup();
+    action("满级").focus();
+    action("满级").click();
+    expect(document.activeElement).toBe(input);
+    key("ArrowDown");
+    expect(input.value).toBe("5");
+    action("−").focus();
+    action("−").click();
+    expect(document.activeElement).toBe(action("−"));
+    action("−").click();
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("0");
+    expect(change).toHaveBeenCalledTimes(4);
+  });
+
   it("撤回输入或提交非法档位都恢复上次合法值", () => {
     const { input, control, change, key, edit } = setup();
     edit("5");

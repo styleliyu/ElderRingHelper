@@ -122,7 +122,8 @@ describe("cross-dataset comparison", () => {
     expect(root.textContent).toContain("已移除");
     expect(root.textContent).toContain("力气需求");
     expect(root.textContent).toContain("未收录");
-    expect(root.textContent).toContain("tht-3");
+    expect(root.querySelectorAll("main thead")[1]?.querySelector("small")?.textContent).toBe("v3");
+    expect(root.textContent).not.toContain("tht-3");
     expect(root.textContent).toContain("较原版 +3.5");
     expect(root.querySelector("tr[data-comparison=uncompared]")?.textContent).not.toContain("较原版");
     const hash = root.querySelector<HTMLAnchorElement>(".version-pair__link")!.hash;
@@ -308,6 +309,7 @@ describe("cross-dataset comparison", () => {
   it("explains a disabled deep link without calling the endpoint", async () => {
     const { root, load } = start(path, [{ id: "eldenring", label: "原版", available: true }]);
     await vi.waitFor(() => expect(root.textContent).toContain("跨库对照未启用"));
+    expect(root.textContent).toContain("手动选择两个同类词条");
     expect(load).not.toHaveBeenCalled();
   });
 

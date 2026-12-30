@@ -1,4 +1,4 @@
-import { button } from "../dom";
+import { button, statusElement } from "../dom";
 import type { ApiClient } from "../api/client";
 import type { EnchantableWeapon, EnchantableWeapons, EnchantableWeaponsQuery } from "../api/enchantable-weapons";
 import { isEnchantmentMedium } from "../api/enchantment-medium";
@@ -6,7 +6,7 @@ import type { EntryDetailResponse } from "../api/types";
 import { hydrateEntryThumbnails } from "../components/entry-image";
 import { AFFINITY_LABELS_ZH, displayEntryNames, localizeAffinity, t } from "../i18n";
 import { resolveRoute } from "../router";
-import { appendCursorPages } from "./cursor-pages";
+import { appendCursorPages, beginPageChange, weaponTypeSelect } from "./cursor-pages";
 import { weaponTypeLabel } from "../search/catalog";
 import { element } from "./matrix-table";
 import { configLabel, weaponHref } from "./mechanic-configuration";
@@ -18,6 +18,7 @@ interface Options {
   api: Pick<ApiClient, "datasetId" | "entrySummaries" | "enchantableWeapons">;
   detail: EntryDetailResponse;
   signal: AbortSignal;
+  updateLayout?: (render: () => void) => void;
   attach(section: HTMLElement): void;
 }
 
@@ -69,7 +70,7 @@ function weapon(item: EnchantableWeapon, list: HTMLElement) {
   return { entityId: item.entity_id, host: main, label: primary };
 }
 
-export function mountEnchantableWeapons({ api, detail, signal, attach }: Options): void {
+export function mountEnchantableWeapons({ api, detail, signal, attach, updateLayout }: Options): void {
   const { entity_id: id, entity_type: type } = detail.entry;
   const build = detail.build_id;
   const dataset = api.datasetId;
@@ -85,8 +86,7 @@ export function mountEnchantableWeapons({ api, detail, signal, attach }: Options
     ? t("武器需持于右手，并满足施法条件。", "Hold the weapon in your right hand and meet the casting requirements.")
     : t("油脂说明未指定用哪只手持武器。", "The grease description does not specify a hand."), "muted");
   const body = element("div");
-  const status = element("div");
-  status.setAttribute("role", "status");
+  const status = statusElement("div");
   area.append(heading, note, body, status);
   let attached = false;
   let pending: AbortController | undefined;
@@ -105,17 +105,11 @@ export function mountEnchantableWeapons({ api, detail, signal, attach }: Options
 
   function render(result: EnchantableWeapons, view: View, action: Action) {
     const head = element("div", undefined, "skill-links__head");
-    const affinity = element("select");
+    const affinity = element("select", undefined, "text-select");
     affinity.setAttribute("aria-label", t("质变", "Affinity"));
     affinity.append(new Option(t("全部质变", "All affinities"), ""));
     for (const name of result.affinities) affinity.append(new Option(localizeAffinity(name), name));
-    const category = element("select");
-    category.setAttribute("aria-label", t("武器类型", "Weapon type"));
-    category.append(new Option(t("全部武器类型", "All weapon types"), ""));
-    for (const value of result.weapon_types) {
-      const label = weaponTypeLabel(value);
-      if (label) category.append(new Option(label, String(value)));
-    }
+    const category = weaponTypeSelect(result.weapon_types);
     resetFilters = () => {
       affinity.value = view.affinity ?? "";
       category.value = String(view.weaponType ?? "");
@@ -146,8 +140,8 @@ export function mountEnchantableWeapons({ api, detail, signal, attach }: Options
     else pages.append(element("span", t("没有符合条件的武器。", "No weapons match these filters.")),
       button(t("清除筛选", "Clear filters"), () => void load({ expanded: false, cursors: [] }, "page")));
     if (pages.childElementCount) body.append(pages);
-    body.append(element("p", t("原版 1.17.1 · 按游戏说明与 +0 武器参数筛选。附魔效果未经实测，具体战灰能否赋予该质变仍需核实。",
-      "Base game 1.17.1 · Based on in-game text and +0 weapon parameters. Effects in play and affinity choices for specific Ashes of War are unverified."), "muted"));
+    body.append(element("p", t("原版 1.17.1 · 按说明与 +0 参数筛选。附魔效果未经实测，质变还受战灰限制。",
+      "Base game 1.17.1 · Based on descriptions and +0 stats. Effects untested. Check the Ash of War for affinity limits."), "muted"));
     area.hidden = false;
     if (!attached) {
       attached = true;
@@ -157,7 +151,9 @@ export function mountEnchantableWeapons({ api, detail, signal, attach }: Options
     if (action !== "initial") {
       const target = action === "page" ? heading : action === "affinity" ? affinity : category;
       target.focus({ preventScroll: true });
-      if (action === "page" && heading.getBoundingClientRect().top < 90) area.scrollIntoView?.({ block: "start" });
+      if (action === "page" && heading.getBoundingClientRect().top < (parseFloat(getComputedStyle(area).scrollMarginTop) || 90)) {
+        area.scrollIntoView?.({ block: "start", behavior: "instant" });
+      }
     }
     remember(view);
   }
@@ -172,7 +168,7 @@ export function mountEnchantableWeapons({ api, detail, signal, attach }: Options
     pending?.abort();
     const request = pending = new AbortController();
     const active = () => live() && !request.signal.aborted;
-    area.setAttribute("aria-busy", "true");
+    const finish = beginPageChange(area, active, updateLayout);
     status.replaceChildren();
     const cursor = view.cursors.at(-1);
     const { affinity, weaponType } = view;
@@ -184,12 +180,12 @@ export function mountEnchantableWeapons({ api, detail, signal, attach }: Options
       if (result.dataset_id !== dataset || result.build_id !== build || result.entity_id !== id
         || result.game_version !== "1.17.1" || result.context !== "shared" || result.upgrade_level !== 0
         || result.hand !== hand || !result.source_revision
-        || !["available", "empty"].includes(result.availability)) return hide();
+        || !["available", "empty"].includes(result.availability)) return finish(hide);
       if (result.availability === "empty") {
         if (cursor) return void load({ ...view, cursors: [] }, action);
-        if (!affinity && weaponType === undefined) return hide();
+        if (!affinity && weaponType === undefined) return finish(hide);
       }
-      render(result, view, action);
+      finish(focus => render(result, view, focus ? action : "initial"));
     } catch (error) {
       if (!active()) return;
       const failure = error as { status?: number; kind?: string };
@@ -198,12 +194,15 @@ export function mountEnchantableWeapons({ api, detail, signal, attach }: Options
       if (cursor && (failure?.status === 409 || failure?.status === 422)) {
         return void load({ ...view, cursors: [] }, action, retryCold);
       }
-      if (!attached || failure?.kind === "invalid-response" || (failure?.status && failure.status < 500)) return hide();
-      resetFilters?.();
-      status.append(t("读取失败，仍显示上次结果。", "Could not load these weapons. Showing the previous results."),
-        button(t("重试", "Retry"), () => void load(view, action)));
-    } finally {
-      if (!request.signal.aborted) area.removeAttribute("aria-busy");
+      if (!attached || failure?.kind === "invalid-response" || (failure?.status && failure.status < 500)) return finish(hide);
+      finish(focus => {
+        resetFilters?.();
+        const retry = button(t("重试", "Retry"), () => void load(view, action));
+        status.append(t("读取失败，仍显示上次结果。", "Load failed. Showing previous results."), retry);
+        if (action === "page") body.after(status);
+        else body.before(status);
+        if (focus) retry.focus();
+      });
     }
   }
   void load(restore(key), "initial");

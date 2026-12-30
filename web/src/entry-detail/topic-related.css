@@ -1,17 +1,27 @@
+[data-section-kind="overview"]:has(> .mechanic-guides):has(> .entry-topics) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  & > :not(.mechanic-guides, .entry-topics) { flex-basis: 100%; }
+  & > .entry-topics { flex: 1 1 15rem; min-width: 0; }
+}
+.more-topics > div { display: flow-root; }
+.more-topics > div > a { float: inline-start; margin: 0 .75rem 0 0; }
+.topic-related > summary { float: inline-start; }
 .topic-related {
   min-width: 0;
   max-width: 52rem;
   overflow-wrap: anywhere;
 }
-.topic-related > summary {
+details:is(.entry-topics, .topic-related) > summary {
   width: fit-content;
   padding-block: .55rem;
   color: var(--color-muted);
   font-size: .875rem;
   cursor: pointer;
 }
-.topic-related > summary:hover { color: var(--color-accent-strong); }
-.topic-related > p { margin: 0 0 .5rem; font-size: .9rem; }
+details:is(.entry-topics, .topic-related) > summary:is(:hover, :focus-visible) { color: var(--color-accent-strong); }
+.topic-related > p { clear: both; margin: 0 0 .5rem; font-size: .9rem; }
 .topic-related .topic-siblings {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
   column-gap: 1.4rem;

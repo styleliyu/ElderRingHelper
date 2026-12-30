@@ -12,7 +12,7 @@
 .numeric-row input { font-variant-numeric: tabular-nums; }
 .numeric-row select { text-overflow: ellipsis; }
 .search-filters .numeric-row [aria-invalid=true] { border-color: var(--color-error); }
-.search-filters .numeric-message { line-height: 1.5; overflow-wrap: anywhere; }
+.search-filters .numeric-message { grid-column: 1 / -1; line-height: 1.5; overflow-wrap: anywhere; }
 .player-stat-filters {
   display: grid;
   justify-items: start;

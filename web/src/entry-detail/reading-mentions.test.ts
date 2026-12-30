@@ -72,6 +72,31 @@ describe("in-text mentions", () => {
     expect(body.querySelector("a")?.textContent).toBe(link.text);
   });
 
+  it.each(["\n", "\r\n"])("keeps only the in-paragraph occurrence of a repeated trailing location (%j)", nl => {
+    const { body } = context();
+    const text = ["制作材料", "", "制作材料。", "去圆桌厅堂。", "后文。", "", "去圆桌厅堂"].join(nl);
+    body.textContent = text;
+    foldRepeatedLines(body, "手记");
+    linkDescription(body, [{ ...link, start: text.indexOf(link.text) }], target);
+    expect(body.textContent).toBe(text);
+    expect(body.querySelectorAll(".description-repeat[hidden]")).toHaveLength(2);
+    expect(body.querySelector("a")?.closest("[hidden]")).toBeNull();
+    const visible = body.cloneNode(true) as HTMLElement;
+    visible.querySelectorAll("[hidden]").forEach(item => item.remove());
+    expect(visible.textContent).toBe(["制作材料。", "去圆桌厅堂。", "后文。"].join(nl));
+  });
+
+  it("keeps the last paragraph if the only mention is in a repeated caption", () => {
+    const { body } = context();
+    const text = "手记\n\n去圆桌厅堂。\n\n去圆桌厅堂";
+    body.textContent = text;
+    foldRepeatedLines(body, "书");
+    linkDescription(body, [{ ...link, start: text.lastIndexOf(link.text) }], target);
+    expect(body.querySelector("a")?.textContent).toBe(link.text);
+    expect(body.querySelector("[hidden]")).toBeNull();
+    expect(body.textContent).toBe(text);
+  });
+
   it("preserves every character including leading whitespace and links the exact UTF-16 span only once", () => {
     const { body } = context();
     const original = body.textContent;
@@ -80,6 +105,7 @@ describe("in-text mentions", () => {
     expect(body.querySelectorAll("a")).toHaveLength(1);
     expect(body.querySelector('a[aria-current="location"]')?.getAttribute("href")).toBe("#/entry/er%3Aplace%3A2");
     expect(body.querySelector("button")?.dataset.previewId).toBe(target);
+    expect(body.querySelector(".reading-mention-pair > a + button")).toBe(body.querySelector("button"));
     expect(body.firstChild?.textContent).toBe("  🌙与");
     linkDescription(body, [link], null);
     expect(body.querySelectorAll("a")).toHaveLength(1);
@@ -126,6 +152,8 @@ describe("in-text mentions", () => {
     const nav = sections.querySelector(".reading-mentions__nav")!;
     expect(sections.querySelector(".reading-mentions h2")?.textContent).toBe("其他词条中的提及");
     expect(nav.querySelector("button")?.textContent).toBe("查看全部");
+    expect(nav.textContent).toBe("查看全部");
+    expect(sections.querySelector<HTMLElement>(".reading-mentions__count")?.hidden).toBe(true);
     expect(sections.querySelectorAll("li")).toHaveLength(3);
     expect(sections.querySelector("li a")?.getAttribute("href")).toBe("#/entry/er%3Agoods%3A10?anchor=section-overview&mention=er%3Agoods%3A1");
     nav.querySelector("button")!.click();
@@ -136,6 +164,18 @@ describe("in-text mentions", () => {
     nav.querySelector("button")!.click();
     expect(read).toHaveBeenCalledTimes(2);
     expect(sections.querySelectorAll("li")).toHaveLength(20);
+    expect(sections.querySelector(".reading-mentions h3")?.textContent).toBe("物品");
+    const search = sections.querySelector("input")!;
+    search.dispatchEvent(new Event("compositionstart"));
+    search.value = "物品21";
+    search.dispatchEvent(new Event("input"));
+    expect(sections.querySelectorAll("li")).toHaveLength(20);
+    search.dispatchEvent(new Event("compositionend"));
+    expect(sections.querySelectorAll("li")).toHaveLength(1);
+    expect(sections.querySelector(".reading-mentions__count")?.textContent).toBe("找到 1 个来源，共 22 个");
+    search.value = "";
+    search.dispatchEvent(new Event("input"));
+    expect(sections.querySelector<HTMLElement>(".reading-mentions__count")?.hidden).toBe(true);
   });
 
   it("keeps a description navigable when nothing mentions it in turn", async () => {

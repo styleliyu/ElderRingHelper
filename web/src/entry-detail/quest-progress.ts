@@ -1,5 +1,5 @@
 import type { DatasetChoice, DetailSection, EntryDetailResponse, QuestlineData } from "../api/types";
-import { button, element, textLink } from "../dom";
+import { button, element, statusElement, textLink } from "../dom";
 import { t } from "../i18n";
 import { journalSteps, questTargets, stepAlert } from "../quest-journal-steps";
 import { entryHash } from "../router";
@@ -73,6 +73,8 @@ export function mountQuestProgress(
   const quest = reading?.dataset.questId;
   const heading = reading?.querySelector(".questline-heading");
   if (!reading || !quest || !heading || reading.querySelector(".quest-done")) return;
+  const notes = heading.querySelector(".quest-notes-toggle");
+  if (notes) notes.id = quest + "-notes";
   const prefix = dataset && questProgressPrefix(dataset);
   const [source, duplicate] = detail.sections.filter(item => item.kind === "questline" && item.data?.quest_id === quest);
   if (!prefix || !source || duplicate || dataset?.id !== datasetId) return;
@@ -96,12 +98,14 @@ export function mountQuestProgress(
     const label = element("label", "quest-done");
     const check = element("input");
     check.type = "checkbox";
+    check.id = id + "-done";
     check.autocomplete = "off";
     check.setAttribute("aria-label", t("完成步骤 ", "Complete step ") + name);
     index.replaceWith(label);
     label.append(check, index);
     check.onchange = () => change(id, check.checked, stage);
     const pin = button("", () => change(id, "bookmark", stage), "text-link quest-resume-here");
+    pin.id = id + "-pin";
     pin.setAttribute("aria-label", t("续读位置 · ", "Reading bookmark · ") + name);
     header.append(pin);
     return { id, stage, label, check, pin };
@@ -109,8 +113,7 @@ export function mountQuestProgress(
   const resume = textLink("", "", "text-link quest-resume");
   const summary = reading.closest("details[data-section-kind=questline]")?.querySelector<HTMLElement>(":scope > summary[data-start]");
   const start = summary?.dataset.start;
-  const notice = element("small", "muted", t("进度仅本页有效", "Progress is only available on this page"));
-  notice.setAttribute("role", "status");
+  const notice = statusElement("small", "muted", t("进度仅本页有效", "Progress is only available on this page"));
 
   const saved = readQuestProgress(key);
   let done = saved?.done ?? new Map<string, number>();

@@ -3,11 +3,12 @@ export function foldRepeatedLines(body: HTMLElement, name: string) {
   const raw = body.textContent ?? "";
   const parts = raw.split(/\r?\n\r?\n/);
   if (parts.length < 2) return;
-  const end = parts.at(-1) === name ? raw.lastIndexOf(name) : raw.length;
-  const lead = parts[0]!;
-  const repeated = lead && !lead.includes("\n") && parts.slice(1).some(part =>
-    part.split(/\r?\n/).some(line => line === lead || line === lead + "。"));
-  const start = repeated ? lead.length + raw.slice(lead.length).search(/[^\r\n]/) : 0;
+  const caption = parts.at(-1)!, lead = parts[0]!;
+  const repeated = (label: string, paragraphs: string[]) => label && !label.includes("\n") && paragraphs.some(part =>
+    part.split(/\r?\n/).some(line => line === label || line === label + "。"));
+  const start = repeated(lead, parts.slice(1)) ? lead.length + raw.slice(lead.length).search(/[^\r\n]/) : 0;
+  const end = caption === name || (!/[。！？…]$/.test(caption) && repeated(caption, parts.slice(start ? 1 : 0, -1)))
+    ? raw.length - caption.length : raw.length;
   if (!raw.slice(start, end).trim()) return;
   const hide = (text: Text) => {
     const span = document.createElement("span");

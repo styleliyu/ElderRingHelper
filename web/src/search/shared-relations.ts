@@ -9,31 +9,31 @@ import type { ReverseGroup, ReverseLink, ReverseRow } from "./reverse-links";
 type Href = (id: string) => string;
 type Target = PairTarget & { crop?: string };
 
-function localReader(api: LookupApi, owner: string) {
+export function sharedReader(api: LookupApi, owner: string) {
   if (import.meta.env.VITE_API_MODE === "fixture" || !["eldenring", "convergence", "the-hollow-throne"].includes(owner)
     || !(api instanceof ApiClient) || api.datasetId !== owner) return;
   return api.localReader();
 }
 
 export function canReadShared(api: LookupApi, owner: string) {
-  return !!localReader(api, owner);
+  return !!sharedReader(api, owner);
 }
 
-async function checkLibrary(api: ApiClient, first: Target, signal: AbortSignal) {
+export async function checkRelationLibrary(api: ApiClient, first: Target, signal: AbortSignal) {
   if (first.type === "material") return checkCraftingLibrary(api, first, signal);
   const { owner, build } = first;
   const [registry, state] = await Promise.all([api.datasets(signal), api.diagnostics(signal)]);
   const [book, duplicate] = registry.datasets.filter(item => item.id === owner);
   if (signal.aborted || api.datasetId !== owner || registry.default !== "eldenring" || duplicate
-    || !book?.available || book.api_prefix !== (owner === "eldenring" ? "" : "/datasets/" + owner)
+    || book?.available !== true || book.api_prefix !== (owner === "eldenring" ? "" : "/datasets/" + owner)
     || (owner === "eldenring" && !originalGameSource(book)) || (book.release && book.release.dataset !== owner)
     || book.capabilities?.detail !== true || book.capabilities.entry_links !== true
-    || book.capabilities.catalog_names_only || (first.crop && book.capabilities.icon_search === false)
+    || book.capabilities.catalog_names_only || (first.crop != null && book.capabilities.icon_search === false)
     || state.status !== "ready" || state.profile !== "local-full"
     || state.capabilities?.detail !== true || state.detail?.status !== "ready" || state.detail.build_id !== build) throw new Error();
 }
 
-function verify(target: Target, detail: EntryDetailResponse) {
+export function verifiedRelationEntry(target: Target, detail: EntryDetailResponse) {
   const { owner, id, type, build, revision } = target;
   if (detail.schema_version !== "entry-detail-v1" || detail.status !== "found" || detail.profile !== "local-full"
     || ("dataset_id" in detail && detail.dataset_id !== owner) || detail.build_id !== build || detail.mod_item
@@ -60,12 +60,12 @@ async function recipes(targets: Target[], api: ApiClient, signal: AbortSignal, h
     const other = extra?.map(link => localizedName(link.material_name_zh, link.material_name_en, "名称待核", "Unknown ingredient")
       + " × " + link.quantity);
     const note = !other ? t("完整用料暂未核实，其他材料请查看成品。", "Check the product for other ingredients.")
-      : other.length ? t("另需 ", "Also needed per batch (not selected) · ") + other.join(" + ")
-        : t("已选到配方列出的全部材料种类。", "All listed ingredient types are selected.");
+      : other.length ? t("另需 ", "Also needed · ") + other.join(" + ")
+        : t("材料种类已齐。", "All ingredient types selected.");
     rows.push({
       label: t(`每批制得 ${name} × ${recipe.output_quantity}`, `Makes ${name} × ${recipe.output_quantity} per batch`),
       href: href(recipe.product_entity_id) + "?anchor=section-crafting&crafting_direction=inputs",
-      note: t("每批用量 · ", "Per batch · ") + quantities.join(" + ") + t("。", ". ") + note,
+      note: quantities.join(" + ") + t("。", ". ") + note,
     });
   }
   return { title: t("共同配方", "Shared recipes"), rows };
@@ -144,16 +144,16 @@ export async function sharedRelations(
     || new Set(targets.map(item => item.id)).size !== targets.length
     || targets.some(item => item.owner !== first.owner || item.build !== first.build || item.type !== first.type
       || item.revision !== first.revision || !entryId.test(item.id))) throw new Error();
-  const api = localReader(source, first.owner);
+  const api = sharedReader(source, first.owner);
   if (!api) throw new Error();
   const check = async () => {
-    await checkLibrary(api, first, signal);
+    await checkRelationLibrary(api, first, signal);
     if (signal.aborted || source.datasetId !== first.owner) throw new Error();
   };
   await check();
   const details = known ?? await Promise.all(targets.map(item =>
     api.entryDetail<EntryDetailResponse>(item.id, new URLSearchParams(), signal)));
-  const entries = targets.map((target, i) => verify(target, details[i]!));
+  const entries = targets.map((target, i) => verifiedRelationEntry(target, details[i]!));
   if (signal.aborted || source.datasetId !== first.owner || new Set(entries.map(item => item.revision)).size !== 1) throw new Error();
   const labeled = entries.map((item, i) => entries.some(other => other !== item && item.name === other.name)
     ? { ...item, name: item.name + "（" + (item.crop || t(`第 ${i + 1} 项`, `Pick ${i + 1}`)) + "）" } : item);

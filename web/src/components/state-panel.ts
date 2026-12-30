@@ -4,7 +4,7 @@ export type ViewStateKind = "loading" | "empty" | "error" | "restricted";
 export interface ViewState {
   kind: ViewStateKind;
   title: string;
-  message: string;
+  message?: string;
   action?: { label: string; href: string };
 }
 

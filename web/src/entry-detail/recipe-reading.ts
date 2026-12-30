@@ -3,6 +3,7 @@ import { button, element, textLink } from "../dom";
 import type { PanelHistory } from "../entry-reading";
 import { localizedName, t } from "../i18n";
 import { entryHash } from "../router";
+import { onSearchInput } from "../search/interaction";
 import type { VanillaRecipe } from "./vanilla-recipe";
 
 const SHORT_LIST = 6;
@@ -164,22 +165,23 @@ export function mountRecipeRows(
       row.item.hidden = !found || (matches > SHORT_LIST && !expanded);
       if (!row.disclosure || row.disclosure.open) load(row);
     }
-    count.textContent = matches
+    count.hidden = !input.value.trim();
+    count.textContent = count.hidden ? "" : matches
       ? t(`共 ${matches} 项`, `${matches} ${matches === 1 ? "item" : "items"}`)
       : t("没有匹配的成品", "No matching items");
     list.hidden = !matches;
     more.hidden = matches > 0 && matches <= SHORT_LIST;
     more.textContent = !matches ? t("清除搜索", "Clear search")
-      : expanded ? t("收起", "Show fewer") : t(`再看 ${matches - SHORT_LIST} 项`, `Show ${matches - SHORT_LIST} more`);
+      : expanded ? t("收起", "Show fewer") : t("查看全部成品", "Show all items");
     if (!matches) more.removeAttribute("aria-expanded");
     else more.setAttribute("aria-expanded", String(expanded));
     return firstExtra;
   };
-  input.oninput = () => {
+  onSearchInput(input, () => {
     expanded = false;
     render();
     save();
-  };
+  }, signal);
   more.onclick = () => {
     const clear = list.hidden;
     if (clear) input.value = "";

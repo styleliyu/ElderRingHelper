@@ -1,7 +1,10 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DetailSection } from "../api/types";
 import { setLocale } from "../i18n";
-import { acquisitionLocationLabel, isActionableAcquisitionRecord, renderPublicAcquisitionSection, revealAcquisition, trackerRegion } from "./acquisition-view";
+import {
+  acquisitionDetails, acquisitionLocationLabel, isActionableAcquisitionRecord, questAcquisitionCards,
+  renderPublicAcquisitionSection, revealAcquisition, trackerRegion,
+} from "./acquisition-view";
 
 afterEach(() => setLocale("zh", false));
 
@@ -52,10 +55,11 @@ describe("guide-derived quest regions", () => {
     const card = revealAcquisition(root, guide.acquisition_id)!;
     const zh = locale === "zh";
     const label = zh ? "支线获取线索" : "Quest clues";
+    expect(card.matches(".acquisition-card--guide")).toBe(true);
     expect(card.querySelector("strong")?.textContent).toBe(label);
     expect(root.querySelector("option[value=quest_reward]")?.textContent).toContain(label);
     expect(card.querySelector(".acquisition-caveat")?.textContent)
-      .toContain(zh ? "攻略关联地区 · 湖区" : "Guide region · Lake District");
+      .toBe(zh ? "攻略关联地区 · 湖区" : "Guide region · Lake District");
     expect(card.querySelector("a")?.getAttribute("href"))
       .toBe("#/entry/er%3Anpc%3A20?anchor=quest-stage-er%3Aquest%3Ademo%3Astage%3As99");
     expect(card.querySelector("a")?.textContent).toContain(zh ? "查看步骤" : "quest step");
@@ -69,8 +73,9 @@ describe("guide-derived quest regions", () => {
     const card = revealAcquisition(root, guide.acquisition_id)!;
     const zh = locale === "zh";
     expect(card.querySelector("strong")?.textContent).toBe(zh ? "支线获取线索" : "Quest clues");
+    expect(card.matches(".acquisition-card--guide")).toBe(true);
     expect(card.querySelector(".acquisition-caveat")?.textContent)
-      .toBe(zh ? "地点待核实，请查看步骤说明。" : "Location unconfirmed. Check the quest step.");
+      .toBe(zh ? "地点待核实" : "Location unconfirmed");
     expect(card.querySelector("a")?.getAttribute("href"))
       .toBe("#/entry/er%3Anpc%3A20?anchor=quest-stage-er%3Aquest%3Ademo%3Astage%3As99");
     expect(card.textContent).not.toMatch(/奖励|reward|99|攻略关联地区|Guide region/i);
@@ -87,6 +92,7 @@ describe("guide-derived quest regions", () => {
     ] as const) {
       const root = render([record], dataset);
       expect(root.textContent).not.toContain("攻略关联地区");
+      expect(root.querySelector(".acquisition-card--guide")).toBeNull();
       expect(root.textContent).toContain("任务奖励");
       if ("location" in record) expect(root.textContent).toContain("湖区 · 北门");
     }
@@ -100,6 +106,35 @@ describe("guide-derived quest regions", () => {
     expect(zone("王城罗德尔")).toBe("Leyndell, Royal Capital");
     expect(zone("王城罗德尔外城的一处商铺")).toBe("王城罗德尔外城的一处商铺");
     expect(zone("支线奖励")).toBe("支线奖励");
+  });
+
+  it("identifies exact quest steps outside the filter without expanding or reordering the list", () => {
+    const root = render([
+      guide,
+      ...Array.from({ length: 6 }, (_, i) => ({ acquisition_type: "pickup", location: `Gate ${i}` })),
+      { ...guide, acquisition_id: "quest:2", earliest_stage: "er:quest:demo:stage:s3", location: "Pool" },
+    ]);
+    const filter = root.querySelector("select")!;
+    filter.value = "pickup";
+    filter.dispatchEvent(new Event("change"));
+    const before = [...root.querySelectorAll(".acquisition-card")];
+    const cards = questAcquisitionCards(root);
+    expect(cards.map(card => card.dataset.acquisitionId)).toEqual([guide.acquisition_id, "quest:2"]);
+    expect(filter.value).toBe("pickup");
+    expect(root.querySelector(".acquisition-more-toggle")?.getAttribute("aria-expanded")).toBe("false");
+    expect([...root.querySelectorAll(".acquisition-card")]).toEqual(before);
+    for (const card of cards) {
+      expect(card.matches(".acquisition-card--quest")).toBe(true);
+      expect(card.querySelector(":scope > a.acquisition-stage")).toBeTruthy();
+      expect(root.contains(card)).toBe(false);
+    }
+    const second = cards[1]!;
+    acquisitionDetails(second).open = true;
+    const target = revealAcquisition(root, "quest:2")!;
+    expect(target).toBe(second);
+    expect(target.querySelectorAll(":scope > details")).toHaveLength(1);
+    expect(acquisitionDetails(target).open).toBe(true);
+    expect(target.querySelector(".acquisition-stage")?.getAttribute("href")).toContain("s3");
   });
 });
 
@@ -163,7 +198,13 @@ describe("shop rows and route identity", () => {
     expect(card.textContent).toContain("测试区域 · 流浪商人");
     expect(card.textContent).not.toMatch(/::|er-ap|Sample|local_regulation/);
     expect([...card.querySelectorAll("a")].map(a => a.hostname)).toEqual(["place.example", "shop.example"]);
-    expect(card.querySelector("details.acquisition-references")?.textContent).toContain("ER Archipelago");
+    expect(card.querySelector(".acquisition-details > .acquisition-references")?.textContent).toContain("ER Archipelago");
+    expect(card.querySelectorAll("details")).toHaveLength(1);
+    const details = acquisitionDetails(card);
+    expect(details.open).toBe(false);
+    expect(details.querySelector("summary")?.textContent).toBe("线索详情");
+    expect(details.querySelector(".acquisition-original p")?.textContent).toContain("from Nomadic Merchant");
+    expect(card.querySelector(":scope > p + .acquisition-price + details")).toBe(details);
     expect(revealAcquisition(root, bare.acquisition_id)).toBe(card);
     expect(revealAcquisition(root, located.acquisition_id)).toBe(card);
     expect(records).toEqual(snapshot);
@@ -246,6 +287,121 @@ describe("unlocated shop menus", () => {
 });
 
 describe("reading acquisition routes", () => {
+  it("focuses the first newly visible route on expansion without taking focus during restoration", () => {
+    const root = render(Array.from({ length: 7 }, (_, i) => ({
+      acquisition_id: `pickup:${i}`, acquisition_type: "pickup", location: `Place ${i}`,
+    })));
+    const more = root.querySelector<HTMLButtonElement>(".acquisition-more-toggle")!;
+    const before = document.createElement("button");
+    document.body.append(before, root);
+    try {
+      before.focus();
+      more.click();
+      expect(document.activeElement).toBe(before);
+      vi.stubGlobal("scrollY", 2000);
+      vi.stubGlobal("scrollTo", vi.fn());
+      more.getBoundingClientRect = () => new DOMRect(0, more.getAttribute("aria-expanded") === "true" ? 312 : -1240, 95, 44);
+      more.focus();
+      more.click();
+      expect(document.activeElement).toBe(more);
+      expect(more.getAttribute("aria-expanded")).toBe("false");
+      expect(window.scrollTo).toHaveBeenCalledWith({ top: 448, behavior: "instant" });
+      more.click();
+      expect(document.activeElement).toBe(root.querySelector('[data-acquisition-id="pickup:5"]'));
+      expect(document.activeElement?.getAttribute("tabindex")).toBe("-1");
+    } finally {
+      vi.unstubAllGlobals();
+      before.remove();
+      root.remove();
+    }
+  });
+
+  it("keeps class guide instructions visible and groups their credit with the other sources", () => {
+    const root = render([{
+      acquisition_type: "unknown", prerequisites: [{ mapping_status: "in_game_guide", summary_zh: "打倒守门人" }],
+      source_refs: [source],
+    }], "convergence");
+    expect(root.querySelector(".acquisition-card > .acquisition-conditions")?.textContent).toContain("打倒守门人");
+    const details = root.querySelectorAll<HTMLDetailsElement>(".acquisition-card > details");
+    expect(details).toHaveLength(1);
+    expect(details[0]!.open).toBe(false);
+    expect(details[0]!.textContent).toContain("法魂职业指南");
+    expect(details[0]!.textContent).toContain("游戏参数");
+  });
+
+  it.each([
+    ["风车村多明努拉", "风车村多明努拉"],
+    ["河尾洞窟", "于河尾洞窟击败血怪之首后获得"],
+  ])("shows a guide place once and preserves the full instruction for %s", (location, summary_zh) => {
+    const root = render([{
+      acquisition_type: "unknown", location, prerequisites: [{ mapping_status: "in_game_guide", summary_zh }],
+    }], "convergence");
+    expect(root.querySelector(".acquisition-card > .acquisition-conditions")?.textContent).toBe(summary_zh);
+    expect(root.querySelectorAll(".acquisition-card > p")).toHaveLength(1);
+    expect(root.querySelector(".acquisition-details")?.textContent).toContain("法魂职业指南");
+  });
+
+  it("keeps an independently recorded room if the instruction only gives an action", () => {
+    const root = render([{
+      acquisition_type: "unknown", location: "风车村多明努拉",
+      prerequisites: [{ mapping_status: "in_game_guide", summary_zh: "击败使徒后获得" }],
+    }], "convergence");
+    expect([...root.querySelectorAll(".acquisition-card > p")].map(p => p.textContent)).toEqual(["风车村多明努拉", "击败使徒后获得"]);
+  });
+
+  it("keeps the Mod merchant guide separate from a price with no confirmed seller", () => {
+    const root = render([{
+      acquisition_type: "merchant", prerequisites: [{
+        mapping_status: "in_game_guide", summary_zh: "击败首领后可在解指处购买",
+      }],
+    }, {
+      acquisition_type: "merchant", requirements: [{ summary_zh: "4000 卢恩", summary_en: "4000 Runes" }],
+    }], "convergence");
+    const cards = root.querySelectorAll(".acquisition-card");
+    expect(cards).toHaveLength(2);
+    expect(cards[0]!.querySelector(":scope > p.acquisition-conditions")?.textContent).toBe("击败首领后可在解指处购买");
+    expect(cards[0]!.textContent).not.toMatch(/待确认|前置条件|4000/u);
+    expect(cards[1]!.querySelector(".acquisition-price")?.textContent).toContain("4000 卢恩");
+    expect(cards[1]!.textContent).toContain("商人与出售地点待确认");
+    expect(cards[1]!.textContent).not.toContain("解指");
+    for (const cost of [
+      { summary_zh: "0 卢恩", summary_en: "0 Runes" },
+      { summary_zh: "4000 卢恩", summary_en: "5000 Runes" },
+      { summary_zh: "4000 卢恩", summary_en: "4000 Runes", mapping_status: "unmapped" },
+    ]) {
+      const section = render([{ acquisition_type: "merchant", region: "Test", requirements: [cost] }], "convergence");
+      expect(section.querySelector(".acquisition-price")).toBeNull();
+    }
+  });
+
+  it("retains both table references inside the author's clue without repeating its heading", () => {
+    const text = "完成挑战后获得。";
+    const credit = "表8/表15（正文第35、40页）";
+    const root = render([{
+      acquisition_type: "author_guide", requirements: [{ summary_zh: `作者说明 · ${credit}  ${text}` }],
+    }], "the-hollow-throne");
+    expect(root.querySelector(".acquisition-card > .acquisition-conditions")?.textContent).toBe(text);
+    expect(root.querySelector(".acquisition-details")?.textContent).toContain(credit);
+    expect(root.textContent?.match(/作者说明/g)).toHaveLength(1);
+    expect(root.textContent).not.toContain("取得说明");
+  });
+
+  it.each(["zh", "en"] as const)("links each ingredient by name, keeping the amount and exchange requirement (%s)", locale => {
+    setLocale(locale, false);
+    const root = render([{
+      acquisition_type: "crafting", requirements: [{ entity_id: "er:goods:1", summary_zh: "果实 × 3", summary_en: "Fruit × 3" }],
+    }, {
+      acquisition_type: "remembrance_exchange", requirements: [{
+        entity_id: "er:goods:2", summary_zh: "交换需要 祖灵之王的追忆 × 1", summary_en: "Requires Remembrance × 1",
+      }],
+    }]);
+    const links = [...root.querySelectorAll<HTMLAnchorElement>(".acquisition-conditions a")];
+    expect(links.map(link => link.textContent)).toEqual(locale === "zh" ? ["果实", "祖灵之王的追忆"] : ["Fruit", "Remembrance"]);
+    expect(links.map(link => link.hash)).toEqual(["#/entry/er%3Agoods%3A1", "#/entry/er%3Agoods%3A2"]);
+    expect(links.map(link => link.parentElement!.textContent)).toEqual(locale === "zh"
+      ? ["果实 × 3", "交换需要 祖灵之王的追忆 × 1"] : ["Fruit × 3", "Requires Remembrance × 1"]);
+  });
+
   it("lets an exact ID reveal a filtered, collapsed route without guessing a missing target", () => {
     const pickups = Array.from({ length: 7 }, (_, i) => ({
       acquisition_id: `pickup:${i}`, acquisition_type: "pickup", location: `Place ${i}`,
@@ -296,6 +452,8 @@ describe("reading acquisition routes", () => {
     expect(root.textContent).toContain("Some conditions remain unconfirmed.");
     expect(root.textContent).not.toMatch(/unmapped|EventFlag/);
     expect(root.querySelector(".acquisition-references")).toBeNull();
+    expect(root.querySelector(".acquisition-details")).toBeNull();
+    expect(questAcquisitionCards(root)).toHaveLength(0);
   });
 
   it("retains the quest stage, both guide credits, and approved external references", () => {
@@ -347,5 +505,42 @@ describe("reading acquisition routes", () => {
     expect(target?.textContent).toContain("12 米");
     expect(target?.textContent).toContain("甲");
     expect(target?.textContent).toContain("乙");
+    expect(target?.querySelector(".acquisition-sites")).toBeNull();
+  });
+
+  it.each(["zh", "en"] as const)("keeps the two nearest drop sites visible, with every further range in the same disclosure (%s)", locale => {
+    setLocale(locale, false);
+    const drop = {
+      acquisition_type: "enemy_drop", acquisition_id: "long-route", region: "Lake", region_zh: "湖区",
+      location: "距赐福「北岸」约 90 米；距赐福「南岸」约 23 米；距赐福「东岸」约 81 米；距赐福「西岸」约 44 米；距赐福「东岸」约 250 米",
+      source_refs: [{ url: "https://drops.example" }],
+    };
+    const root = render([drop]);
+    const card = revealAcquisition(root, drop.acquisition_id)!;
+    const main = [...card.querySelectorAll(":scope > p")].map(p => p.textContent);
+    expect(main[0]).toContain(locale === "zh" ? "湖区 · 赐福「南岸」附近（约 23 米）" : 'Lake · Near "南岸" (~23m)');
+    expect(main[1]).toContain(locale === "zh" ? "赐福「西岸」附近（约 44 米）" : 'Near "西岸" (~44m)');
+    expect(main.join(" ")).not.toMatch(/北岸|东岸/);
+    expect(card.querySelector(".acquisition-caveat")?.textContent).toMatch(/直线|straight-line/);
+    const details = card.querySelector<HTMLDetailsElement>(":scope > .acquisition-details")!;
+    expect(details.open).toBe(false);
+    expect(details.querySelector(".acquisition-references a")?.textContent).toBe("drops.example");
+    const extra = [...details.querySelectorAll(".acquisition-sites li")].map(row => row.textContent);
+    expect(extra).toHaveLength(2);
+    expect(extra[0]).toMatch(/东岸.*81–250/);
+    expect(extra[1]).toMatch(/北岸.*90/);
+    expect(card.querySelectorAll(":scope > details")).toHaveLength(1);
+    expect(card.dataset.acquisitionId).toBe(drop.acquisition_id);
+  });
+
+  it("does not abbreviate an encounter with a condition, actor or additional directions", () => {
+    const route = { acquisition_type: "enemy_drop", acquisition_id: "site-list",
+      location: "距赐福「甲」约 1 米；距赐福「乙」约 2 米；距赐福「丙」约 3 米" };
+    for (const change of [{ requirements: [{ summary_zh: "击败守卫" }] }, { source_entity_id: "er:npc:9" },
+      { location: route.location + "；绕过院墙向南" }]) {
+      const card = render([{ ...route, ...change }]).querySelector(".acquisition-card")!;
+      expect(card.querySelector(".acquisition-sites")).toBeNull();
+      expect(card.querySelector(":scope > p")?.textContent).toContain("丙");
+    }
   });
 });

@@ -170,6 +170,18 @@ describe("map references in visible geography sections", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it("leaves scrolling keys to the caption when it has keyboard focus", () => {
+    const { dialog, loaded, key } = open(mount([landmark, pickup]));
+    loaded();
+    const notes = dialog.querySelector(".location-reference__notes")!;
+    for (const key of ["ArrowDown", "ArrowUp", "PageDown", "PageUp"]) {
+      expect(notes.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }))).toBe(true);
+    }
+    expect(dialog.querySelector(".location-reference__count")?.textContent).toBe("1 / 2");
+    expect(key("PageDown")).toBe(false);
+    expect(dialog.querySelector(".location-reference__count")?.textContent).toBe("2 / 2");
+  });
+
   it("keeps a broken map's caption and allows switching to another approved image", () => {
     const root = mount([pickup, landmark]);
     const { dialog, loaded, action } = open(root);

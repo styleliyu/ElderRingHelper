@@ -257,6 +257,32 @@ describe("same-edition mechanic links", () => {
     expect(slow.root.querySelectorAll(".mechanic-links--related a")[1]).toBe(visible);
   });
 
+  it.each([true, false])("uses a talisman's weight label for the verified load guide (%s)", async current => {
+    const detail = page("er:accessory:1231", "talisman");
+    const stat: DetailStat = { weight: 0.9, context: "shared", game_version: build, source_refs: [parameter] };
+    detail.sections.push({ kind: "equipment", availability: "available", context: { game_version: build, context: "shared" },
+      data: { equipment_type: "talisman", stats: [stat] }, source_refs: [parameter] });
+    const guide = rule("equip-load");
+    guide.entry.name_zh = "装备重量分段";
+    if (!current) guide.build_id = "other";
+    const view = mount(detail, [guide]);
+    const strip = document.createElement("dl");
+    strip.className = "entry-scalar-strip";
+    const weight = document.createElement("dt");
+    weight.textContent = "重量";
+    strip.append(weight);
+    view.root.prepend(strip);
+    await settle();
+    expect(view.root.querySelector('[data-section-kind="overview"] a')).toBeNull();
+    expect(weight.textContent).toBe("重量");
+    const link = weight.querySelector("a");
+    if (!current) expect(link).toBeNull();
+    else {
+      expect(link?.title).toBe("装备重量分段");
+      expect(link?.hash).toContain(entryHash(guide.entry.entity_id) + "?anchor=section-mechanic&from_entry=er%3Aaccessory%3A1231");
+    }
+  });
+
   it("drops a stale shield’s guard and weight evidence when the configuration changes", async () => {
     const { detail, stat } = shield();
     const combat = rule("two-hand-and-combat");

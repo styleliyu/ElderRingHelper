@@ -128,6 +128,7 @@ function playerVersion(id: string, source: string): string {
   let version = source.startsWith(prefix + "-") ? source.slice(prefix.length + 1) : source;
   version = version.replace(/\/regulation-\d+$/i, "");
   if (id === "the-hollow-throne") version = version.replace(/-[\d.]+$/, "");
+  if (/^\d{1,3}$/.test(version)) return "v" + version;
   if (/^(?:alpha|beta)$/i.test(version)) return version[0]!.toUpperCase() + version.slice(1).toLowerCase();
   if (/^(?:alpha|beta|preview|rc)[. -]?\d{1,3}$/i.test(version)) return version;
   return /^v?\d{1,3}(?:\.\d{1,4}){0,4}(?:[a-z]|[- ]?(?:alpha|beta|rc|hotfix)[. -]?\d{0,3})?$/i.test(version)
@@ -136,12 +137,8 @@ function playerVersion(id: string, source: string): string {
 
 export function datasetVersion(choice: DatasetChoice): string {
   const release = datasetRelease(choice);
-  const guide = /^(?:(.+)-)?(?:guide|notes)-(\d{4}-\d{2}-\d{2})(?:\.\d+)?$/i.exec(release);
-  if (!guide) return playerVersion(choice.id, release);
-  const [, source, date] = guide;
-  const version = source && source !== choice.id.replace(/-guide$/, "") ? playerVersion(choice.id, source) : "";
-  const stamp = isNameOnlyCatalog(choice) ? t(`目录 ${date}`, `Catalog ${date}`) : t(`资料 ${date}`, `Guide ${date}`);
-  return [version, stamp].filter(Boolean).join(" · ");
+  const source = release.replace(/(?:^|-)(?:guide|notes)-\d{4}-\d{2}-\d{2}(?:\.\d+)?$/i, "");
+  return source === choice.id.replace(/-guide$/, "") ? "" : playerVersion(choice.id, source);
 }
 
 export function datasetScopeLabel(choice: DatasetChoice): string {

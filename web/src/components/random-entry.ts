@@ -1,5 +1,5 @@
 import { ApiClientError, type ApiClient } from "../api/client";
-import { button as makeButton, element } from "../dom";
+import { button as makeButton, statusElement } from "../dom";
 import { t } from "../i18n";
 
 export function mountRandomEntry(
@@ -7,8 +7,7 @@ export function mountRandomEntry(
   navigate: (id: string) => void,
 ): () => void {
   const button = makeButton(t("随机词条", "Random Entry"), undefined, "button button--secondary");
-  const status = element("span");
-  status.setAttribute("role", "status");
+  const status = statusElement("span");
   const controller = new AbortController();
   let pending = false;
   button.addEventListener("click", async () => {

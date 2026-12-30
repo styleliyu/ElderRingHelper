@@ -32,11 +32,11 @@ export function resolveModDatasetFromSection(section: DetailSection, datasetId?:
 }
 
 export function displayGameVersion(value: string | null | undefined): string | null {
-  const convergence = /^convergence-([0-9.]+)(?:\/regulation-[0-9]+)?$/.exec(value ?? "");
+  const convergence = /^convergence-(\d{1,3}(?:\.\d+)+)(?:\/regulation-[0-9]+)?$/.exec(value ?? "");
   if (convergence) return isEn() ? `Convergence ${convergence[1]}` : `法魂 ${convergence[1]}`;
-  const tht = /^tht-([0-9.]+)(?:-[0-9.]+)?(?:\/regulation-[0-9]+)?$/.exec(value ?? "");
+  const tht = /^tht-(\d{1,3}(?:\.\d+)+)(?:-[0-9.]+)?(?:\/regulation-[0-9]+)?$/.exec(value ?? "");
   if (tht) return isEn() ? `The Hollow Throne ${tht[1]}` : `重回巅峰 ${tht[1]}`;
-  return /^\d+(?:\.\d+)+$/.test(value ?? "") ? value! : null;
+  return /^\d{1,3}(?:\.\d+)+$/.test(value ?? "") ? value! : null;
 }
 
 export function evidenceOwner(item: EvidenceItem): string | null {

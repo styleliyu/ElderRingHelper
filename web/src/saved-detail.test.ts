@@ -47,6 +47,17 @@ function enter(field: HTMLTextAreaElement, text: string, composing = false): voi
   field.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: composing }));
 }
 
+it("labels progress and notes with the actual guide name", () => {
+  const id = "onimusha-guide";
+  const weapon = { ...moonveil, id: "er:weapon:onimusha-guide-buraitou", label: "舞雷刀" };
+  library.set(id, weapon, true);
+  mountSavedDetail(actions, library, id, weapon.id, life.signal, {
+    id, label: "鬼武者 · Mod 图鉴", scope: "excerpt", available: true,
+  });
+  expect(done().getAttribute("aria-label")).toBe("已获得 · 舞雷刀 · 鬼武者");
+  expect(actions.querySelector("summary")?.getAttribute("aria-label")).toBe("笔记 · 舞雷刀 · 鬼武者");
+});
+
 it("uses only the current library for identical IDs and follows save and unsave immediately", async () => {
   const base = { ...moonveil, completed: true, note: "原版已获得" };
   library.set("eldenring", base, true);
@@ -152,6 +163,62 @@ it("uses the existing session fallback and warns when the browser rejects writes
   enter(await editor(), "先保留在本次使用中");
   expect(library.list("eldenring")[0]).toMatchObject({ completed: true, note: "先保留在本次使用中" });
   expect(actions.querySelector(".saved-progress-warning")?.textContent).toContain("本次使用");
+});
+
+it("另一页改写同一笔记时保留正在输入的文本，收起重开后显示新版本", async () => {
+  mount().click();
+  const field = await editor();
+  enter(field, "原稿");
+  const other = new SavedLibrary();
+  other.set("eldenring", { ...moonveil, note: "另一页的新内容" }, true);
+  window.dispatchEvent(new StorageEvent("storage", { key: localStorage.key(0) }));
+  expect(document.activeElement).toBe(field);
+  for (const draft of ["未完成", "未完成的草稿"]) {
+    enter(field, draft);
+    expect(field.value).toBe(draft);
+    expect(other.get("eldenring", moonveil)?.note).toBe("另一页的新内容");
+    expect(actions.querySelector(".saved-progress-warning")?.textContent).toContain("未保存");
+  }
+  field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  await vi.waitFor(() => expect(field.isConnected).toBe(false));
+  expect(document.activeElement).toBe(actions.querySelector("summary"));
+  const next = await editor();
+  expect(next.value).toBe("另一页的新内容");
+  enter(next, "手动合并");
+  expect(other.get("eldenring", moonveil)?.note).toBe("手动合并");
+  expect(actions.querySelector(".saved-progress-warning")?.textContent).toBe("");
+});
+
+it("另一页改动进度和笔记时保留键盘位置，移除记录后回到收藏按钮", () => {
+  const button = mount();
+  button.click();
+  const other = new SavedLibrary();
+  const key = localStorage.key(0);
+  const refresh = () => window.dispatchEvent(new StorageEvent("storage", { key }));
+  done().focus();
+  other.set("eldenring", { ...moonveil, note: "任务完成后" }, true);
+  refresh();
+  expect(document.activeElement).toBe(done());
+  actions.querySelector("summary")!.focus();
+  other.set("eldenring", { ...moonveil, completed: true }, true);
+  refresh();
+  expect(done().checked).toBe(true);
+  expect(document.activeElement).toBe(actions.querySelector("summary"));
+  other.set("eldenring", moonveil, false);
+  refresh();
+  expect(document.activeElement).toBe(button);
+  expect(button.getAttribute("aria-pressed")).toBe("false");
+});
+
+it("关闭时已卸载的编辑器不响应延后的同步", async () => {
+  library.set("eldenring", moonveil, true);
+  const dispose = mountSavedDetail(actions, library, "eldenring", moonveil.id);
+  const input = await editor();
+  const notes = input.parentElement!;
+  window.dispatchEvent(new StorageEvent("storage", { key: localStorage.key(0) }));
+  dispose();
+  notes.dispatchEvent(new Event("toggle"));
+  expect(actions.querySelector(".saved-detail")).toBeNull();
 });
 
 it("refreshes same-library storage changes and releases detached controls and listeners on abort", async () => {

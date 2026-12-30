@@ -1,4 +1,5 @@
 import { componentElement, element } from "./dom";
+import { onSearchInput } from "./search/interaction";
 import type { DatasetChoice } from "./api/types";
 import { entrySigil } from "./components/sigil";
 import { createDatasetPresets } from "./dataset-presets";
@@ -384,11 +385,11 @@ export function renderDatasetPicker(
   }
   setFiltering(false);
   find.onclick = () => setFiltering(Boolean(filters.hidden));
-  query.oninput = () => {
+  onSearchInput(query, () => {
     if (filters.hidden) return;
     refreshFilter();
     list.scrollTop = 0;
-  };
+  });
   resetSearch.onclick = () => setFiltering(true);
   only.onclick = () => {
     selectedOnly = !selectedOnly;

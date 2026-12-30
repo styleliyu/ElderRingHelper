@@ -71,6 +71,28 @@ it("accepts a minimal merchant payload but rejects missing or unrelated inventor
   expect(inventory(detail, dataset)).toBeUndefined();
 });
 
+it("requires one matching bilingual inventory version distinct from the wiki revision", () => {
+  const detail = sample();
+  const { facts, sources } = detail.mod_item;
+  const edition = facts[0]!;
+  expect(inventory(detail, dataset)).toMatchObject({ version: "7.2.1", revision });
+  facts.push({ ...edition, label_zh: "商店版本 ", label_en: " Inventory version" });
+  expect(inventory(detail, dataset)).toBeUndefined();
+  facts.pop();
+  edition.value_en = "Reforged 7.2.2 shop inventory.";
+  expect(inventory(detail, dataset)).toBeUndefined();
+  edition.value_zh = "重铸 7.2.2 商店清单。";
+  expect(inventory(detail, dataset)).toBeUndefined();
+  sources[0]!.locator = "ERR Wiki · Merchants · Test Merchant · inventory 7.2.2";
+  expect(inventory(detail, dataset)).toMatchObject({ version: "7.2.2", revision });
+  for (const version of ["", "2026-01-01", "r42", "7.2.2 · r42"]) {
+    edition.value_zh = "重铸 " + version + " 商店清单。";
+    edition.value_en = "Reforged " + version + " shop inventory.";
+    sources[0]!.locator = "ERR Wiki · Merchants · Test Merchant · inventory " + version;
+    expect(inventory(detail, dataset)).toBeUndefined();
+  }
+});
+
 it("keeps an invalid bilingual group out of comparisons without dropping a verified unlimited offer", () => {
   const detail = sample();
   const limited = detail.mod_item.facts[1]!;

@@ -24,7 +24,7 @@ export function compactSwitcher(groups: GroupElements[], show: (id?: string) => 
   function update(selected: string | undefined): void {
     groups.forEach((group, index) => {
       const status = group.tabCount.textContent;
-      const label = status ? `${status} · ${group.name}` : group.name;
+      const label = status && selected !== group.choice.id ? `${status} · ${group.name}` : group.name;
       if (choices[index]!.text !== label) choices[index]!.text = label;
     });
     select.value = selected ?? "";
@@ -66,6 +66,7 @@ export function groupOverview(panels: HTMLElement, groups: Source[], show: (id: 
 
   return (selected?: string): void => {
     let empty = 0, cards = 0, compact = 0;
+    const pending: HTMLElement[] = [];
     let focus: HTMLButtonElement | undefined;
     groups.forEach((group, index) => {
       const { section, body, notice, total } = group;
@@ -89,12 +90,23 @@ export function groupOverview(panels: HTMLElement, groups: Source[], show: (id: 
         section.dataset.cards = String(count);
         compact++;
         cards += count;
-      } else if (!body.hasAttribute("inert")) delete section.dataset.cards;
+      } else if (!body.hasAttribute("inert")) {
+        delete section.dataset.cards;
+        if (section.dataset.status === "loading" && !body.childElementCount) pending.push(section);
+      }
     });
     misses.hidden = empty === 0;
     label.hidden = empty === groups.length;
+    panels.hidden = !selected && pending.length === groups.length;
     if (selected) delete panels.dataset.columns;
     else if (!groups.some(group => group.body.hasAttribute("inert"))) {
+      // Reserve adjacent slots while the remaining libraries resolve.
+      if (compact && pending.length) {
+        const size = cards === compact ? 1 : 2;
+        for (const section of pending) section.dataset.cards = String(size);
+        compact += pending.length;
+        cards += pending.length * size;
+      }
       if (compact > 1) panels.dataset.columns = String(Math.min(cards, 4));
       else delete panels.dataset.columns;
     }
@@ -103,7 +115,7 @@ export function groupOverview(panels: HTMLElement, groups: Source[], show: (id: 
 }
 
 export function renderCoverage(
-  host: HTMLElement, groups: Source[], selected: string | undefined, clear: () => void, show: (id?: string) => void,
+  host: HTMLElement, groups: Source[], selected: string | undefined, clearButton: () => HTMLButtonElement | string, show: (id?: string) => void,
   includeText: () => void,
 ): void {
   const focus = groups.find(group => group.choice.id === selected);
@@ -123,7 +135,7 @@ export function renderCoverage(
     host.append(button("button button--quiet", t("查看全部资料库", "View all datasets"), () => show()));
   } else if (!focusedMissing && !pending && known.length && !hasHits) {
     host.append(node("span", "", related.length ? relatedHint : t("已查资料库中没有匹配项。", "No matches in the datasets searched.")),
-      button("button button--quiet", t("清除筛选", "Clear filters"), clear));
+      clearButton());
   }
   if (!issues.length) return;
   const details = node("details", "multi-coverage");
@@ -156,6 +168,6 @@ export function renderCoverage(
     include.id = "multi-include-text";
     host.append(include);
   } else if (skipped + missing === groups.length) {
-    host.append(button("button button--quiet", t("清除筛选", "Clear filters"), clear));
+    host.append(clearButton());
   }
 }

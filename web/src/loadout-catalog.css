@@ -90,7 +90,6 @@
 .saved-loadout .loadout-catalog__footer select { width: auto; max-width: 55%; font-variant-numeric: tabular-nums; }
 .loadout-catalog__footer .muted:empty { display: none; }
 .loadout-catalog__results[inert] { opacity: .55; }
-.loadout-catalog [hidden] { display: none; }
 @container saved (max-width: 34rem) {
   .loadout-catalog__filters { grid-template-columns: minmax(0, 7.75rem) minmax(0, 1fr); }
   .loadout-catalog__filters:has(.loadout-catalog__effect:not([hidden])),

@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { ApiClientError } from "../api/client";
 import type { CraftingLink, EntryLinks, SkillLinkItem } from "../api/types";
 import { setLocale } from "../i18n";
 import { entryHash } from "../router";
@@ -211,7 +212,8 @@ it.each(["zh", "en"] as const)("pins an image, scopes the next name search and r
   expect(p.api.suggestions).toHaveBeenCalledWith(b.name, [owner], expect.any(AbortSignal));
   expect(p.panel.querySelectorAll(".icon-lookup__option")).toHaveLength(1);
   await vi.waitFor(() => expect(p.panel.textContent).toContain("蘑菇 × 2 + 火星蝶 × 1"));
-  expect(p.panel.querySelector(".icon-lookup__related > strong")?.textContent).toBe(zh ? "共同配方 · 1" : "Shared recipes · 1");
+  expect(p.panel.querySelector(".icon-lookup__related > strong")?.textContent).toBe(zh ? "共同配方" : "Shared recipes");
+  expect(p.panel.querySelectorAll(".icon-lookup__related > ul > li")).toHaveLength(1);
   expect(p.panel.textContent).toContain(zh ? "可能还需其他材料" : "Recipes may require other materials");
   const product = p.panel.querySelector<HTMLAnchorElement>(".icon-lookup__related li a")!;
   expect(product.textContent).toBe(zh ? "火焰壶 × 3" : "Fire Pot × 3");
@@ -220,7 +222,8 @@ it.each(["zh", "en"] as const)("pins an image, scopes the next name search and r
   expect(p.panel.querySelector(".icon-lookup__pair")).toBeNull();
   await p.search(c);
   await vi.waitFor(() => expect(p.panel.querySelector('[data-kind="ash_compatible"] > strong')?.textContent)
-    .toBe(zh ? "可安装此战灰 · 1" : "Compatible equipment · 1"));
+    .toBe(zh ? "可安装此战灰" : "Compatible equipment"));
+  expect(p.panel.querySelectorAll('[data-kind="ash_compatible"] > ul > li')).toHaveLength(1);
   p.dispose();
 });
 
@@ -237,7 +240,8 @@ it.each(["zh", "en"] as const)("pairs a name with an image and shows mutually ex
   p.upload(d);
   await vi.waitFor(() => expect(p.panel.textContent).toContain(zh ? "一次只能选一种" : "one at a time"));
   expect(p.panel.querySelector(".icon-lookup__related > strong")?.textContent)
-    .toBe(zh ? "两种战技均适用的武器 · 1" : "Weapons compatible with either skill · 1");
+    .toBe(zh ? "两种战技均适用的武器" : "Weapons compatible with either skill");
+  expect(p.panel.querySelectorAll(".icon-lookup__related > ul > li")).toHaveLength(1);
   expect(p.panel.querySelector(".icon-lookup__related li > a")?.textContent).toBe(zh ? "同名剑" : "Same sword");
   expect(p.panel.querySelectorAll(".icon-lookup__also a")).toHaveLength(2);
   expect(p.panel.querySelector("li a")?.getAttribute("href")).toContain(
@@ -270,5 +274,18 @@ it("distinguishes complete empty lists, version changes and late responses after
   finish();
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(p.panel.querySelector(".icon-lookup__result")?.childElementCount).toBe(0);
+  p.dispose();
+});
+
+it("retries an interrupted material lookup without reporting incompatible editions", async () => {
+  const p = picker();
+  p.upload(a);
+  await p.pin();
+  p.api.entryDetail.mockRejectedValueOnce(new ApiClientError("", "http", 503));
+  p.upload(b);
+  await vi.waitFor(() => expect(p.panel.textContent).toContain("暂时无法读取"));
+  expect(p.panel.textContent).not.toContain("版本不一致");
+  p.panel.querySelector<HTMLButtonElement>("[role=status] button")!.click();
+  await vi.waitFor(() => expect(p.panel.querySelector(".icon-lookup__related li a")?.textContent).toBe("火焰壶 × 3"));
   p.dispose();
 });

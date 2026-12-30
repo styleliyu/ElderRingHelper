@@ -59,7 +59,7 @@
   .geography-group ul { grid-template-columns: repeat(auto-fit, minmax(min(21rem, 100%), 1fr)); }
 }
 .geography-group small { display: block; }
-.dialogue-archive-scene, .dialogue-menu-options {
+.dialogue-archive-scene {
   margin-block: 0.5rem;
   padding: 0.8rem 1rem;
   border: 1px solid var(--color-line);
@@ -115,7 +115,7 @@
   border-radius: 0;
   background: var(--color-surface);
 }
-.class-stat-grid .class-stat--primary { background: var(--color-canvas); }
+.class-stat-grid .class-stat--primary { background: var(--color-accent-soft); }
 .class-stat--primary dd { color: var(--color-accent-strong); font-weight: 750; }
 .class-gear-grid {
   display: grid;
@@ -196,7 +196,10 @@
 .class-guide-item:first-child { border-top: none; }
 .class-guide-index { font-size: 0.78rem; color: var(--color-muted); min-width: 1.4rem; font-variant-numeric: tabular-nums; }
 .class-guide-name { font-weight: 600; }
-.class-guide-location { font-size: 0.84rem; margin-left: auto; }
+.class-guide-location { font-size: 0.84rem; }
+@container starting-class (min-width: 39rem) {
+  .class-guide-name { min-width: min(19rem, 42%); }
+}
 .class-guide-sublinks {
   flex: 1 0 100%;
   display: flex;
@@ -208,21 +211,11 @@
 .class-guide-sublink {
   display: inline-flex;
   align-items: center;
-  padding: 0.12rem 0.5rem;
-  border-radius: 999px;
-  border: 1px solid var(--color-line);
-  background: var(--color-surface);
+  min-height: 2.35rem;
   color: var(--color-accent-strong);
-  font-size: 0.78rem;
-  text-decoration: none;
-  transition: border-color 140ms ease, background 140ms ease;
+  font-size: 0.86rem;
 }
-.class-guide-sublink:hover,
-.class-guide-sublink:focus-visible {
-  border-color: var(--color-accent);
-  background: var(--color-accent-soft, var(--color-canvas-deep));
-  text-decoration: underline;
-}
+.class-guide-sublink:is(:hover, :focus-visible) { text-decoration: underline; }
 .class-armor-groups { display: grid; gap: 0.75rem; }
 .class-armor-set-card {
   padding: 0.65rem 0.8rem;

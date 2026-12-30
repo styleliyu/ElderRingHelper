@@ -1,4 +1,5 @@
 import { componentElement } from "./dom";
+import { onSearchInput } from "./search/interaction";
 import type { DatasetChoice } from "./api/types";
 import { datasetFilter, datasetReferenceLabel, datasetSearchTerms, datasetShortName } from "./dataset-selection";
 import { loadPresets as load, NAME_LIMIT, nameKey, savePresets as save, type Preset } from "./dataset-preset-store";
@@ -114,10 +115,10 @@ export function createDatasetPresets(
     return true;
   }
 
-  filter.oninput = () => {
+  onSearchInput(filter, () => {
     clearShare();
     filterRows();
-  };
+  });
 
   function clearShare(): void {
     sharing?.remove();
@@ -347,7 +348,7 @@ export function createDatasetPresets(
     undo.hidden = true;
     render();
     if (panel.parentElement) panel.parentElement.scrollTop = 0;
-    if (state.rows.length) list.querySelector<HTMLButtonElement>("button:enabled")?.focus({ preventScroll: true });
+    if (state.rows.length) list.querySelector<HTMLButtonElement>("button:enabled")?.focus();
     else if (!form.hidden) name.focus();
   };
   remove.onclick = () => {

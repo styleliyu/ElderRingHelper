@@ -79,6 +79,24 @@ export function entryDirectory(onJump: (anchor: string) => void) {
   top.setAttribute("aria-label", top.title);
   top.addEventListener("click", scrollToEntryTop);
   compact.append(step(-1), picker, step(1), top);
+  let resize: ResizeObserver | undefined;
+  const observe = (signal: AbortSignal): void => {
+    if (typeof ResizeObserver === "undefined") return;
+    resize = new ResizeObserver(() => {
+      if (!links.clientWidth || targets.size < 2) return;
+      const small = links.scrollWidth > links.clientWidth;
+      if (nav.classList.contains("is-compact") === small) return;
+      const focus = document.activeElement;
+      nav.classList.toggle("is-compact", small);
+      if (small && links.contains(focus)) picker.focus({ preventScroll: true });
+      if (!small && focus !== top && compact.contains(focus)) {
+        (targets.get(current)?.button ?? links.querySelector("button"))?.focus({ preventScroll: true });
+      }
+    });
+    resize.observe(links);
+    for (const { button } of targets.values()) resize.observe(button);
+    signal.addEventListener("abort", () => resize?.disconnect(), { once: true });
+  };
   const markCurrent = (anchor: string, button: HTMLButtonElement) => {
     nav.querySelector("[aria-current]")?.removeAttribute("aria-current");
     button.setAttribute("aria-current", "location");
@@ -114,6 +132,7 @@ export function entryDirectory(onJump: (anchor: string) => void) {
     });
     targets.set(anchor, { section, button });
     links.insertBefore(button, before ? targets.get(before)!.button : null);
+    resize?.observe(button);
     picker.insertBefore(new Option(label, anchor), before ? [...picker.options].find(option => option.value === before)! : null);
     const same = [...picker.options].slice(1).filter(option => targets.get(option.value)!.button.textContent === label);
     if (same.length > 1) same.forEach((option, i) => { option.textContent = `${label} (${i + 1})`; });
@@ -123,5 +142,5 @@ export function entryDirectory(onJump: (anchor: string) => void) {
     if (targets.size === 2) nav.append(compact);
   };
 
-  return { nav, add, reveal };
+  return { nav, add, reveal, observe };
 }

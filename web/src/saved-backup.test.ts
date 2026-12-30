@@ -180,6 +180,23 @@ it("previews counts, supports cancellation, merges only after confirmation and r
   expect(host.querySelector(".saved-backup__undo")).toBeNull();
 });
 
+it("totals every undo attempt and keeps entries edited after import", async () => {
+  leave = renderSavedPage(host, library, "eldenring", undefined, undefined, { selected: ids });
+  host.querySelector<HTMLElement>(".saved-backup__summary")!.click();
+  choose(archive(base, mod, search));
+  await vi.waitFor(() => expect(host.querySelector(".saved-backup__confirm")).not.toBeNull());
+  host.querySelector<HTMLButtonElement>(".saved-backup__confirm")!.click();
+  library.set("reforged-guide", { ...entry, completed: true }, true);
+  vi.spyOn(Storage.prototype, "removeItem").mockImplementationOnce(() => { throw new Error("blocked"); });
+  const undo = host.querySelector<HTMLButtonElement>(".saved-backup__undo")!;
+  undo.click();
+  expect(library.records()).toHaveLength(2);
+  expect(undo.textContent).toBe("重试撤销");
+  undo.click();
+  expect(host.querySelector(".saved-backup__receipt")?.textContent).toBe("已撤销 2 条新增。另有 1 条已更改，未撤销。");
+  expect(library.records()).toEqual([{ dataset: "reforged-guide", item: { ...entry, completed: true } }]);
+});
+
 it("checks the file limit before reading and ignores stale files on replacement or navigation", async () => {
   setLocale("en", false);
   const dispose = renderSavedPage(host, library, "eldenring");
@@ -195,6 +212,77 @@ it("checks the file limit before reading and ignores stale files on replacement 
   await Promise.resolve();
   expect(host.querySelector(".saved-backup__confirm")).toBeNull();
   expect(library.records()).toHaveLength(0);
+});
+
+it("clears private export choices on collapse and cancels pending or reviewed imports without writes", async () => {
+  leave = renderSavedPage(host, library, "eldenring");
+  const panel = host.querySelector<HTMLDetailsElement>(".saved-backup")!;
+  const notes = panel.querySelector<HTMLInputElement>(".saved-backup__include-notes")!;
+  const presets = panel.querySelector<HTMLInputElement>(".saved-backup__include-presets")!;
+  panel.open = true;
+  notes.click();
+  presets.click();
+  choose(archive(base));
+  panel.open = false;
+  panel.dispatchEvent(new Event("toggle"));
+  await Promise.resolve();
+  expect(panel.querySelector(".saved-backup__confirm")).toBeNull();
+  panel.open = true;
+  expect(notes.checked || presets.checked).toBe(false);
+  choose(archive(base));
+  await vi.waitFor(() => expect(panel.querySelector(".saved-backup__confirm")).not.toBeNull());
+  const confirm = panel.querySelector<HTMLButtonElement>(".saved-backup__confirm")!;
+  confirm.focus();
+  confirm.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(panel.querySelector(".saved-backup__confirm")).toBeNull();
+  expect(document.activeElement).toBe(panel.querySelector(".saved-backup__import"));
+  confirm.click();
+  expect(library.records()).toHaveLength(0);
+});
+
+it("cancels an unread file with Escape and omits zero counts in later previews", async () => {
+  leave = renderSavedPage(host, library, "eldenring");
+  const panel = host.querySelector<HTMLDetailsElement>(".saved-backup")!;
+  panel.open = true;
+  const upload = panel.querySelector<HTMLButtonElement>(".saved-backup__import")!;
+  const status = panel.querySelector(".saved-backup__status")!;
+  upload.focus();
+  choose(archive(base));
+  expect(status.textContent).toContain("正在读取");
+  upload.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await Promise.resolve();
+  expect(status.textContent).toBe("");
+  expect(panel.querySelector(".saved-backup__confirm")).toBeNull();
+  expect(document.activeElement).toBe(upload);
+  choose(archive(base));
+  await vi.waitFor(() => expect(status.textContent).toBe("新增 1 条"));
+  panel.querySelector<HTMLButtonElement>(".saved-backup__confirm")!.click();
+  choose(archive(base));
+  await vi.waitFor(() => expect(status.textContent).toBe("重复 1 条"));
+  expect(panel.querySelector(".saved-backup__confirm")).toBeNull();
+  expect(library.records()).toHaveLength(1);
+});
+
+it("备份中途有一条无法读取时保留其他记录，重试可重新取得全部记录", () => {
+  for (const id of ids) library.set(id, entry, true);
+  vi.spyOn(Storage.prototype, "getItem").mockImplementationOnce(() => { throw new DOMException("blocked"); });
+  const partial = exportBackup(library);
+  expect(partial.limited).toBe(true);
+  expect(partial.count).toBe(ids.length - 1);
+  expect(JSON.parse(partial.text).records).toHaveLength(ids.length - 1);
+  const retry = exportBackup(library);
+  expect(retry.limited).toBe(false);
+  expect(retry.count).toBe(ids.length);
+});
+
+it("收藏不可读时说明未能读取，不能提示为空", () => {
+  library.set("eldenring", entry, true);
+  leave = renderSavedPage(host, library, "eldenring");
+  vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new DOMException("blocked"); });
+  host.querySelector<HTMLButtonElement>(".saved-backup__export")!.click();
+  const status = host.querySelector(".saved-backup__status")!.textContent;
+  expect(status).toContain("无法读取");
+  expect(status).not.toContain("暂无可导出");
 });
 
 it("downloads a local JSON file and revokes its temporary browser URL", () => {

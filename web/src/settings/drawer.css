@@ -50,6 +50,10 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
+@media (max-height: 14rem) {
+  .settings-drawer { display: block; overflow: auto; overscroll-behavior: contain; }
+  .settings-drawer__content { overflow: visible; }
+}
 .settings-form, .settings-page, .general-settings, .general-settings__footer {
   display: grid;
   gap: 1rem;
@@ -70,7 +74,7 @@
 }
 .integration-status[data-available=true] { color: var(--color-positive); }
 .integration-code { white-space: pre-wrap; }
-.settings-feedback:empty, .settings-actions [hidden] { display: none; }
+.settings-feedback:empty { display: none; }
 .settings-consent, .preference-toggle {
   display: flex;
   gap: .65rem;

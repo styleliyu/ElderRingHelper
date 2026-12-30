@@ -2,13 +2,16 @@ import type { ApiClient } from "../api/client";
 import type { DetailStat } from "../api/types";
 import { enchantmentCount, enchantmentGroup } from "../api/enchantment-medium";
 import { matchesMatrix, matrixFields, type WeaponMatrix, type MatrixRow } from "../api/weapon-matrix";
-import { button, element as el } from "../dom";
+import { button, element as el, statusElement } from "../dom";
+import type { PanelHistory } from "../entry-reading";
 import type { PlayerStats } from "../player-stats";
 import { floorDisplayedStat } from "../stat-display";
 import { affinityTitle, fieldName } from "./matrix-table";
 import type { Config } from "./mechanic-configuration";
 import { projectCoating, type EffectLink } from "./weapon-coating";
 import { attackAttributes, attackEstimate, strengthLimit, strengthRequirement, type AttackScaling } from "./workshop-attack";
+import { validAshList, type WorkshopAsh } from "./workshop-plans";
+import { focusPicker } from "./workshop-picker";
 import "./workshop-affinities.css";
 
 export type AffinityCompatibility = "compatible" | "blocked" | "unknown";
@@ -20,7 +23,7 @@ interface AffinityOption {
   attack_scaling: AttackScaling | null;
   two_hand_eligible?: boolean | null;
   can_enchant?: boolean;
-  ashes: { id: string; skill_id: string }[] | null;
+  ashes: WorkshopAsh[] | null;
   media: string[];
 }
 
@@ -31,7 +34,7 @@ export interface WorkshopSelection {
   points: PlayerStats | null;
   twoHanded?: boolean;
   displayed?: DetailStat["attack_power"];
-  ash?: { id: string; skill_id: string };
+  ash?: WorkshopAsh;
   coating?: EffectLink;
 }
 
@@ -65,11 +68,7 @@ function readOptions(raw: unknown, build: string, current: WorkshopSelection, av
         || (option.can_enchant === false && option.media.length > 0)
         || !option.media.every(id => typeof id === "string" && enchantmentGroup(id))
         || new Set(option.media).size !== option.media.length
-        || (option.ashes != null && (!Array.isArray(option.ashes) || option.ashes.length > 116
-          || new Set(option.ashes.map(ash => ash?.id)).size !== option.ashes.length
-          || new Set(option.ashes.map(ash => ash?.skill_id)).size !== option.ashes.length
-          || !option.ashes.every(ash => typeof ash?.id === "string" && /^er:gem:[1-9]\d{0,9}$/.test(ash.id)
-            && typeof ash.skill_id === "string" && /^er:skill:[1-9]\d{0,9}$/.test(ash.skill_id))))) return;
+        || (option.ashes != null && !validAshList(option.ashes))) return;
     const detail: DetailStat = {
       ...row, projection_version: stat.projection_version, game_version: matrix.game_version, context: matrix.context,
     };
@@ -131,11 +130,11 @@ function attackFor({ detail, option, row, fields }: Options[number], state: Work
 
 export function workshopAffinities(host: HTMLElement, api: ApiClient, build: string, available: string[],
   signal: AbortSignal, select: (affinity: string) => void,
-  onCompatibility?: (compatibility: ReadonlyMap<string, AffinityCompatibility>) => void) {
+  onCompatibility?: (compatibility: ReadonlyMap<string, AffinityCompatibility>) => void, views?: PanelHistory) {
   const panel = el("details", "workshop-extra workshop-affinities");
+  panel.open = views?.read("workshopAffinities") === true;
   const title = el("summary", undefined, "同级质变对照");
-  const status = el("small", "muted");
-  status.role = "status";
+  const status = statusElement("small", "muted");
   const list = el("div");
   panel.hidden = true;
   panel.append(title, status, list);
@@ -145,13 +144,19 @@ export function workshopAffinities(host: HTMLElement, api: ApiClient, build: str
   let current: WorkshopSelection | undefined;
   let rows: Options | undefined;
   let pending: AbortController | undefined;
+  let requested = "";
   const active = () => !signal.aborted && api.datasetId === "eldenring";
-  const reset = () => {
+  const loading = "正在核对同级质变…";
+  const reset = (hold = false) => {
     pending?.abort();
     pending = undefined;
     rows = undefined;
-    status.textContent = "";
-    list.replaceChildren();
+    status.textContent = hold ? loading : "";
+    list.inert = hold;
+    if (!hold) {
+      requested = "";
+      list.replaceChildren();
+    }
     onCompatibility?.(new Map());
   };
   function draw() {
@@ -165,6 +170,7 @@ export function workshopAffinities(host: HTMLElement, api: ApiClient, build: str
       states.set(option.affinity, conflict ? "unknown" : result);
     }
     onCompatibility?.(states);
+    list.inert = false;
     list.replaceChildren();
     if (!panel.open) {
       status.textContent = "";
@@ -172,16 +178,22 @@ export function workshopAffinities(host: HTMLElement, api: ApiClient, build: str
     }
     const choices = rows.filter(item => states.get(item.row.affinity) === "compatible");
     const groups = new Map<string, HTMLElement>();
+    let target: HTMLElement | undefined;
     const ranked = choices.flatMap(item => {
       const { affinity, scaling_coefficients } = item.row;
       const name = affinityTitle(affinity, scaling_coefficients);
       const own = affinity === state.config.affinity;
       const label = own ? el("strong", undefined, name) : button(name, () => {
         if (!active() || current !== state || !panel.open || panel.closest('[aria-busy="true"]')) return;
+        requested = affinity;
         title.focus({ preventScroll: true });
         select(affinity);
       }, "text-link");
       if (!own) label.setAttribute("aria-label", "切换为" + name);
+      if (requested === affinity) {
+        if (own) label.tabIndex = -1;
+        target = label;
+      }
       const result = attackFor(item, state);
       if (typeof result !== "string") return [{ ...result, own, label }];
       if (own) label.append("（当前）");
@@ -199,7 +211,7 @@ export function workshopAffinities(host: HTMLElement, api: ApiClient, build: str
     const grip = state.twoHanded ? "双手" : "单手";
     status.textContent = [
       "+" + state.config.level,
-      selection ? choices.length + " 种可保留" + selection : "可选 " + choices.length + " 种",
+      selection && choices.length + " 种可保留" + selection,
       ranked.length && grip + "攻击力估算" + (base ? "" : "（当前攻击力未知）"),
       ranked.length && state.coating && ["sorcery", "incantation"].includes(enchantmentGroup(state.coating.id) ?? "") && "未计法术增伤",
     ].filter(Boolean).join(" · ");
@@ -213,6 +225,8 @@ export function workshopAffinities(host: HTMLElement, api: ApiClient, build: str
       list.append(line);
     }
     list.append(...groups.values());
+    if (target && document.activeElement === title) focusPicker(target);
+    requested = "";
     for (const key of ["blocked", "unknown"] as const) {
       const names = available.filter(value => states.get(value) === key).map(value => affinityTitle(value));
       if (names.length) list.append(el("small", "muted",
@@ -224,8 +238,8 @@ export function workshopAffinities(host: HTMLElement, api: ApiClient, build: str
     if (!active() || !current || pending || !panel.open) return;
     if (rows) return draw();
     const request = pending = new AbortController();
-    status.textContent = "正在核对同级质变…";
-    list.replaceChildren();
+    status.textContent = loading;
+    if (!list.inert) list.replaceChildren();
     const { id, level } = current.config;
     try {
       const raw = await api.affinityOptions(id, level, request.signal);
@@ -238,23 +252,28 @@ export function workshopAffinities(host: HTMLElement, api: ApiClient, build: str
     }
     if (rows) draw();
     else {
+      requested = "";
       onCompatibility?.(new Map());
       status.textContent = "同级质变暂不可用。";
-      list.append(button("重试", open, "text-link"));
+      list.inert = false;
+      list.replaceChildren(button("重试", () => { title.focus(); void open(); }, "text-link"));
     }
   }
   panel.ontoggle = () => {
+    if (active()) views?.write("workshopAffinities", panel.open);
     if (panel.open) void open();
     else if (!rows) reset();
   };
-  signal.addEventListener("abort", reset, { once: true });
-  return (state?: WorkshopSelection) => {
+  signal.addEventListener("abort", () => reset(), { once: true });
+  return (state?: WorkshopSelection | null) => {
+    // Null bridges the detail and effect requests. Undefined withdraws the comparison.
     if (!active() || !state || !current || current.revision !== state.revision || current.stat !== state.stat
         || state.config.id !== current.config.id || state.config.level !== current.config.level
-        || state.config.affinity !== current.config.affinity) reset();
-    current = state;
+        || state.config.affinity !== current.config.affinity) reset(state !== undefined && active() && panel.open && !panel.hidden);
+    current = state ?? undefined;
+    if (state === null) return;
     panel.hidden = !state || !active();
     if (rows) draw();
-    else if (state && panel.open && !list.childElementCount) void open();
+    else if (state && panel.open && (list.inert || !list.childElementCount)) void open();
   };
 }

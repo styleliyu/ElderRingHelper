@@ -1,4 +1,5 @@
 import { foldRepeatedLines } from "./description-lines";
+import { onSearchInput } from "../search/interaction";
 import type {
   DetailSection,
   DetailStat,
@@ -17,7 +18,7 @@ import type {
   WeaponSkillSlot,
   SameNameConfiguration,
 } from "../api/types";
-import { button, element, textLink } from "../dom";
+import { button, element, statusElement, textLink } from "../dom";
 import {
   containsHan, displayGameVersion, evidenceOwner, record, records, resolveModDatasetFromSection, text,
 } from "./section-data";
@@ -690,19 +691,19 @@ function skill(section: DetailSection, entry: EntryIdentity, allSections?: Detai
     const hiddenDefault = ["weapon", "shield", "ammo"].includes(entry.detail_kind) && noSkill(slot.active_skill);
     if (slot.active_skill && !hiddenDefault) {
       active.append(renderSkillCard(slot.active_skill, t("自带战技", "Default Active"), { allSections }));
-    } else if (!hiddenDefault) {
-      active.append(element("p", "muted", t("当前没有可确认的默认战技。", "No confirmed default skill.")));
+    } else if (!hiddenDefault && slot.state !== "unresolved") {
+      active.append(element("p", "muted", t("自带战技尚未确认。", "Default skill unknown.")));
     }
     if (!hiddenDefault && slot.state === "unresolved") {
       active.append(element(
         "p",
         "detail-availability detail-availability--unavailable",
-        t("战技兼容类别尚未解析，未推测候选。", "Compatible skill category unresolved; candidates are not guessed."),
+        t("可用战灰尚未确认。", "Compatible Ashes of War unknown."),
       ));
     } else if (!hiddenDefault && !slot.is_replaceable) {
-      active.append(element("p", "muted", t("此武器的默认战技不可替换。", "This weapon's default skill cannot be replaced.")));
+      active.append(element("p", "muted", t("战技不可替换。", "Fixed skill.")));
     } else if (!hiddenDefault && slot.is_replaceable && !slot.compatible_candidates.length) {
-      active.append(element("p", "muted", t("此武器支持替换兼容战灰。", "This weapon supports swapping compatible Ashes of War.")));
+      active.append(element("p", "muted", t("可更换战灰。", "Ash of War can be changed.")));
     }
     if (active.childElementCount) shell.append(active);
     const replacements = slot.compatible_candidates.filter(item => !hiddenDefault || !noSkill(item));
@@ -742,10 +743,9 @@ function skill(section: DetailSection, entry: EntryIdentity, allSections?: Detai
         filterInput.type = "search";
         filterInput.placeholder = t("筛选兼容战灰/战技名称或效果…", "Filter compatible skills by name or effect…");
         filterInput.setAttribute("aria-label", t("筛选兼容战技", "Filter compatible skills"));
-        const emptyHint = element("p", "muted skill-candidates-filter__empty", t("没有匹配的兼容战技。", "No compatible skills match this filter."));
-        emptyHint.setAttribute("role", "status");
+        const emptyHint = statusElement("p", "muted skill-candidates-filter__empty", t("没有匹配的兼容战技。", "No compatible skills match this filter."));
         emptyHint.hidden = true;
-        filterInput.addEventListener("input", () => {
+        onSearchInput(filterInput, () => {
           const needle = filterInput.value.trim().toLowerCase();
           let found = false;
           for (const { card, searchKey } of cardEntries) {
@@ -1151,16 +1151,7 @@ function questline(section: DetailSection, entry: EntryIdentity): HTMLElement {
   const stages = [...data.stages].sort((left, right) => left.display_order - right.display_order || left.stage_id.localeCompare(right.stage_id));
   const heading = element("div", "questline-heading");
   const scope = data.scope === "dlc" ? t("黄金树幽影", "Shadow of the Erdtree") : t("本篇", "Base Game");
-  const linear = stages.every((stage, index) => {
-    const next = stages[index + 1];
-    const [edge] = stage.transitions;
-    if (!edge) return !next;
-    if (stage.transitions.length !== 1 || edge.from_stage_id !== stage.stage_id) return false;
-    return next ? edge.transition_type === "normal" && edge.to_stage_id === next.stage_id
-      : edge.transition_type === "terminal" && edge.to_stage_id == null;
-  });
-  const count = t(linear ? `${stages.length} 步` : `共 ${stages.length} 条`, `${stages.length} steps`);
-  heading.append(element("span", "muted", scope + " · " + count));
+  heading.append(element("span", "muted", scope));
   shell.append(heading);
   const others = data.characters.filter(character => character.entity_id !== entry.entity_id);
   if (others.length) {
@@ -1529,7 +1520,7 @@ function geography(section: DetailSection, entry: EntryIdentity, _allSections?: 
       const id = text(item.entity_id);
       const name = isEn() ? (text(item.name_en) ?? text(item.name)) : text(item.name);
       if (!id || !name) continue;
-      const original = text(item.note);
+      const original = text(item.note)?.replace(/；(?:具体触发条件见|触发条件参见)获取方式$/, "");
       const note = isEn() && original && containsHan(original) ? GEOGRAPHY_NOTES_EN[original] : original;
       if (relation === "location") {
         const key = JSON.stringify([id, name, note]);
@@ -1543,7 +1534,14 @@ function geography(section: DetailSection, entry: EntryIdentity, _allSections?: 
       list.append(row);
     }
     if (!list.childElementCount) continue;
-    details.append(element("summary", undefined, heading), list);
+    details.append(element("summary", undefined, heading));
+    const notes = list.querySelectorAll("small");
+    if (notes.length > 1 && notes.length === list.childElementCount
+        && [...notes].every(n => n.textContent === notes[0]!.textContent)) {
+      notes.forEach(n => n.remove());
+      details.append(notes[0]!);
+    }
+    details.append(list);
     shell.append(details);
   }
   return shell;
@@ -1727,56 +1725,41 @@ function startingClass(section: DetailSection, _entry: EntryIdentity, _allSectio
 
   if (runes.length || armorSets.length || recommendedWeapons.length) {
     const guidesWrap = element("div", "class-guides");
-    const modId = resolveModDatasetFromSection(section, datasetId);
-    const guideHeading = modId === "convergence"
-      ? t("法魂职业导引（按推图顺序，按需展开）", "Convergence Class Guide (Progression Order)")
-      : t("职业导引（按推图顺序，按需展开）", "Class Guide (Progression Order)");
-    guidesWrap.append(element("h3", "class-guides-heading", guideHeading));
-
-    if (runes.length) {
+    guidesWrap.append(element("h3", "class-guides-heading", t("推图路线与装备", "Progression & Gear")));
+    const groupList = (key: string, title: string, body: HTMLElement) => {
       const details = element("details", "class-guide-disclosure");
-      details.dataset.guideGroup = "spell_runes";
-      details.append(element("summary", undefined, t("法术卢恩路线", "Spell Rune Progression")));
-      const ol = element("ol", "class-guide-list");
-      runes.forEach((item, index) => ol.append(renderGuideItemRow(item, index)));
-      details.append(ol);
+      details.dataset.guideGroup = key;
+      details.append(element("summary", undefined, title), body);
       guidesWrap.append(details);
-    }
+    };
+    const route = (items: Record<string, unknown>[]) => {
+      const list = element("ol", "class-guide-list");
+      items.forEach((item, index) => list.append(renderGuideItemRow(item, index)));
+      return list;
+    };
+    if (runes.length) groupList("spell_runes", t("法术卢恩路线", "Spell Rune Progression"), route(runes));
 
     if (armorSets.length) {
-      const details = element("details", "class-guide-disclosure");
-      details.dataset.guideGroup = "armor_sets";
-      details.append(element("summary", undefined, t("推荐防具套装", "Recommended Armor Sets")));
       const groupsWrap = element("div", "class-armor-groups");
       for (const group of armorSets) {
         const groupItems = records(group.items);
         if (!groupItems.length) continue;
         const title = isEn() ? (text(group.title_en) ?? text(group.title)) : text(group.title);
+        const ul = element("ul", "class-guide-list");
+        for (const item of groupItems) ul.append(renderGuideItemRow(item));
         if (title && groupItems.length > 1) {
           const box = element("div", "class-armor-set-card");
-          box.append(element("h4", undefined, title));
-          const ul = element("ul", "class-guide-list");
-          for (const item of groupItems) ul.append(renderGuideItemRow(item));
-          box.append(ul);
+          box.append(element("h4", undefined, title), ul);
           groupsWrap.append(box);
         } else {
-          const ul = element("ul", "class-guide-list class-guide-list--compact");
-          for (const item of groupItems) ul.append(renderGuideItemRow(item));
           groupsWrap.append(ul);
         }
       }
-      details.append(groupsWrap);
-      guidesWrap.append(details);
+      if (groupsWrap.childElementCount) groupList("armor_sets", t("推荐防具套装", "Recommended Armor Sets"), groupsWrap);
     }
 
     if (recommendedWeapons.length) {
-      const details = element("details", "class-guide-disclosure");
-      details.dataset.guideGroup = "recommended_weapons";
-      details.append(element("summary", undefined, t("推荐武器清单", "Recommended Weapons")));
-      const ol = element("ol", "class-guide-list");
-      recommendedWeapons.forEach((item, index) => ol.append(renderGuideItemRow(item, index)));
-      details.append(ol);
-      guidesWrap.append(details);
+      groupList("recommended_weapons", t("推荐武器清单", "Recommended Weapons"), route(recommendedWeapons));
     }
 
     const noteIds = Array.isArray(data.guide_note_ids) ? data.guide_note_ids.map(String).filter(Boolean) : [];
@@ -1794,7 +1777,7 @@ function startingClass(section: DetailSection, _entry: EntryIdentity, _allSectio
       });
       guidesWrap.append(foot);
     }
-    shell.append(guidesWrap);
+    if (guidesWrap.childElementCount > 1) shell.append(guidesWrap);
   }
   return shell;
 }

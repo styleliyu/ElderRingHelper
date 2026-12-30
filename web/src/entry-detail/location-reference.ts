@@ -1,4 +1,4 @@
-import { element as node } from "../dom";
+import { element as node, statusElement } from "../dom";
 import type { EntryIdentity } from "../api/types";
 import { isEn, t } from "../i18n";
 
@@ -198,8 +198,7 @@ function openReference(shell: HTMLElement, trigger: HTMLButtonElement, reference
   const heading = node("strong", "location-reference__title");
   const previous = action("previous", t("上一张", "Previous map"), "‹");
   const next = action("next", t("下一张", "Next map"), "›");
-  const count = node("span", "location-reference__count");
-  count.setAttribute("role", "status");
+  const count = statusElement("span", "location-reference__count");
   const close = action("close", t("关闭", "Close"));
   header.append(heading);
   if (references.length > 1) header.append(previous, count, next);
@@ -210,8 +209,7 @@ function openReference(shell: HTMLElement, trigger: HTMLButtonElement, reference
   viewport.setAttribute("role", "group");
   viewport.setAttribute("aria-label", t("拖动或使用方向键平移，按加减键缩放", "Drag or use arrow keys to pan. Use plus or minus to zoom."));
   const plane = node("div", "location-reference__plane");
-  const message = node("span", "location-reference__message");
-  message.setAttribute("role", "status");
+  const message = statusElement("span", "location-reference__message");
   viewport.append(plane, message);
   const tools = node("div", "location-reference__tools");
   const minus = action("zoom-out", t("缩小", "Zoom out"), "−");
@@ -286,6 +284,7 @@ function openReference(shell: HTMLElement, trigger: HTMLButtonElement, reference
   };
   dialog.onkeydown = event => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.target === notes && /^(Arrow|Page)/.test(event.key)) return;
     switch (event.key) {
       case "Escape": dismiss(); break;
       case "+":

@@ -59,7 +59,8 @@ function add(detail: EntryDetailResponse, target: string, dataset = autumn, stoc
 }
 
 const cleanups: (() => void)[] = [];
-function mount(details: EntryDetailResponse[], ids = [autumn], resolve?: (id: string) => Promise<EntryDetailResponse>) {
+function mount(details: EntryDetailResponse[], ids = [autumn], resolve?: (id: string) => Promise<EntryDetailResponse>,
+  parent?: HTMLElement) {
   const read = vi.fn(async (dataset: string, id: string, signal: AbortSignal) => {
     if (signal.aborted || !id.includes(":" + dataset + "-")) throw new Error("invalid call");
     if (resolve) return resolve(id);
@@ -72,8 +73,9 @@ function mount(details: EntryDetailResponse[], ids = [autumn], resolve?: (id: st
     entryDetail: (id: string, _: URLSearchParams, signal: AbortSignal) => read(datasetId, id, signal),
   });
   const host = document.createElement("div");
+  parent?.append(host);
   const dispose = mountCraftingList(host, client("eldenring") as unknown as ApiClient, ids, choices);
-  document.body.append(host);
+  if (!parent) document.body.append(host);
   cleanups.push(dispose);
   return { host, read, dispose };
 }
@@ -105,7 +107,10 @@ it("shows no empty list, then merges shared ingredients once and persists destin
   expect(view.search).toBe(location.search);
   add(dart, "11");
   await vi.waitFor(() => expect(host.querySelectorAll(".crafting-product")).toHaveLength(2));
-  expect(host.querySelector("h3")?.textContent).toBe("秋季 · 2");
+  expect(host.querySelector(".crafting-list__title")?.textContent).toBe("制作清单");
+  expect(host.querySelector("h3")?.textContent).toBe("秋季");
+  expect([...host.querySelectorAll<HTMLInputElement>(".crafting-product__target")].map(field => field.value))
+    .toEqual(["16", "11"]);
   expect(host.querySelectorAll("tbody tr")).toHaveLength(2);
   const quantities = (type: string) => [...host.querySelectorAll(".crafting-material__" + type)].map(cell => cell.textContent);
   expect(quantities("total")).toEqual(["18", "3"]);
@@ -154,6 +159,26 @@ it("updates a target instead of duplicating its recipe, and never totals bad inp
   expect(host.querySelector(".crafting-material__missing")?.textContent).toBe("14");
 });
 
+it("preserves valid sibling edits when removing an unfinished target", async () => {
+  const arrow = recipe("arrow"), dart = recipe("dart");
+  add(arrow, "3");
+  add(dart, "5");
+  const { host } = mount([arrow, dart]);
+  await vi.waitFor(() => expect(host.querySelector("table")).not.toBeNull());
+  const targets = host.querySelectorAll<HTMLInputElement>(".crafting-product__target");
+  enter(targets[0]!, "");
+  enter(targets[1]!, "13");
+  enter(host.querySelector(".crafting-material__stock")!, "7");
+  expect(host.querySelector(".crafting-material__missing")?.textContent).toBe("—");
+  expect(host.querySelector<HTMLButtonElement>(".crafting-list__copy")!.disabled).toBe(true);
+  expect(readList(autumn)?.products.map(item => item.target)).toEqual([3, 13]);
+  click(host, ".crafting-list__remove");
+  click(host, ".crafting-list__confirm");
+  expect(host.querySelector<HTMLInputElement>(".crafting-product__target")!.value).toBe("13");
+  expect(host.querySelector<HTMLInputElement>(".crafting-material__stock")!.value).toBe("7");
+  expect(host.querySelector(".crafting-material__missing")?.textContent).toBe("5");
+});
+
 it("focuses the crafting section after the saved page has been attached to the document", async () => {
   const arrow = recipe("arrow");
   add(arrow, "5");
@@ -168,14 +193,61 @@ it("keeps the list folded on a regular saved visit and preserves the player’s 
   const arrow = recipe("arrow");
   add(arrow, "5");
   history.replaceState(null, "", "/ui/?dataset=autumn-guide#/saved");
-  const { host } = mount([arrow]);
+  const saved = document.createElement("div");
+  document.body.append(saved);
+  saved.innerHTML = '<button class="saved-backup__summary">备份与导入</button><div class="saved-empty--initial"></div>';
+  const { host } = mount([arrow], [autumn], undefined, saved);
   await vi.waitFor(() => expect(host.querySelector(".crafting-list__refresh")).not.toBeNull());
   const panel = () => host.querySelector<HTMLDetailsElement>(".crafting-list-panel")!;
   expect(panel().open).toBe(false);
   panel().open = true;
+  host.querySelector<HTMLButtonElement>(".crafting-list__refresh")!.focus();
   click(host, ".crafting-list__refresh");
   await vi.waitFor(() => expect(host.querySelector(".crafting-product__target")).not.toBeNull());
   expect(panel().open).toBe(true);
+  expect(document.activeElement).toBe(host.querySelector(".crafting-list__title"));
+  click(host, ".crafting-list__clear");
+  click(host, ".crafting-list__confirm");
+  expect(host.hidden).toBe(true);
+  expect(document.activeElement).toBe(saved.querySelector(".saved-backup__summary"));
+});
+
+it("restores the open stock plan through missing recipes, only for that visit and library", async () => {
+  const arrow = recipe("arrow"), dart = recipe("dart", winter);
+  add(arrow, "10");
+  add(dart, "10", winter);
+  history.replaceState({ p10Navigation: 73 }, "", "/ui/?dataset=autumn-guide#/saved?section=crafting");
+  const recipes = [arrow, dart];
+  const { host, dispose } = mount(recipes, [autumn, winter]);
+  const opened = (panel: HTMLElement) => [...panel.querySelectorAll<HTMLDetailsElement>(".crafting-order")].map(row => row.open);
+  await vi.waitFor(() => expect(opened(host)).toEqual([false, false]));
+  const order = host.querySelector<HTMLDetailsElement>(".crafting-order")!;
+  order.open = true;
+  order.dispatchEvent(new Event("toggle"));
+  recipes.shift();
+  click(host, ".crafting-list__refresh");
+  await vi.waitFor(() => expect(host.textContent).toContain("当前无法核实"));
+  expect(opened(host)).toEqual([false]);
+  recipes.push(arrow);
+  click(host, ".crafting-list__refresh");
+  await vi.waitFor(() => expect(opened(host)).toEqual([true, false]));
+  dispose();
+  history.replaceState({ p10Navigation: 74 }, "");
+  const next = mount(recipes, [autumn, winter]);
+  await vi.waitFor(() => expect(opened(next.host)).toEqual([false, false]));
+});
+
+it("does not steal restored row focus from the saved page when the list mounts late", async () => {
+  const arrow = recipe("arrow");
+  add(arrow, "5");
+  history.replaceState(null, "", "/ui/?dataset=autumn-guide#/saved?section=crafting");
+  const row = document.createElement("button");
+  document.body.append(row);
+  row.focus();
+  const { host } = mount([arrow]);
+  await vi.waitFor(() => expect(host.querySelector(".crafting-product")).not.toBeNull());
+  expect(host.querySelector<HTMLDetailsElement>(".crafting-list-panel")!.open).toBe(true);
+  expect(document.activeElement).toBe(row);
 });
 
 it("stops when two individually safe material counts exceed the safe integer range together", async () => {
@@ -204,6 +276,33 @@ it("offers selectable text when copying is denied, and clears that text when sto
   expect(manual.hidden).toBe(true);
   expect(host.querySelector<HTMLButtonElement>(".crafting-list__copy")!.disabled).toBe(true);
   expect(host.querySelector(".crafting-list__status")?.textContent).toBe("材料已备齐");
+});
+
+it("does not steal focus for delayed clipboard denial or replace a newer successful copy", async () => {
+  let deny!: () => void;
+  const writeText = vi.fn(() => new Promise<void>((_, reject) => { deny = reject; }));
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  const arrow = recipe("arrow");
+  add(arrow, "10");
+  const { host } = mount([arrow]);
+  await vi.waitFor(() => expect(host.querySelector("table")).not.toBeNull());
+  const target = host.querySelector<HTMLInputElement>(".crafting-product__target")!;
+  const manual = host.querySelector("textarea")!;
+  const copy = host.querySelector<HTMLButtonElement>(".crafting-list__copy")!;
+  copy.focus();
+  copy.click();
+  target.focus();
+  deny();
+  await vi.waitFor(() => expect(manual.hidden).toBe(false));
+  expect(document.activeElement).toBe(target);
+  copy.click();
+  writeText.mockResolvedValueOnce(undefined);
+  copy.click();
+  await vi.waitFor(() => expect(host.querySelector(".crafting-list__status")?.textContent).toContain("已复制"));
+  deny();
+  await Promise.resolve();
+  expect(manual.hidden).toBe(true);
+  expect(host.querySelector(".crafting-list__status")?.textContent).toContain("已复制");
 });
 
 it("isolates selected libraries even for identical recipe names, versions and material slugs", async () => {
@@ -288,7 +387,11 @@ it("blocks totals during a mixed build and after missing, unrelated or incomplet
   await vi.waitFor(() => expect(host.textContent).toContain("当前无法核实"));
   expect(host.querySelector("table, .crafting-list__apply")).toBeNull();
   const second = host.querySelectorAll(".crafting-product")[1]!;
+  click(host, ".crafting-list__clear");
+  expect(host.querySelector(".crafting-list__heading .crafting-list__confirm")).not.toBeNull();
   click(second, ".crafting-list__remove");
+  expect(host.querySelectorAll(".crafting-list__confirm")).toHaveLength(1);
+  expect(host.querySelector(".crafting-list__heading .crafting-list__clear")).not.toBeNull();
   expect(second.querySelector(".crafting-list__cancel")).toBe(document.activeElement);
   document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   expect(second.querySelector(".crafting-list__confirm")).toBeNull();

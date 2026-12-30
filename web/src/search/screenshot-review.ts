@@ -5,6 +5,7 @@ import type { createIconLookup } from "./icon-lookup";
 import type { CropReview } from "./icon-query";
 import { verifiedCropItem, type IconSaveScope } from "./icon-saved";
 import { mountScreenshotRecipes } from "./screenshot-recipes";
+import { cropLabel } from "./screenshot-results";
 import { mountSelectedCrops, type Choice } from "./screenshot-selected";
 import { mountScreenshotSkills } from "./screenshot-skills";
 import { mountScreenshotTopics, type ScreenshotTopicsApi } from "./screenshot-topics";
@@ -15,9 +16,10 @@ export interface ScreenshotReviewScope extends IconSaveScope {
 }
 
 function options(select: HTMLSelectElement, choices: Choice[]) {
-  select.replaceChildren(...choices.map(({ key, label }) => {
-    const option = element("option", "", label);
-    option.value = key;
+  const single = new Set(choices.map(row => row.target.owner)).size < 2;
+  select.replaceChildren(...choices.map(choice => {
+    const option = element("option", "", single ? cropLabel(choice, choices) : choice.label);
+    option.value = choice.key;
     return option;
   }));
 }
@@ -35,18 +37,21 @@ export function mountScreenshotReview(
     active, valid, revisit, accepts: lookup?.choose.accepts,
     inspect: (choice, trigger) => lookup?.inspectCrops(choice.target, trigger, { current: () => valid(choice) }),
   });
-  const pair = element("div", "screenshot-review__pair");
+  const pair = element("details", "screenshot-relations");
   pair.hidden = true;
+  const two = element("summary", "", t("只查其中两项", "Check two picks"));
+  const controls = element("div", "screenshot-review__pair");
   const selected = element("select");
   selected.setAttribute("aria-label", t("两项反查的第一项", "First of two picks"));
   const other = element("select");
   other.setAttribute("aria-label", t("同库另一词条", "Another pick in this library"));
   const names = element("span");
   const shared = button("", undefined, "button button--secondary");
-  pair.append(names, selected, other, shared);
-  panel.append(pair);
+  controls.append(names, selected, other, shared);
+  pair.append(two, controls);
   const recipes = lookup && mountScreenshotRecipes(panel, lookup);
   const skills = lookup && mountScreenshotSkills(panel, lookup);
+  panel.append(pair);
   const topics = scope.topics && mountScreenshotTopics(panel, scope.topics);
   bar.append(panel);
 
@@ -62,7 +67,7 @@ export function mountScreenshotReview(
   shared.onclick = () => {
     const primary = find(selected.value);
     const partner = find(other.value);
-    if (!lookup || !primary || pair.hidden || shared.disabled || !partner) return;
+    if (!lookup || !primary || !pair.open || pair.hidden || shared.disabled || !partner) return;
     const current = () => selected.value === primary.key && valid(primary)
       && other.value === partner.key && valid(partner);
     lookup.inspectCrops(primary.target, shared, { other: partner.target, current });
@@ -80,13 +85,9 @@ export function mountScreenshotReview(
     options(other, partners);
     if (!primary || !partners.length) return;
     const type = primary.target.type;
-    selected.hidden = other.hidden = selected.options.length === 2;
-    names.hidden = !selected.hidden;
     if (selected.hidden) {
-      const partner = partners[0]!;
-      const sameName = primary.target.name === partner.target.name;
-      names.textContent = [primary, partner].map(({ pick, crop }) => sameName
-        ? pick.name + "（" + crop + "）" : pick.name).join(" + ");
+      const both = [primary, partners[0]!];
+      names.textContent = both.map(item => cropLabel(item, both)).join(" + ");
     }
     if (partners.length > 1) {
       const prompt = element("option", "", type === "material"
@@ -108,6 +109,10 @@ export function mountScreenshotReview(
       return true;
     });
     const starts = pairable.filter(item => partnersFor(item).length);
+    const direct = starts.length === 2;
+    pair.open = two.hidden = direct;
+    selected.hidden = other.hidden = direct;
+    names.hidden = !direct;
     options(selected, starts);
     if (starts.some(item => item.key === previous)) selected.value = previous;
     else if (starts.some(item => item.key === review.key)) selected.value = review.key;

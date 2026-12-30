@@ -1,6 +1,6 @@
 import { compareGroupForType } from "../compare-fields";
 import { compareSlotsHash, normalizeDatasetParam } from "../compare-state";
-import { button, element } from "../dom";
+import { button, statusElement } from "../dom";
 import { displayEntryNames, t } from "../i18n";
 import { resolveRoute } from "../router";
 import type { SavedItem, SavedLibrary, SavedRecord } from "../saved";
@@ -52,8 +52,8 @@ export function mountIconSave(dialog: HTMLDialogElement, bar: HTMLElement, revie
   const save = button(t("收藏已选词条", "Save picked entries"));
   save.classList.add("icon-crop-save");
   save.hidden = true;
-  const status = element("small");
-  status.setAttribute("role", "status");
+  const status = statusElement("small");
+  status.tabIndex = -1;
   status.hidden = true;
   if (library) bar.append(save, status);
   const compare = button("对比所选");
@@ -122,6 +122,7 @@ export function mountIconSave(dialog: HTMLDialogElement, bar: HTMLElement, revie
     status.textContent = !save.disabled ? t("收藏未完成，请重试。", "Could not save all picks. Try again.")
       : added ? t("已加入收藏", "Saved") : t("已在收藏中", "Already saved");
     status.hidden = false;
+    if (save.disabled) status.focus({ preventScroll: true });
   };
   return (kept: (key: string) => boolean) => {
     const next = new Map<string, CropPick>();

@@ -1,18 +1,23 @@
-import { element as node } from "../dom";
+import { button, element as node, preserveTriggerPosition, statusElement, textLink } from "../dom";
 import type { EntryIdentity, GuideLink } from "../api/types";
 import type { CheckedRecipe } from "../crafting-list-store";
 import { displayEntryNames, t } from "../i18n";
 import { entryHash } from "../router";
+import { onSearchInput } from "../search/interaction";
 import { batchTotals, ingredient, stillNeeded } from "./guide-recipes-math";
 import { recipeListButton } from "./guide-recipes-list";
 import "./guide-recipes.css";
 
-type Citation = (link: GuideLink) => HTMLDetailsElement;
+export type Citation = (link: GuideLink) => HTMLDetailsElement;
+export interface GuideListView { query: string; open: boolean; before?: boolean }
+export interface GuideReading {
+  list(read: () => GuideListView): GuideListView | undefined;
+  remember(): void;
+}
 
 function target(link: CheckedRecipe["rows"][number]["link"]): HTMLAnchorElement {
-  const anchor = node("a", "text-link guide-recipe__link", t(link.name_zh, link.name_en));
-  anchor.href = entryHash(link.entity_id) + ("direction" in link && link.direction === "incoming" ? "?anchor=section-guide-links" : "");
-  return anchor;
+  const hash = entryHash(link.entity_id) + ("direction" in link && link.direction === "incoming" ? "?anchor=section-guide-links" : "");
+  return textLink(hash, t(link.name_zh, link.name_en), "text-link guide-recipe__link");
 }
 
 function materialRow(body: HTMLTableSectionElement, row: CheckedRecipe["rows"][number]) {
@@ -61,11 +66,9 @@ export function recipeCalculator(checked: CheckedRecipe): HTMLElement {
   input.required = true;
   input.value = String(output);
   label.append(input);
-  const reset = node("button", "button button--quiet", t("重置为一批", "One batch"));
-  reset.type = "button";
+  const reset = button(t("重置为一批", "One batch"));
   toolbar.append(perBatch, label, reset);
-  const status = node("p", "guide-recipe__result");
-  status.setAttribute("role", "status");
+  const status = statusElement("p", "guide-recipe__result");
   const subtract = node("label", "guide-recipe__subtract");
   const toggle = node("input");
   toggle.type = "checkbox";
@@ -81,14 +84,14 @@ export function recipeCalculator(checked: CheckedRecipe): HTMLElement {
   const body = table.createTBody();
   const materials = rows.map(row => materialRow(body, row));
   const footer = node("div", "guide-recipe__footer");
-  const copy = node("button", "button button--quiet");
-  copy.type = "button";
-  const copied = node("small");
-  copied.setAttribute("role", "status");
+  const copy = button("");
+  const copied = statusElement("small");
   footer.append(copy, copied);
   const list = recipeListButton(checked, input, toggle, materials.map(material => material.amount));
   let checklist = "";
+  let revision = 0;
   const update = (): void => {
+    revision++;
     const plan = batchTotals(rows, input.value);
     input.setAttribute("aria-invalid", String(!plan));
     copy.textContent = toggle.checked ? t("复制缺料清单", "Copy missing items") : t("复制材料清单", "Copy ingredients");
@@ -151,13 +154,13 @@ export function recipeCalculator(checked: CheckedRecipe): HTMLElement {
     input.focus();
   };
   copy.onclick = async () => {
-    const value = checklist;
-    if (!value) return;
+    if (!checklist) return;
+    const version = ++revision;
     try {
-      await navigator.clipboard.writeText(value);
-      if (value === checklist) copied.textContent = t("材料清单已复制", "Ingredients copied");
+      await navigator.clipboard.writeText(checklist);
+      if (version === revision) copied.textContent = t("材料清单已复制", "Ingredients copied");
     } catch {
-      if (value === checklist) copied.textContent = t("请选中表格手动复制。", "Select the table to copy manually.");
+      if (version === revision) copied.textContent = t("请选中表格手动复制。", "Select the table to copy manually.");
     }
   };
   update();
@@ -186,7 +189,7 @@ function citations(links: GuideLink[], cite: Citation): HTMLDetailsElement[] {
   }).map(cite);
 }
 
-function reverseRecipes(entry: EntryIdentity, links: GuideLink[], title: string, cite: Citation): HTMLElement {
+function reverseRecipes(entry: EntryIdentity, links: GuideLink[], title: string, cite: Citation, reading: GuideReading): HTMLElement {
   const group = node("div", "guide-recipes__reverse");
   const groups = uniqueTargets(links);
   if (title) group.append(node("h3", "guide-recipes__heading", title));
@@ -215,11 +218,12 @@ function reverseRecipes(entry: EntryIdentity, links: GuideLink[], title: string,
   search.type = "search";
   search.placeholder = t("按成品名称筛选", "Filter by crafted item");
   search.setAttribute("aria-label", search.placeholder);
-  const count = node("small", "guide-recipes__count");
-  count.setAttribute("role", "status");
-  const more = node("button", "button button--quiet guide-recipes__more");
-  more.type = "button";
+  const count = statusElement("small", "guide-recipes__count");
+  const more = button("", undefined, "button button--quiet guide-recipes__more");
   let expanded = false;
+  const saved = reading.list(() => ({ query: search.value, open: expanded }));
+  search.value = saved?.query ?? "";
+  expanded = !!saved?.open;
   const refresh = (): void => {
     const query = search.value.trim().normalize("NFKC").toLowerCase();
     let matched = 0;
@@ -234,14 +238,16 @@ function reverseRecipes(entry: EntryIdentity, links: GuideLink[], title: string,
     more.setAttribute("aria-expanded", String(expanded));
     more.textContent = more.hidden ? "" : expanded ? t("收起列表", "Show fewer")
       : t("展开更多成品", "Show more items");
+    reading.remember();
   };
-  search.addEventListener("input", () => { expanded = false; refresh(); });
-  more.onclick = event => {
+  onSearchInput(search, () => { expanded = false; refresh(); });
+  more.onclick = () => {
+    const restore = expanded && preserveTriggerPosition(more);
     expanded = !expanded;
     refresh();
-    if (expanded && event.detail === 0) {
-      products.filter(({ row }) => !row.hidden)[limit]?.row.querySelector("a")?.focus();
-    }
+    if (expanded) products.filter(({ row }) => !row.hidden)[limit]?.row.querySelector("a")?.focus();
+    else if (restore) restore();
+    else more.scrollIntoView?.({ block: "center", behavior: "instant" });
   };
   refresh();
   group.append(search, count, list, more);
@@ -249,7 +255,7 @@ function reverseRecipes(entry: EntryIdentity, links: GuideLink[], title: string,
 }
 
 export function guideRecipes(
-  entry: EntryIdentity, links: GuideLink[], checked: CheckedRecipe | null, cite: Citation,
+  entry: EntryIdentity, links: GuideLink[], checked: CheckedRecipe | null, cite: Citation, reading: GuideReading,
 ): { title: string; content: HTMLElement } | null {
   if (!links.length) return null;
   const ingredients = links.filter(link => link.direction === "outgoing" && link.kind === "crafting_ingredient");
@@ -277,7 +283,7 @@ export function guideRecipes(
   }
   for (const [items, label] of [[products, t("制作用途", "Used to craft")], [unlocked, t("解锁配方", "Recipes unlocked")]] as const) {
     if (!items.length) continue;
-    content.append(reverseRecipes(entry, items, title ? label : "", cite));
+    content.append(reverseRecipes(entry, items, title ? label : "", cite, reading));
     if (!title) title = label;
   }
   return { title, content };

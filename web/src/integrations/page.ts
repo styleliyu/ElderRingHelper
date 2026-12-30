@@ -1,8 +1,10 @@
 import { ApiClientError, type ApiClient } from "../api/client";
 import type { AnswerResponse, AnsweringSettingsResponse, DatasetChoice, DiagnosticsResponse } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
+import { button as makeButton, statusElement } from "../dom";
 import { t } from "../i18n";
 import { DEFAULT_PREFERENCES, type BrowserPreferences } from "../settings/preferences";
+import { requiresAuthorization, sessionExpired } from "../settings/session";
 import { bindCitationLinks, type CitationContext } from "./citations";
 import { sourceLabel, sourceText } from "./evidence";
 import { localCatalog } from "./local-preview";
@@ -16,17 +18,9 @@ interface IntegrationsPageOptions {
   selected?: readonly string[];
   diagnostics?: Promise<DiagnosticsResponse>;
   openSettings?: () => void;
+  onSessionInvalidated?: () => void;
   preferences?: BrowserPreferences;
   subscribeSettings?: (listener: (state: AnsweringSettingsResponse) => void) => () => void;
-}
-
-interface AnsweringDiagnostics {
-  status?: "ready" | "disabled" | "unavailable" | string;
-}
-
-function answeringDiagnostics(response: DiagnosticsResponse): AnsweringDiagnostics {
-  const value = response.answering;
-  return value && typeof value === "object" ? value as AnsweringDiagnostics : {};
 }
 
 function answerConfidence(response: AnswerResponse, sources: Set<string>): string {
@@ -76,6 +70,11 @@ function appendMessage(
       });
       if (options.citations) bindCitationLinks(disclosure, rows, response, options.citations);
       disclosure.append(list);
+      disclosure.addEventListener("toggle", () => {
+        if (disclosure.open && disclosure.offsetTop + disclosure.offsetHeight > thread.scrollTop + thread.clientHeight) {
+          thread.scrollTop = disclosure.offsetTop;
+        }
+      });
       body.append(disclosure);
     }
   }
@@ -87,19 +86,13 @@ function appendMessage(
 function responseText(response: AnswerResponse): string {
   if (response.status === "ok" && response.answer?.trim()) return response.answer.trim();
   if (response.status === "no_evidence") {
-    return t(
-      "没有找到足够资料。请补充具体名称或地点再试。",
-      "Not enough evidence was found in the knowledge base to answer this question. Try a more specific name or location.",
-    );
+    return t("没有找到足够资料。请补充具体名称或地点再试。", "Not enough evidence. Try a specific name or place.");
   }
   if (response.status === "insufficient_evidence") {
-    return t(
-      "相关资料不足以确定答案。请补充细节再试。",
-      "Related passages were found, but evidence is insufficient for a reliable answer. Try asking more specifically.",
-    );
+    return t("相关资料不足，请补充细节再试。", "Related entries are inconclusive. Add more detail.");
   }
   if (response.status === "refused") return t("暂时无法回答这个问题。试试具体物品或地点。", "I can’t answer this question. Try asking about a specific item or place.");
-  if (response.status === "retrieval_error") return t("暂时查不到资料，请稍后重试或切换资料库。", "This library is temporarily unavailable. Try again later or switch libraries.");
+  if (response.status === "retrieval_error") return t("暂时查不到资料，请稍后重试或切换资料库。", "Try again later or switch libraries.");
   switch (response.error?.category) {
     case "provider_disabled":
       return t("问答尚未开启，请打开问答设置。", "Open Q&A Settings to turn on answers.");
@@ -111,24 +104,27 @@ function responseText(response: AnswerResponse): string {
     case "citation_unsupported":
     case "forged_citation":
     case "invalid_output":
-      return t("无法核对这次回答，请换个问法或直接查阅词条。", "This reply could not be verified. Rephrase your question or check the entries directly.");
+      return t("无法核对这次回答，请换个问法或查阅词条。", "Unverified reply. Rephrase or check the entries.");
     default:
       return t("暂时无法回答，请重试或先查本地资料。", "No reply is available right now. Try later or look up local entries.");
   }
+}
+
+function settingsAction(label: string, openSettings: () => void) {
+  const action = makeButton(label, openSettings, "button button--secondary");
+  action.setAttribute("aria-haspopup", "dialog");
+  action.setAttribute("aria-controls", "site-settings");
+  return action;
 }
 
 function configurationGuide(status: HTMLElement, openSettings: () => void, unavailable: boolean): HTMLElement {
   const guide = element("section", "chat-setup");
   const title = element("h2");
   title.append(status);
-  const action = element("button", "button button--secondary", t("打开设置", "Open Settings"));
-  action.type = "button";
-  action.setAttribute("aria-haspopup", "dialog");
-  action.setAttribute("aria-controls", "site-settings");
-  action.addEventListener("click", openSettings);
+  const action = settingsAction(t("打开设置", "Open Settings"), openSettings);
   guide.append(title, element("p", "muted", unavailable
-    ? t("请在设置中测试连接，或稍后重试。", "Check the connection in Q&A Settings or try again later.")
-    : t("请在本机设置中填写密钥并授权。请勿将密钥粘贴到问题或搜索框。", "To ask the guide, enter your key and grant permission in Settings. Keep keys out of questions and searches."),
+    ? t("请检查问答设置，或稍后重试。", "Check Q&A Settings or try again later.")
+    : t("在设置中填写密钥并授权。请勿将密钥粘贴到问题或搜索框。", "Enter your key and grant access in Settings. Keep keys out of questions and searches."),
   ), action);
   return guide;
 }
@@ -137,24 +133,21 @@ function renderChat(
   target: HTMLElement,
   response: DiagnosticsResponse,
   api: ApiClient,
-  controllers: Set<AbortController>,
   options: IntegrationsPageOptions,
 ): () => void {
-  const diagnostics = answeringDiagnostics(response);
+  const diagnostics = response.answering;
   const { datasetId } = api;
   const scope = questionScope(datasetId, options.activeChoice, options.selected);
   let citations = new AbortController();
-  let ready = diagnostics.status === "ready";
+  let ready = diagnostics?.status === "ready" && !sessionExpired(diagnostics.session_status);
+  let cancelQuestion: ((retry?: boolean) => void) | undefined;
   const shell = element("div", "chat-page");
 
   const heading = element("section", "chat-heading");
-  const status = element("span", "integration-status");
-  status.setAttribute("role", "status");
+  const status = statusElement("span", "integration-status");
   const headingActions = element("div", "chat-heading__actions");
-  const settingsButton = element("button", "button button--secondary", t("问答设置", "Q&A Settings"));
-  settingsButton.type = "button";
-  settingsButton.setAttribute("aria-haspopup", "dialog");
-  settingsButton.setAttribute("aria-controls", "site-settings");
+  const openSettings = (): void => options.openSettings?.();
+  const settingsButton = settingsAction(t("问答设置", "Q&A Settings"), openSettings);
   headingActions.append(settingsButton);
   heading.append(scopeBanner(scope), headingActions);
 
@@ -164,8 +157,8 @@ function renderChat(
   thread.setAttribute("aria-label", t(`${scope.name} 问答记录`, `${scope.name} conversation`));
   thread.tabIndex = 0;
   const welcome = (): string => ready
-    ? t("想了解哪件装备、哪位人物或哪个地点？", "Ask about weapons, characters or places. Expand the sources below a reply to read the evidence.")
-    : t("可以直接查本地图鉴。", "Search the local catalog now, or turn on Q&A to ask a question.");
+    ? t("想了解哪件装备、哪位人物或哪个地点？", "Ask about weapons, characters or places.")
+    : t("可以直接查本地图鉴。", "Search the local catalog anytime.");
   appendMessage(thread, "assistant", welcome()).hidden = !ready;
 
   const form = element("form", "chat-composer");
@@ -184,14 +177,15 @@ function renderChat(
   const updateShortcutHint = (): void => {
     const enter = (options.preferences?.value ?? DEFAULT_PREFERENCES).sendShortcut === "enter";
     textarea.setAttribute("aria-keyshortcuts", enter ? "Enter" : "Control+Enter Meta+Enter");
-    shortcutHint.textContent = enter
-      ? t("Enter 发送 · Shift + Enter 换行", "Enter to send · Shift + Enter for newline")
-      : t("Ctrl / ⌘ + Enter 发送 · Enter 换行", "Ctrl / ⌘ + Enter to send · Enter for newline");
+    shortcutHint.replaceChildren(
+      element("span", undefined, enter ? t("Enter 发送", "Enter to send") : t("Ctrl / ⌘ + Enter 发送", "Ctrl / ⌘ + Enter to send")),
+      " ",
+      element("span", undefined, enter ? t("Shift + Enter 换行", "Shift + Enter for newline") : t("Enter 换行", "Enter for newline")),
+    );
   };
   updateShortcutHint();
   const unsubscribePreferences = options.preferences?.subscribe(updateShortcutHint);
-  const reset = element("button", "button button--secondary", t("清空对话", "Clear Chat"));
-  reset.type = "button";
+  const reset = makeButton(t("清空对话", "Clear Chat"), undefined, "button button--secondary");
   reset.hidden = true;
   headingActions.append(reset);
   const submit = element("button", "button button--primary", t("发送", "Send"));
@@ -213,7 +207,6 @@ function renderChat(
   shell.append(heading, workbench);
 
   let guide: HTMLElement | null = null;
-  const openSettings = (): void => options.openSettings?.();
 
   const syncReady = (unavailable = false): void => {
     shell.classList.toggle("chat-page--unconfigured", !ready);
@@ -221,11 +214,12 @@ function renderChat(
       ? t("图鉴问答暂不可用", "Q&A unavailable") : t("图鉴问答未开启", "Q&A is off");
     status.dataset.available = String(ready);
     settingsButton.hidden = !ready;
-    thread.hidden = !ready && reset.hidden;
+    headingActions.hidden = !ready && reset.hidden;
+    thread.hidden = !ready && !thread.querySelector("[data-role=user]");
     catalog.lookup.classList.toggle("button--primary", !ready);
     catalog.lookup.classList.toggle("button--secondary", ready);
     form.hidden = !ready;
-    textarea.disabled = !ready || controllers.size > 0;
+    textarea.disabled = !ready || !!cancelQuestion;
     updateSend();
     guide?.remove();
     if (ready) {
@@ -237,24 +231,24 @@ function renderChat(
       workbench.append(conversation);
     }
   };
-  syncReady(diagnostics.status === "unavailable");
+  syncReady(diagnostics?.status === "unavailable");
   const unsubscribeSettings = options.subscribeSettings?.(next => {
-    if (ready === next.configured || api.datasetId !== datasetId) return;
+    const changed = ready !== next.configured;
+    if (api.datasetId !== datasetId || !changed && !cancelQuestion) return;
     ready = next.configured;
+    cancelQuestion?.(true);
     syncReady();
-    appendMessage(thread, "assistant", ready
+    if (changed) appendMessage(thread, "assistant", ready
       ? t("已开启问答，现在可以提问。", "Q&A is on. Ask a question whenever you’re ready.")
       : t("问答已停用，仍可查本地图鉴。", "Q&A is off. Local catalog search is still available."));
   });
-  settingsButton.addEventListener("click", openSettings);
 
   reset.addEventListener("click", () => {
     citations.abort();
     citations = new AbortController();
-    for (const controller of controllers) controller.abort();
-    controllers.clear();
+    cancelQuestion?.();
     thread.replaceChildren();
-    thread.hidden = !ready;
+    headingActions.hidden = thread.hidden = !ready;
     appendMessage(thread, "assistant", welcome()).hidden = !ready;
     textarea.value = "";
     catalog.clear();
@@ -264,6 +258,13 @@ function renderChat(
     if (ready) textarea.focus();
     else guide?.querySelector("button")?.focus();
   });
+
+  const requireSettings = () => {
+    ready = false;
+    options.onSessionInvalidated?.();
+    syncReady();
+    if (document.activeElement === document.body) guide?.querySelector("button")?.focus();
+  };
 
   const submitQuestion = async (): Promise<void> => {
     const draft = textarea.value;
@@ -278,14 +279,25 @@ function renderChat(
     reset.hidden = false;
     textarea.disabled = true;
     submit.disabled = true;
-    appendMessage(thread, "user", question);
-    const pending = appendMessage(thread, "assistant", t("正在查阅资料…", "Searching evidence and drafting answer…"), { pending: true });
+    const asked = appendMessage(thread, "user", question);
+    const pending = appendMessage(thread, "assistant", t("正在查阅资料…", "Checking sources…"), { pending: true });
     const controller = new AbortController();
-    controllers.add(controller);
+    cancelQuestion = retry => {
+      controller.abort();
+      pending.remove();
+      if (retry) {
+        asked.remove();
+        restoreDraft();
+      }
+      cancelQuestion = undefined;
+    };
     try {
       const answer = await api.answer({ query: question }, controller.signal);
       if (controller.signal.aborted || api.datasetId !== datasetId) return;
-      if (answer.status === "retrieval_error" || answer.status === "provider_error" && answer.error?.retryable) {
+      if (answer.status === "provider_error" && answer.error?.category === "provider_disabled") {
+        restoreDraft();
+        requireSettings();
+      } else if (answer.status === "retrieval_error" || answer.status === "provider_error" && answer.error?.retryable) {
         restoreDraft();
       }
       appendMessage(thread, "assistant", responseText(answer), {
@@ -295,6 +307,7 @@ function renderChat(
     } catch (error) {
       if (!controller.signal.aborted && api.datasetId === datasetId) {
         restoreDraft();
+        if (error instanceof ApiClientError && requiresAuthorization(error.code)) requireSettings();
         appendMessage(
           thread,
           "assistant",
@@ -303,7 +316,8 @@ function renderChat(
       }
     } finally {
       pending.remove();
-      if (controllers.delete(controller) && !controllers.size) {
+      if (!controller.signal.aborted) {
+        cancelQuestion = undefined;
         textarea.disabled = !ready || api.datasetId !== datasetId;
         updateSend();
         if (!textarea.disabled && (document.activeElement === document.body || form.contains(document.activeElement))) {
@@ -329,6 +343,7 @@ function renderChat(
 
   target.replaceChildren(shell);
   return () => {
+    cancelQuestion?.();
     catalog.dispose();
     citations.abort();
     unsubscribeSettings?.();
@@ -337,15 +352,12 @@ function renderChat(
 }
 
 export function mountIntegrationsPage(container: HTMLElement, options: IntegrationsPageOptions): () => void {
-  let disposed = false;
   const { datasetId } = options.api;
-  const diagnosticsController = new AbortController();
-  const answerControllers = new Set<AbortController>();
+  const controller = new AbortController();
   let disposeChat: (() => void) | null = null;
   const workspace = element("div", "integrations-page");
   workspace.setAttribute("aria-busy", "true");
-  const loading = element("p", "muted", t("正在加载问答…", "Loading Q&A…"));
-  loading.setAttribute("role", "status");
+  const loading = statusElement("p", "muted", t("正在加载问答…", "Loading Q&A…"));
   workspace.append(loading);
   container.append(workspace);
 
@@ -358,18 +370,18 @@ export function mountIntegrationsPage(container: HTMLElement, options: Integrati
       catalog.panel,
     );
   };
-  void (options.diagnostics ?? options.api.diagnostics(diagnosticsController.signal)).then(
+  void (options.diagnostics ?? options.api.diagnostics(controller.signal)).then(
     (response) => {
-      if (disposed) return;
+      if (controller.signal.aborted) return;
       workspace.setAttribute("aria-busy", "false");
       if (options.api.datasetId !== datasetId) {
         showUnavailable(t("资料库已切换，请重新打开问答。", "The active library changed. Reopen Q&A to continue."));
         return;
       }
-      disposeChat = renderChat(workspace, response, options.api, answerControllers, options);
+      disposeChat = renderChat(workspace, response, options.api, options);
     },
     (error: unknown) => {
-      if (disposed) return;
+      if (controller.signal.aborted) return;
       workspace.setAttribute("aria-busy", "false");
       const message = error instanceof ApiClientError
         ? error.message
@@ -379,10 +391,7 @@ export function mountIntegrationsPage(container: HTMLElement, options: Integrati
   );
 
   return () => {
-    disposed = true;
+    controller.abort();
     disposeChat?.();
-    diagnosticsController.abort();
-    for (const controller of answerControllers) controller.abort();
-    answerControllers.clear();
   };
 }

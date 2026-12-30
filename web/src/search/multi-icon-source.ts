@@ -76,7 +76,10 @@ function match(source: EntrySource, image: EntryImage | null | undefined, path: 
 }
 
 export function displayedIcon(trigger: HTMLButtonElement, options: { api: LookupApi }, source: EntrySource) {
-  const img = trigger.closest(".entry-picture")?.querySelector<HTMLImageElement>(".entry-picture__zoom > img");
+  const displayed = () => (trigger.closest(".entry-picture")
+    ?? trigger.closest(".entry-heading")?.querySelector(":scope > .entry-picture"))
+    ?.querySelector<HTMLImageElement>(".entry-picture__zoom > img");
+  const img = displayed();
   const path = img?.getAttribute("src") ?? "";
   const media = match(source, source.image, path);
   if (!img || !media) throw new Error();
@@ -86,7 +89,7 @@ export function displayedIcon(trigger: HTMLButtonElement, options: { api: Lookup
     const { route } = resolveRoute(location.hash);
     return options.api.datasetId === owner && (route.kind !== "entry" || route.entityId === id)
       && trigger.isConnected && img.isConnected && !img.hidden && !img.srcset
-      && img.closest(".entry-picture") === trigger.closest(".entry-picture")
+      && displayed() === img
       && img.getAttribute("src") === path && img.src === location.origin + path
       && (!img.currentSrc || img.currentSrc === img.src);
   };

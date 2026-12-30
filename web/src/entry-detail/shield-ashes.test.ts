@@ -2,6 +2,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { ApiClient } from "../api/client";
 import { fixtureEntryDetail } from "../api/fixtures";
 import type { SkillRecord } from "../api/types";
+import { shieldAshField } from "../compare-workshop";
 import { mountShieldAshes } from "./shield-ashes";
 
 const id = "er:weapon:30030000";
@@ -35,9 +36,60 @@ function shield(level: number) {
   return { detail, response };
 }
 
+it("对比页先放置战灰选框，单侧重试结束时不抢走另一侧的焦点", async () => {
+  const { detail, response } = shield(12);
+  const api = new ApiClient();
+  vi.spyOn(api, "localReader").mockReturnValue(api);
+  vi.spyOn(api, "shieldAshes").mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(response);
+  const controller = new AbortController();
+  const other = document.createElement("button");
+  const slot = { id, dataset: "eldenring", type: "shield", upgrade: 12 };
+  const book = { id: "eldenring", label: "原版", available: true, version: "1.17.1",
+    capabilities: { detail: true, entry_links: true, weapon_matrix: true } };
+  const update = vi.fn();
+  const field = shieldAshField(0, slot, detail, book, api, controller.signal, update)!;
+  document.body.append(field, other);
+  onTestFinished(() => { controller.abort(); field.remove(); other.remove(); });
+  expect(field.querySelector("select")?.disabled).toBe(true);
+  await vi.waitFor(() => expect(field.querySelector("button")?.textContent).toContain("重试"));
+  field.querySelector("button")!.click();
+  other.focus();
+  await vi.waitFor(() => expect(field.querySelector("select")?.disabled).toBe(false));
+  const select = field.querySelector("select")!;
+  expect(document.activeElement).toBe(other);
+  expect(select.options).toHaveLength(2);
+  select.value = ash.id;
+  select.dispatchEvent(new Event("change"));
+  expect(update).toHaveBeenCalledWith("left-ash");
+  expect(slot).toMatchObject({ setup: { ash: ash.id } });
+});
+
+it("战灰列表读取失败时说明重试内容，保留自带战技并在重试后恢复键盘焦点", async () => {
+  const panel = document.createElement("details");
+  panel.innerHTML = '<summary>调整配置</summary><div class="stat-toolbar"></div>';
+  panel.open = true;
+  document.body.append(panel);
+  const abort = new AbortController();
+  onTestFinished(() => { abort.abort(); panel.remove(); });
+  const api = new ApiClient();
+  vi.spyOn(api, "localReader").mockReturnValue(api);
+  const { detail, response } = shield(0);
+  vi.spyOn(api, "shieldAshes").mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(response);
+  const controller = mountShieldAshes(panel, { api, detail, signal: abort.signal, linksAvailable: Promise.resolve(true) });
+  await vi.waitFor(() => expect(panel.querySelector(".shield-ashes__notice")?.textContent).toContain("战灰列表读取失败"));
+  expect(controller.read()?.ash).toBe("");
+  const retry = panel.querySelector("button")!;
+  expect(retry.textContent).toBe("重试");
+  retry.focus();
+  retry.click();
+  await vi.waitFor(() => expect(panel.querySelector(".ash-picker")).toBeTruthy());
+  expect(document.activeElement).toBe(panel.querySelector("summary"));
+  expect(panel.querySelector(".shield-ashes__notice")).toBeNull();
+});
+
 it("连续强化时保留盾牌战灰行，核对完毕前禁止带入配装并忽略迟到的旧结果", async () => {
   const panel = document.createElement("div");
-  panel.innerHTML = '<span class="workshop-ash"></span><div class="stat-toolbar"></div>';
+  panel.innerHTML = '<span class="workshop-ash"></span><div class="stat-toolbar"><button class="stat-reference-toggle"></button></div>';
   document.body.append(panel);
   const abort = new AbortController();
   onTestFinished(() => { abort.abort(); panel.remove(); });
@@ -51,9 +103,11 @@ it("连续强化时保留盾牌战灰行，核对完毕前禁止带入配装并�
   const controller = mountShieldAshes(panel, { api, detail, signal: abort.signal, linksAvailable: Promise.resolve(true) });
   await vi.waitFor(() => expect(controller.read()?.level).toBe(0));
   const area = panel.querySelector<HTMLElement>(".shield-ashes")!;
+  const pin = panel.querySelector<HTMLButtonElement>(".stat-reference-toggle")!;
   area.querySelector<HTMLButtonElement>('.ash-option[value="er:gem:300"]')!.click();
   const resume = controller.suspend();
   expect(area.inert).toBe(true);
+  expect(pin.inert).toBe(true);
   expect(controller.read()).toBeUndefined();
   expect(controller.share()).toBeUndefined();
   const first = controller.update(shield(1).detail);
@@ -69,6 +123,7 @@ it("连续强化时保留盾牌战灰行，核对完毕前禁止带入配装并�
   expect(read).toHaveBeenCalledTimes(3);
   expect(read.mock.calls[1]?.[3]?.aborted).toBe(true);
   expect(area.inert).toBe(false);
+  expect(pin.inert).toBe(false);
   expect(area.hasAttribute("aria-busy")).toBe(false);
   expect(controller.read()).toMatchObject({ level: 2, ash: ash.id });
   expect(area.querySelector("summary")?.textContent).toBe("格挡");

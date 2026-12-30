@@ -56,6 +56,16 @@ it("refines a similar icon by text alone and cancels back to cached results with
   const input = dialog.querySelector<HTMLInputElement>(".icon-query input")!;
   try {
     await vi.waitFor(() => expect(dialog.textContent).toContain("匕首"));
+    const apply = dialog.querySelector<HTMLButtonElement>(".icon-refine button")!;
+    input.dispatchEvent(new CompositionEvent("compositionstart"));
+    input.value = "bisi";
+    input.dispatchEvent(new InputEvent("input", { isComposing: true }));
+    expect(apply.disabled).toBe(true);
+    input.value = "匕首";
+    input.dispatchEvent(new InputEvent("input", { isComposing: true }));
+    input.dispatchEvent(new CompositionEvent("compositionend"));
+    expect(apply.disabled).toBe(false);
+    expect(search).toHaveBeenCalledOnce();
     input.value = "  only in this dialog  ";
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true }));
     expect(search).toHaveBeenCalledOnce();
@@ -105,6 +115,28 @@ it("waits for confirmation when clearing a similar-icon query with no original r
     dialog.querySelector<HTMLButtonElement>("[role=status] button")!.click();
     expect(search).toHaveBeenCalledTimes(3);
     expect(search.mock.calls[2]?.[0]).toEqual({ entity_id: "one" });
+  } finally {
+    dialog.dispatchEvent(new Event("close"));
+    trigger.remove();
+  }
+});
+
+it("keeps focus in a similar-icon dialog when a successful retry removes its button", async () => {
+  const search = vi.fn().mockRejectedValueOnce(new Error()).mockResolvedValueOnce({ dataset_id: "eldenring", cards: [] });
+  const trigger = iconSearchButton(search, "eldenring", () => ({ entity_id: "one" }), true);
+  document.body.append(trigger);
+  trigger.click();
+  const dialog = trigger.nextElementSibling as HTMLDialogElement;
+  try {
+    await vi.waitFor(() => expect(dialog.querySelector("[role=status] button")).not.toBeNull());
+    const retry = dialog.querySelector<HTMLButtonElement>("[role=status] button")!;
+    retry.focus();
+    retry.click();
+    await vi.waitFor(() => expect(dialog.querySelector("section")?.getAttribute("aria-busy")).toBe("false"));
+    expect(retry.isConnected).toBe(false);
+    expect(document.activeElement).toBe(dialog.querySelector(".icon-refine summary"));
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(search.mock.calls[1]![0]).toEqual({ entity_id: "one" });
   } finally {
     dialog.dispatchEvent(new Event("close"));
     trigger.remove();
@@ -320,7 +352,9 @@ describe("upload dialog lifetime", () => {
         expect(button).not.toBeNull();
         return button!;
       });
+      retry.focus();
       drop(dialog);
+      expect(document.activeElement).toBe(picker);
       retry.click();
       expect(view.search).toHaveBeenCalledOnce();
     } finally { view.remove(); }

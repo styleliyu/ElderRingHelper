@@ -1,13 +1,16 @@
 import type { DetailSourceReference, EntryDetailResponse, ModItem } from "./api/types";
 import { datasetIds } from "./dataset-selection";
-import { formatRegionAndLocation, isActionableAcquisitionRecord } from "./entry-detail/acquisition-view";
+import {
+  acquisitionPlaceParts, collectRoutes, extractReadableConditions, formatRegionAndLocation, methodLabel, regionName, trackerClue,
+} from "./entry-detail/acquisition-view";
+import { questStageAnchor } from "./entry-detail/quest-text";
+import { records } from "./entry-detail/section-data";
 import { appendGuideSources } from "./entry-detail/source-links";
-import { ACQUISITION_LABELS_EN, t } from "./i18n";
+import { t } from "./i18n";
 import { entryHash, selectionHref } from "./router";
 import { field, heading } from "./saved-checklist";
 import type { SavedDatasets } from "./saved-context";
 import type { RouteApi, RouteTarget } from "./saved-routes";
-import { LABELS } from "./search/catalog";
 
 type Source = Pick<DetailSourceReference, "url" | "revision"> & { locator?: string };
 type Evidence = { routes: string[]; sources: string[] };
@@ -18,8 +21,8 @@ function validId(id: unknown): id is string {
     && !id.includes("..") && !!field(id);
 }
 
-function entryLink(owner: string, owners: string[], id: string, label: string): string {
-  const hash = entryHash(id);
+function entryLink(owner: string, owners: string[], id: string, label: string, anchor = ""): string {
+  const hash = entryHash(id) + (anchor ? "?anchor=" + encodeURIComponent(anchor) : "");
   const href = selectionHref(owner, owners, hash);
   // The exported link is portable between local service ports. Discard the browser's private path and origin.
   const query = new URLSearchParams(href.slice(window.location.pathname.length, -hash.length));
@@ -37,11 +40,6 @@ function credits(sources: Source[]): string[] {
   return [...new Set(labels.filter(Boolean))];
 }
 
-function method(key: unknown): string {
-  return typeof key === "string" && Object.hasOwn(LABELS, key) && Object.hasOwn(ACQUISITION_LABELS_EN, key)
-    ? field(t(LABELS[key]!, ACQUISITION_LABELS_EN[key]!)) : "";
-}
-
 function guide(item: ModItem): Evidence {
   const routes = new Set<string>();
   const pairs = [[item.summary_zh, item.summary_en], ...item.facts.map(fact => [fact.value_zh, fact.value_en])];
@@ -49,7 +47,7 @@ function guide(item: ModItem): Evidence {
     if (record.method !== item.acquisition_types?.[index] || !record.evidence_zh || !record.evidence_en) continue;
     if (!pairs.some(([zh, en]) => zh?.includes(record.evidence_zh) && en?.includes(record.evidence_en))) continue;
     const evidence = field(t(record.evidence_zh, record.evidence_en));
-    if (evidence) routes.add([method(record.method), evidence].filter(Boolean).join(" · "));
+    if (evidence) routes.add(methodLabel(record.method) + " · " + evidence);
   }
   if (!routes.size) {
     for (const fact of item.facts) {
@@ -65,36 +63,27 @@ function text(value: unknown): string {
   return typeof value === "string" && !/^(?:unknown|unmapped|未核验|er:.*)$/i.test(value.trim()) ? field(value) : "";
 }
 
-function conditions(input: unknown): string[] {
-  const values = Array.isArray(input) ? input : [input];
-  return values.map(value => {
-    if (!value || typeof value !== "object") return text(value);
-    if (value.mapping_status === "unmapped") return "";
-    return text(t(value.summary_zh, value.summary_en)) || text(value.summary);
-  }).filter(Boolean);
-}
-
 function evidence(detail: EntryDetailResponse, owner: string, owners: string[]): Evidence {
   if (detail.mod_item) return guide(detail.mod_item);
   const routes = new Set<string>();
   const sources: Source[] = [];
   for (const section of detail.sections) {
     if (section.kind !== "acquisition" || !["available", "partial"].includes(section.availability)) continue;
-    const records = section.data?.records;
-    if (!Array.isArray(records)) continue;
     sources.push(...section.source_refs);
-    for (const record of records) {
-      if (!record || typeof record !== "object" || !isActionableAcquisitionRecord(record)) continue;
-      const region = text(t(record.region_zh, record.region)) || text(record.region) || text(record.region_zh);
-      const place = text(t(record.location_zh, record.location)) || text(record.location) || text(record.location_zh);
-      const location = formatRegionAndLocation(region, place);
+    for (const { item: record, refs, pendingMenu } of collectRoutes(records(section.data?.records), owner)) {
+      if (pendingMenu) continue;
+      const clue = trackerClue(record);
+      const location = clue ? text(clue)
+        : formatRegionAndLocation(text(regionName(record)), text(acquisitionPlaceParts(record).place));
+      const stage = record.earliest_stage;
+      const step = validId(stage) && /^er:quest:[^:]+:stage:s(\d+)$/.exec(stage)?.[1];
+      const label = step ? t(`查看支线第 ${step} 步`, `View quest step ${step}`) : t("关联词条", "Related entry");
       const actor = validId(record.source_entity_id)
-        ? entryLink(owner, owners, record.source_entity_id, t("关联词条", "Related entry")) : "";
-      const parts = [method(record.acquisition_type), location, text(record.earliest_stage), actor,
-        ...conditions(record.prerequisites), ...conditions(record.requirements)];
-      const route = parts.filter(Boolean).join(" · ");
-      if (route) routes.add(route);
-      if (Array.isArray(record.source_refs)) sources.push(...record.source_refs);
+        ? entryLink(owner, owners, record.source_entity_id, label, step ? questStageAnchor(stage) : "") : "";
+      const method = clue ? t("支线获取线索", "Quest clues") : methodLabel(String(record.acquisition_type), record);
+      const conditions = [record.prerequisites, record.requirements].flatMap(extractReadableConditions);
+      routes.add([method, location, text(stage), actor, ...conditions.map(item => text(item.text))].filter(Boolean).join(" · "));
+      sources.push(...refs);
     }
   }
   return { routes: [...routes], sources: credits(sources) };

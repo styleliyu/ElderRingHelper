@@ -51,7 +51,7 @@
   text-align: start;
   padding: 0 .5rem;
 }
-.boss-resistances__list .boss-low { width: 31%; padding-left: var(--page-gap); }
+.boss-resistances__list .boss-low { width: 31%; padding-left: 1rem; }
 .boss-resistances__list > thead th:nth-child(3), .boss-resistances__row > td.boss-resistances__value {
   width: 17%;
   text-align: end;
@@ -74,6 +74,7 @@
 .boss-resistances__label { display: flex; align-items: center; gap: .5rem; }
 .boss-resistances__name {
   flex: 1;
+  min-height: 2.75rem;
   padding-block: .75rem;
   font-weight: 500;
   line-height: 1.55;
@@ -81,6 +82,7 @@
   overflow-wrap: anywhere;
 }
 .boss-resistances__name:hover { text-decoration: underline; text-underline-offset: .22em; }
+.boss-resistances__name small { display: inline-block; }
 .boss-resistances small, .boss-resistances__toggle { color: var(--color-muted); font-size: .86rem; font-weight: 400; }
 .boss-resistances__toggle::after {
   content: "";
@@ -89,12 +91,12 @@
   height: .43rem;
   border: solid currentColor;
   border-width: 0 1px 1px 0;
-  margin-left: .55rem;
+  margin-inline: .55rem .2rem;
   transform: translateY(-.2rem) rotate(45deg);
 }
 .boss-resistances__toggle[aria-expanded=true]::after { transform: rotate(225deg); }
 .boss-resistances__list td[colspan] { padding: 0; }
-.boss-matchup, .boss-resistances__row, .boss-resistances__row :is(select,button,a) {
+.boss-matchup, .boss-resistances__row, .boss-resistances__list :is(select,button,a) {
   scroll-margin-top: calc(var(--atlas-header-height) + 3rem);
 }
 .boss-forms {
@@ -106,7 +108,8 @@
   line-height: 1.55;
 }
 .boss-forms table { table-layout: fixed; }
-.boss-forms__scroll { overflow-x: auto; overscroll-behavior-inline: contain; }
+.boss-forms__scroll { overflow-x: auto; overscroll-behavior-inline: contain; scroll-padding-inline-start: 7.5rem; }
+.boss-forms__scroll table { min-width: calc(7rem * (var(--records) + 1)); }
 .boss-forms__scroll th:first-child { position: sticky; left: 0; background: var(--color-surface-raised); }
 .boss-forms__weapons, .boss-forms__common {
   display: flex;
@@ -114,6 +117,8 @@
   gap: .25rem 1rem;
   margin: 0 0 .75rem;
 }
+.boss-forms__weapons { align-items: center; }
+.boss-forms__weapons > a { min-height: 2.75rem; }
 .boss-forms :is(strong,.boss-forms__selected th) { color: var(--color-accent-strong); }
 .boss-forms :is(caption, th:first-child) { text-align: start; color: var(--color-muted); }
 .boss-forms :is(th,td) {
@@ -125,8 +130,16 @@
 .boss-forms th:first-child { width: min(7.5rem,26%); }
 .boss-forms small { display: block; }
 .boss-forms a { white-space: normal; }
+.boss-forms th a { text-wrap: balance; }
 .boss-forms .boss-forms__selected td { font-weight: 600; }
 
+@media (min-height: 30rem) {
+  .boss-matchup thead {
+    position: sticky;
+    top: var(--atlas-header-height);
+    background: var(--color-surface-raised);
+  }
+}
 @media (min-width: 68rem) {
   .boss-resistances:has(.boss-matchup[open]) {
     grid-template-columns: minmax(0,1.35fr) minmax(0,1fr);
@@ -144,17 +157,16 @@
     border-left: 1px solid var(--color-line);
   }
   .boss-resistances:has(.boss-matchup[open]) > :is(.boss-results,p) { grid-column: 1; }
+  .boss-matchup thead { top: 0; }
 }
-@container (max-width: 52rem) {
+@container (max-width: 42rem) {
   .boss-low { display: none; }
 }
 @container (max-width: 37rem) {
-  .boss-resistances__name small { display: inline-block; }
   .boss-resistances__filters { grid-template-columns: 1fr 1.15fr; }
-  .boss-resistances__filters input { grid-column: span 2; }
+  .boss-resistances__filters input { grid-column: 1 / -1; }
   .boss-resistances__label { display: grid; gap: 0; justify-items: start; }
   .boss-resistances__name { padding-bottom: .1rem; }
-  .boss-resistances__toggle { min-height: 2.25rem; }
   .boss-forms__common { display: grid; }
 }
 @container (max-width: 30rem) {
@@ -164,5 +176,14 @@
   }
   .boss-resistances__list .boss-matchup__cell { width: 3.5rem; }
   .boss-resistances__list > thead, .boss-matchup__cell > * { font-size: .82rem; }
-  .boss-forms__scroll th:first-child { width: 5.5rem; }
+  .boss-forms__scroll th:first-child { width: 6.1rem; }
+  .boss-forms__scroll { scroll-padding-inline-start: 6.1rem; scroll-snap-type: x proximity; }
+  .boss-forms__scroll th + th { scroll-snap-align: start; }
+}
+@container (max-width: 26rem) {
+  .boss-forms__scroll table { min-width: calc(6.1rem + var(--records) * (100% - 6.1rem) / var(--columns, 2)); }
+}
+@container (max-width: 19rem) {
+  .boss-resistances__filters { grid-template-columns: minmax(0, 1fr); }
+  .boss-forms__scroll { --columns: 1; }
 }

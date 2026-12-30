@@ -11,6 +11,26 @@ export interface QuestPosition {
   stage: string | null;
   focusId: string | null;
   scrollY: number;
+  panels?: ReturnType<typeof questPanels>;
+}
+
+// Itineraries and cross-quest links arrive after the step text and can be absent.
+const panels = (root: HTMLElement) =>
+  [...root.querySelectorAll<HTMLDetailsElement>("details:not(.quest-itinerary,.quest-crossings)")];
+
+export function questPanels(root: HTMLElement) {
+  return {
+    notes: root.querySelector<HTMLInputElement>(".quest-notes-toggle")?.checked,
+    open: panels(root).map(panel => panel.open),
+    stops: [...root.querySelectorAll(".quest-itinerary[open] > summary")].map(item => item.id),
+  };
+}
+
+export function restoreQuestStops(root: HTMLElement, saved?: QuestPosition["panels"]) {
+  if (!Array.isArray(saved?.stops) || !saved.stops.length) return;
+  for (const panel of root.querySelectorAll<HTMLDetailsElement>(".quest-itinerary")) {
+    if (saved.stops.includes(panel.querySelector("summary")!.id)) panel.open = true;
+  }
 }
 
 export function activateQuestStage(stage: HTMLElement): void {
@@ -61,6 +81,12 @@ export function restoreQuestPosition(container: HTMLElement, response: EntryDeta
   disclosure.open = position.open;
   let focus: HTMLElement | undefined;
   if (position.open) {
+    const saved = position.panels;
+    const current = panels(disclosure);
+    if (Array.isArray(saved?.open) && current.length === saved.open.length) {
+      current.forEach((panel, i) => { panel.open = saved.open[i] === true; });
+    }
+    restoreQuestStops(disclosure, saved);
     focus = [...disclosure.querySelectorAll<HTMLElement>("[id]")].find(item => item.id === position.focusId);
     const stages = [...disclosure.querySelectorAll<HTMLElement>(".questline-stage")];
     const stage = focus?.closest<HTMLElement>(".questline-stage")
@@ -68,8 +94,8 @@ export function restoreQuestPosition(container: HTMLElement, response: EntryDeta
       ?? stages.find(item => item.id === position.stage);
     if (stage) activateQuestStage(stage);
     if (!focus || focus.classList.contains("questline-stage__heading")) focus = stage;
-    if (focus?.closest(".quest-step__notes")) {
-      const toggle = focus.closest(".quest-reading")?.querySelector<HTMLInputElement>("input.quest-notes-toggle");
+    if (saved?.notes === true || focus?.closest(".quest-step__notes")) {
+      const toggle = disclosure.querySelector<HTMLInputElement>("input.quest-notes-toggle");
       if (toggle) toggle.checked = true;
     }
     for (let node = focus?.parentElement; node && node !== disclosure; node = node.parentElement) {

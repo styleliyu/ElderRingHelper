@@ -69,6 +69,8 @@ describe("Mod text guides", () => {
     expect(world).not.toHaveBeenCalled();
     expect(markers).not.toHaveBeenCalled();
     expect(document.querySelector(".map-guide-title")?.textContent).toBe(dataset === game ? "游戏内获取指引" : "作者获取指引");
+    expect(document.querySelector(".map-guide-title + p, .map-group-hint")).toBeNull();
+    expect(document.querySelector(".map-route-detail summary")?.textContent).toBe("词条原文");
     expect(document.querySelector(".map-guide-hint[lang=zh]")?.textContent).toBe(row.guide_hint_zh);
     expect(document.querySelector(".map-clue > strong")?.textContent).toBe(dataset === game ? "敌人掉落" : "作者说明");
     expect(document.body.textContent).not.toMatch(/本篇|DLC|赐福|归属待核实/);
@@ -85,6 +87,42 @@ describe("Mod text guides", () => {
     mount();
     await loaded();
     expect(document.activeElement).toBe(source());
+  });
+
+  it("keeps the guide page and instructions without repeating the author label", async () => {
+    const text = "表8（正文第35页） 完成支线后获得。";
+    start(guide(throne, { guide_hint_zh: "作者说明 · " + text })).mount();
+    await loaded();
+    expect(document.querySelector(".map-clue > strong")?.textContent).toBe("作者说明");
+    expect(document.querySelector(".map-guide-hint")?.textContent).toBe(text);
+  });
+
+  it.each([game, throne])("does not put a second title above the item in the %s guide", async dataset => {
+    const data = guide(dataset);
+    const row = data.items[0]!;
+    const { mount } = start(data);
+    for (const key of ["entity_id", "route_id"] as const) {
+      mount(String(new URLSearchParams({ [key]: row[key] })));
+      await loaded();
+      expect(document.querySelector(".map-scope")?.textContent).not.toContain(row.name);
+      expect(document.querySelector(".map-scope a")?.getAttribute("href")).toBe(
+        key === "route_id" ? "#/map?" + new URLSearchParams({ entity_id: row.entity_id }) : "#/map",
+      );
+      const item = document.querySelector<HTMLAnchorElement>(".map-clues__item")!;
+      expect(item.textContent).toContain(row.name);
+      expect(item.hash).toBe("#/entry/" + encodeURIComponent(row.entity_id));
+    }
+  });
+
+  it.each([game, throne])("releases a hidden item target on a fresh text search for %s", async dataset => {
+    const page = guide(dataset);
+    const { mount, navigate } = start(page);
+    mount("entity_id=" + page.items[0]!.entity_id);
+    await loaded();
+    const form = document.querySelector("form")!;
+    form.querySelector("input")!.value = "另一把剑";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    expect(navigate).toHaveBeenCalledWith("#/map?" + new URLSearchParams({ q: "另一把剑" }));
   });
 
   it("links the exact label and combines it with item type, method and text filters", async () => {
@@ -111,6 +149,24 @@ describe("Mod text guides", () => {
     expect(document.querySelector(".map-guide-hint a")).toBeNull();
   });
 
+  it.each(["zh", "en"] as const)("keeps a selected place through empty %s results until explicitly cleared", async locale => {
+    setLocale(locale, false);
+    const { mount, requests, navigate } = start({
+      ...guide(), availability: "empty", total: 0, article_total: 0, items: [],
+      scopes: {}, entity_types: {}, methods: {}, text_locations: [],
+    });
+    mount(String(new URLSearchParams({ list: "clues", location: place, q: "长剑" })));
+    const menu = select(locale === "zh" ? "指引中的地名" : "Location label in the guide");
+    expect(menu.value).toBe(place);
+    await vi.waitFor(() => expect(document.querySelector(".map-empty")).toBeTruthy());
+    expect(requests.at(-1)?.searchParams.get("location")).toBe(place);
+    expect([...menu.options].map(row => row.value)).toEqual(["", place]);
+    expect(menu.selectedOptions[0]?.textContent).toBe(place);
+    menu.value = "";
+    menu.dispatchEvent(new Event("change"));
+    expect(Object.fromEntries(new URLSearchParams(navigate.mock.calls[0]![0].split("?")[1]))).toEqual({ q: "长剑", list: "clues" });
+  });
+
   it("offers reset for unsupported geography without requesting a world map or a broader list", () => {
     for (const dataset of [game, throne]) {
       const { mount, requests } = start(guide(dataset));
@@ -128,6 +184,7 @@ describe("Mod text guides", () => {
     start(guide(game, { method: "unknown", location: null, precision: "unknown" })).mount();
     await loaded();
     expect(document.querySelector(".map-clue > strong")?.textContent).toBe("In-game guide");
+    expect(document.querySelector(".map-guide-title + p")?.textContent).toBe("Instructions are in Chinese.");
     expect(document.querySelector(".map-guide-hint[lang=zh]")?.textContent).toContain(place);
     expect(document.querySelector(".map-guide-hint a")).toBeNull();
   });

@@ -6,10 +6,10 @@ import { aliasKey, entryTypeLabel } from "../entry-detail/entry-controls";
 import { questStageAnchor } from "../entry-detail/quest-text";
 import { isEn, localizedName, t } from "../i18n";
 import { entryHash, topicHash } from "../router";
-import { control, icon, paintIcons } from "./details";
+import { control, icon, paintIcons, watchSearch } from "./details";
 import { articleName, scopeName, stepNumber } from "./index";
 import type { TopicOptions } from "./page";
-import { plainClick } from "./position";
+import { plainClick, topicOffset } from "./position";
 import { mentionNote, questItemId, questTextDirectory, type Locale, type TextMatch } from "./quest-text-items";
 import "./quest-items.css";
 
@@ -97,7 +97,7 @@ function combine(links: QuestItem[], textItems: TextMatch[]) {
 
 function stageLink(item: Match, key: string, label: string) {
   const link = textLink(entryHash(item.character_id) + "?anchor=" + encodeURIComponent(questStageAnchor(key)), label);
-  link.dataset.questItemKey = "stage/" + stageKey(item) + "/" + key;
+  link.dataset.topicKey = "stage/" + stageKey(item) + "/" + key;
   return link;
 }
 
@@ -138,8 +138,8 @@ function itemLink(item: Match, locale: Locale) {
   const anchor = mentioned ? "section-quest-item-mentions" : "section-quest-rewards";
   const link = textLink(entryHash(item.entity_id) + "?anchor=" + anchor, "");
   const label = node("span", "", name);
-  link.dataset.questItemKey = mentioned ? "text/" + itemKey(item) : item.reward_id + "/" + item.stage_id + "/0";
-  if (item.relation === "reward" && item.amount !== null) label.append(" × " + item.amount);
+  link.dataset.topicKey = mentioned ? "text/" + itemKey(item) : item.reward_id + "/" + item.stage_id + "/0";
+  if (item.relation === "reward" && item.amount && item.amount > 1) label.append(" × " + item.amount);
   const note = mentioned ? mentionNote(item, locale) : entryTypeLabel(item.entity_type);
   if (note) label.append(node("small", "topic-note", note));
   link.append(icon(item.entity_id, name, item.entity_type), label);
@@ -192,19 +192,19 @@ function savedItems(options: Options, build: string) {
   const view = options.read();
   if (view?.id !== "quest-choices" || view.build !== build || !view.filter || view.filter.group !== view.selected
     || typeof view.filter.term !== "string") return;
-  if (view.selected === panelId) return { ...view.filter, focus: view.focus, expanded: view.expanded };
-  if (view.selected === "quest-text-items") return { term: view.filter.term, kind: "mention", focus: view.focus, expanded: false };
+  if (view.selected === panelId) return { ...view.filter, focus: view.focus, expanded: view.expanded, top: view.top };
+  if (view.selected === "quest-text-items") return { term: view.filter.term, kind: "mention", focus: view.focus, expanded: false, top: view.top };
 }
 
-function restoreLink(host: HTMLElement, key: string, expanded?: boolean) {
+function restoreLink(host: HTMLElement, key: string, expanded?: boolean, top?: number) {
   if (!host.isConnected || (document.activeElement !== document.body && document.activeElement?.id !== "main-content")) return;
-  const links = [...host.querySelectorAll<HTMLAnchorElement>("a[data-quest-item-key]")];
-  const find = (id: string) => links.find(link => link.dataset.questItemKey === id);
+  const links = [...host.querySelectorAll<HTMLAnchorElement>("a[data-topic-key]")];
+  const find = (id: string) => links.find(link => link.dataset.topicKey === id);
   let target = find(key);
   if (!target) {
     // Earlier topic visits saved a mention by member and step, or a reward by link order.
     const [item, second, third] = key.split("/");
-    if (!second) target = links.find(link => link.dataset.questItemKey?.startsWith("text/" + item + "/"));
+    if (!second) target = links.find(link => link.dataset.topicKey?.startsWith("text/" + item + "/"));
     else if (second.startsWith("er:npc:")) target = find(["stage", second, third, third].join("/"));
     else if (second.startsWith("er:quest:")) {
       const row = find([item, second, 0].join("/"))?.closest("li");
@@ -215,7 +215,9 @@ function restoreLink(host: HTMLElement, key: string, expanded?: boolean) {
   const warnings = target.closest("li")?.querySelector<HTMLDetailsElement>(".quest-items__checks");
   if (warnings && (expanded || warnings.contains(target))) warnings.open = true;
   target.focus({ preventScroll: true });
-  target.scrollIntoView?.({ block: "center" });
+  const offset = topicOffset(target, top);
+  if (offset === undefined) target.scrollIntoView?.({ block: "center", behavior: "instant" });
+  else scrollBy({ top: offset, behavior: "instant" });
 }
 
 function resultsFor(items: Match[], term: string, select: HTMLSelectElement, locale: Locale) {
@@ -238,7 +240,7 @@ function resultsFor(items: Match[], term: string, select: HTMLSelectElement, loc
   for (const option of select.options) {
     if (!option.value) continue;
     const total = counts.get(option.value);
-    option.textContent = relationName(option.value) + (total ? " · " + total : "");
+    option.textContent = relationName(option.value) + (tokens.length && total ? " · " + total : "");
   }
   return [...groups.values()].sort((left, right) => {
     const a = left[0]!, b = right[0]!;
@@ -293,7 +295,10 @@ export function mountQuestItems(root: HTMLElement, options: Options, build: stri
       : !links ? t("奖励和攻略关联", "Quest step items") : !mentions ? relationName("mention") : "";
     if (missing) {
       status.append(t("暂时无法读取" + missing + "。", "Cannot load " + missing + ". "),
-        button(t("重试", "Retry"), () => void load(), "text-link"));
+        button(t("重试", "Retry"), () => {
+          search.focus({ preventScroll: true });
+          void load();
+        }, "text-link"));
     } else if (!groups.length) {
       status.append(t("未找到符合条件的物品。", "No matches. Try another name or source."));
     }
@@ -301,7 +306,7 @@ export function mountQuestItems(root: HTMLElement, options: Options, build: stri
       status.append(node("span", "", t("攻略或正文提及的物品未必能在这一步获得。", "These links may include purchases or drops.")));
     }
     if (focus) {
-      restoreLink(results, focus, prior?.expanded);
+      restoreLink(root, focus, prior?.expanded, prior?.top);
       focus = undefined;
     }
   }
@@ -344,15 +349,15 @@ export function mountQuestItems(root: HTMLElement, options: Options, build: stri
       filter: { group: panelId, term: search.value, kind: select.value },
     }, topicHash("quest-choices", query));
   }
-  search.oninput = event => { if (!(event instanceof InputEvent && event.isComposing)) filter(); };
-  search.addEventListener("compositionend", filter, { signal });
+  watchSearch(search, filter, signal);
   select.onchange = filter;
-  results.addEventListener("click", event => {
+  root.addEventListener("click", event => {
     if (!active() || !plainClick(event) || !(event.target instanceof Element)) return;
-    const link = event.target.closest<HTMLAnchorElement>("a[data-quest-item-key]");
+    const link = event.target.closest<HTMLAnchorElement>("a[data-topic-key]");
     if (!link) return;
     options.write({
-      id: "quest-choices", selected: panelId, build, y: scrollY, offset: 0, focus: link.dataset.questItemKey,
+      id: "quest-choices", selected: panelId, build, y: scrollY, offset: 0, focus: link.dataset.topicKey,
+      top: link.getBoundingClientRect().top,
       expanded: !!link.closest("li")?.querySelector(".quest-items__checks[open]"),
       filter: { group: panelId, term: search.value, kind: select.value },
     }, location.hash);

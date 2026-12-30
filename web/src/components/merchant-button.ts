@@ -23,18 +23,29 @@ export function merchantButton(context: MarketContext): HTMLButtonElement {
   button.dataset.action = "merchant-market";
   button.setAttribute("aria-haspopup", "dialog");
   button.title = t("在重铸已收录的商店中查找商品和价格", "Find goods and compare prices at documented Reforged shops");
-  button.onclick = async () => {
-    if (button.disabled || context.signal.aborted) return;
-    button.disabled = true;
+  const open = async (restore: boolean) => {
+    if (button.ariaBusy || context.signal.aborted) return;
+    const focus = document.activeElement;
+    button.ariaBusy = "true";
     try {
       const { openMerchantMarket } = await import("../entry-detail/merchant-market");
-      if (button.isConnected && !context.signal.aborted) openMerchantMarket(context, button);
-      button.textContent = label;
+      if (button.isConnected && !context.signal.aborted && (restore || document.activeElement === focus)) {
+        openMerchantMarket(context, button, restore);
+      }
     } catch {
-      button.textContent = t("重试加载比价", "Retry shop prices");
+      button.removeAttribute("aria-haspopup");
+      button.title = t("比价加载失败", "Shop prices failed to load");
+      button.textContent = t("刷新页面", "Refresh page");
+      button.onclick = () => location.reload();
     } finally {
-      button.disabled = false;
+      button.removeAttribute("aria-busy");
     }
   };
+  button.onclick = () => open(false);
+  const resume = () => {
+    if (history.state?.marketVisit && button.isConnected) void open(true);
+  };
+  queueMicrotask(resume);
+  window.addEventListener("popstate", resume, { signal: context.signal });
   return button;
 }

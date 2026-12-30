@@ -20,7 +20,7 @@ function controls(row: HTMLElement) {
 
 export function configureNumericRow(row: HTMLElement, condition?: NumericCondition): void {
   const { field, operator, lower, upper } = controls(row);
-  const cap = new Option(t("上限（含）", "At most"), "lte");
+  const cap = new Option(t("至多", "At most"), "lte");
   cap.title = t("不超过此数值，包含 0 和上限", "From zero through this limit, inclusive");
   const canCap = () => CAPPED_STATS.has(field.value);
   if (canCap()) operator.add(cap, 1);
@@ -86,11 +86,16 @@ interface Bounds { min?: Bound; max?: Bound }
 
 export function validateNumbers(rows: HTMLElement, message: HTMLElement): boolean {
   const fields = new Map<string, Bounds>();
-  let feedback = rows.childElementCount > MAX_NUMERIC_CONDITIONS && rows.querySelector("[data-player-stat]")
-    ? "数值条件最多 20 条，请移除部分条件。" : "";
+  let feedback = rows.childElementCount > MAX_NUMERIC_CONDITIONS
+    ? t("数值条件最多 20 条，请移除部分条件。", "Remove some stat filters to stay within the limit of 20.") : "";
+  let count = 0;
   for (const row of rows.querySelectorAll<HTMLElement>(".numeric-row")) {
     const { field, operator, lower, upper } = controls(row);
     for (const input of [field, lower, upper]) input.setAttribute("aria-invalid", "false");
+    if (++count > MAX_NUMERIC_CONDITIONS) {
+      field.setAttribute("aria-invalid", "true");
+      continue;
+    }
     const condition = numericCondition(row);
     if (!condition) {
       const reversed = lower.valueAsNumber > upper.valueAsNumber && operator.value === "between";
@@ -122,6 +127,9 @@ export function validateNumbers(rows: HTMLElement, message: HTMLElement): boolea
     const label = controls(min.input.parentElement!).field.selectedOptions[0]!.textContent;
     feedback ||= t(label + "的条件互相冲突，请调整或删除其中一条。", "Conflicting limits for " + label + ". Change or remove one.");
   }
+  const row = rows.querySelector("[aria-invalid=true]")?.parentElement;
+  if (row && message.parentElement !== row) row.append(message);
+  else if (!row && message.parentElement !== rows.parentElement) rows.after(message);
   if (message.textContent !== feedback) message.textContent = feedback;
   message.hidden = !feedback;
   return !feedback;

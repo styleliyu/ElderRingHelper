@@ -279,6 +279,7 @@ const departures = new WeakMap<HTMLAnchorElement, () => Departure | undefined>()
 interface Trip {
   source: string;
   origin: number | undefined;
+  sheet?: string;
   destination: string;
   navigation: number;
   resume: ReadingResume;
@@ -294,6 +295,34 @@ export function discardReadingReturn(api: ApiClient) {
   trips.delete(api);
   trip.lifetime.abort();
   trip.returning?.abort();
+}
+
+// A reduced-motion traversal can draw the article synchronously in the router's popstate listener.
+export function prepareReadingReturn(api: ApiClient) {
+  const trip = trips.get(api);
+  if (!trip) return;
+  const state = history.state;
+  if (state?.p10Navigation === trip.navigation && location.href === trip.destination) {
+    const pending = trip.returning;
+    trip.returning = undefined;
+    trip.claimed = false;
+    pending?.abort();
+    return;
+  }
+  const lookup = state?.lookupFor;
+  if (trip.claimed || trip.returning || state?.p10Navigation !== trip.origin || location.href !== trip.source
+    || (trip.sheet ? lookup?.id !== trip.sheet || lookup.href !== trip.source : lookup)
+    || state?.previewFor) return discardReadingReturn(api);
+  const request = trip.returning = readingIntent();
+  const cancel = () => {
+    if (trips.get(api) !== trip || trip.returning !== request) return;
+    // A cancelled verification leaves no sheet to dismiss. Remove only its own history step.
+    if (trip.sheet && location.href === trip.source && history.state?.lookupFor?.id === trip.sheet
+      && !document.querySelector("dialog[open]")) history.back();
+    discardReadingReturn(api);
+  };
+  const timer = window.setTimeout(cancel, 30000);
+  request.signal.addEventListener("abort", () => { clearTimeout(timer); cancel(); }, { once: true });
 }
 
 export function readingReturnHref(api: ApiClient) {
@@ -316,7 +345,10 @@ export function registerReadingLink(api: ApiClient, link: HTMLAnchorElement, cap
   const origin = history.state?.p10Navigation;
   const destination = link.href;
   departures.set(link, () => {
-    if (!link.isConnected || link.href !== destination || !link.closest("dialog.same-name-lookup[open]")
+    const dialog = link.closest("dialog.same-name-lookup[open]");
+    const marker = history.state?.lookupFor;
+    if (!link.isConnected || link.href !== destination || !dialog
+      || (marker && (marker.id !== dialog.id || marker.href !== source))
       || location.href !== source || history.state?.p10Navigation !== origin) return;
     const resume = capture();
     if (!resume || !validPair(resume.pair)) return;
@@ -324,22 +356,9 @@ export function registerReadingLink(api: ApiClient, link: HTMLAnchorElement, cap
       if (location.href !== destination || history.state?.p10Navigation !== navigation || navigation === origin) return;
       discardReadingReturn(api);
       const lifetime = new AbortController();
-      const trip: Trip = { source, origin, destination, navigation, resume, lifetime };
+      const trip: Trip = { source, origin, sheet: marker?.id, destination, navigation, resume, lifetime };
       trips.set(api, trip);
-      const cancel = () => { if (trips.get(api) === trip) discardReadingReturn(api); };
-      const { signal } = lifetime;
-      window.addEventListener("pagehide", cancel, { signal });
-      window.addEventListener("popstate", () => {
-        const state = history.state;
-        if (!trip.returning && state?.p10Navigation === navigation && location.href === destination) return;
-        if (trip.returning || state?.p10Navigation !== origin || location.href !== source
-          || state?.lookupFor || state?.previewFor) return cancel();
-        // Wait only for this traversal's article. Any subsequent reader gesture wins.
-        trip.returning = readingIntent();
-        trip.returning.signal.addEventListener("abort", cancel, { once: true });
-        const timer = window.setTimeout(cancel, 30000);
-        signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
-      }, { capture: true, signal });
+      window.addEventListener("pagehide", () => discardReadingReturn(api), { signal: lifetime.signal });
     };
   });
 }
@@ -349,7 +368,10 @@ export function takeReadingReturn(api: ApiClient) {
   if (!trip?.returning || trip.claimed || trip.returning.signal.aborted || trip.source !== location.href
     || trip.origin !== history.state?.p10Navigation) return;
   trip.claimed = true;
-  return { resume: trip.resume, request: trip.returning, finish: () => {
-    if (trips.get(api) === trip) discardReadingReturn(api);
+  const request = trip.returning;
+  return { resume: trip.resume, request, sheet: trip.sheet, finish: (restored: boolean) => {
+    if (trips.get(api) !== trip || trip.returning !== request) return;
+    if (restored) trip.returning = undefined;
+    request.abort();
   } };
 }

@@ -5,17 +5,18 @@ import "./quest-flow.css";
 import "./quest-steps.css";
 import "./encounter.css";
 import "./name-lookup.css";
-import { ApiClientError, type ApiClient } from "../api/client";
+import { ApiClientError, temporaryFailure, type ApiClient } from "../api/client";
 import { isEnchantmentMedium } from "../api/enchantment-medium";
+import { requestErrorMessage } from "../api/player-messages";
 import type { DatasetChoice, DetailSection, EntryDetailResponse, WeaponDetailData } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
 import { datasetShortName } from "../dataset-selection";
-import { button as makeButton, element, textLink } from "../dom";
+import { button as makeButton, deferWhilePressed, element, statusElement, textLink } from "../dom";
 import type { SavedLibrary } from "../saved";
 import { mountSavedDetail } from "../saved-detail";
 import { mountCraftingView } from "./crafting-view";
 import { cookbookSection } from "./cookbook-recipes";
-import { revealAcquisition } from "./acquisition-view";
+import { acquisitionDetails, questAcquisitionCards, revealAcquisition } from "./acquisition-view";
 import { citedBaseEntry, isModDiff, publicDiffCoverage, selectDiffKind } from "./diff-view";
 import { entryDirectory, focusSection, scrollToEntryTop } from "./directory";
 import { aliasKey, copyEntryLink, entryAliases, entryEdition, entryTypeLabel } from "./entry-controls";
@@ -36,6 +37,7 @@ import { mountSkillLinks, type LinkHistory } from "./skill-links";
 import { attachSkillTargets } from "./skill-targets";
 import { mountWeaponSkillList } from "./weapon-skill-list";
 import { mountReadingMentions } from "./reading-mentions";
+import { configureEntryBack } from "./return-link";
 import { isMentionAnchor } from "./chapter-mentions";
 import { attachTopicLinks } from "./topic-links";
 import { mountProvidedItems } from "./provided-items";
@@ -92,7 +94,7 @@ import {
   MOD_DIFF_BADGE_LABELS_EN,
   t,
 } from "../i18n";
-import { revealQuestStage, restoreQuestPosition, type QuestPosition } from "./quest-navigation";
+import { questPanels, revealQuestStage, restoreQuestPosition, type QuestPosition } from "./quest-navigation";
 import {
   entryLoading,
   parseDetailState,
@@ -114,7 +116,7 @@ export interface EntryDetailPageOptions {
   initialError?: unknown;
   onReady?: (detail: EntryDetailResponse, lookup: MountNameLookup) => void;
   rememberOrigin?: (trigger: HTMLElement) => void;
-  canReveal?: () => boolean;
+  canReveal?: (restoring?: boolean) => boolean;
   shouldRestoreReading?: (response: EntryDetailResponse) => boolean;
   retryEntry?: () => boolean;
   onConfiguration?: (detail: EntryDetailResponse, query: URLSearchParams) => void;
@@ -173,57 +175,14 @@ interface DetailWidgetRoots {
   contentRoot: HTMLElement;
 }
 
-function groupWorkshopTools(panel: HTMLDetailsElement) {
+function groupWorkshopTools(panel: HTMLDetailsElement, views?: PanelHistory) {
   const tools = panel.querySelectorAll<HTMLDetailsElement>(":scope > details.workshop-extra, :scope > details.weapon-matrix");
   if (tools.length < 2) return;
   const more = element("details", "workshop-more");
   more.append(element("summary", "", t("试算与对照", "Estimates and comparisons")), ...tools);
-  more.open = [...tools].some(tool => tool.open);
+  more.open = views?.read("workshopMore") ?? [...tools].some(tool => tool.open);
+  more.ontoggle = () => views?.write("workshopMore", more.open);
   panel.append(more);
-}
-
-function publicChapter(options: EntryDetailPageOptions) {
-  const owner = options.api.datasetId;
-  const anchors = options.query.getAll("readFrom");
-  const anchor = anchors[0];
-  if (anchors.length !== 1 || !anchor || !/^section-(?:catalog-navigation|overview|biography|dataset-diff|starting-class|equipment|weapon|armor|spell|acquisition|skill|mechanic|guide-links|evidence)$/.test(anchor)
-    || !/^[a-z][a-z0-9-]{0,47}$/.test(owner) || !/^er:[a-z_]+:[a-z0-9.:_-]{1,240}$/i.test(options.entityId)
-    || (options.selectedDatasets?.length ?? 1) !== 1) return;
-  const prefix = owner === "eldenring" ? "" : "/datasets/" + owner;
-  return prefix + "/entries/" + encodeURIComponent(options.entityId) + (isEn() ? "?lang=en" : "") + "#" + anchor;
-}
-
-function configureEntryBack(back: HTMLAnchorElement, options: EntryDetailPageOptions) {
-  if (!options.acquisitionOrigin && !options.returnEntryHash && !options.returnIndexTitle) {
-    const chapter = publicChapter(options);
-    if (chapter) {
-      back.href = chapter;
-      back.textContent = t("← 返回阅读页", "← Back to article");
-      return;
-    }
-  }
-  back.href = options.acquisitionOrigin?.hash ?? options.returnEntryHash ?? options.returnSearchHash ?? "#/search";
-  if (options.acquisitionOrigin) {
-    const from = options.acquisitionOrigin.hash;
-    back.textContent = from.startsWith("#/map") ? options.api.datasetId === "eldenring"
-      ? t("← 返回地点查询", "← Back to locations") : t("← 返回获取指引", "← Back to acquisition guide")
-      : from.startsWith("#/topic/") ? t("← 返回专题", "← Back to topic") : t("← 返回物品来源", "← Back to source");
-  } else if (options.returnEntryHash) {
-    back.textContent = options.returnSection === "skill_links" ? t("← 返回关联装备", "← Back to equipment")
-      : options.returnSection === "skill" ? t("← 返回战技", "← Back to skills")
-      : options.returnSection === "mentions" ? t("← 返回正文提及", "← Back to mentions")
-      : options.returnSection === "crafting-links" ? t("← 返回制作配方", "← Back to crafting")
-      : options.returnSection === "cookbook" ? t("← 返回笔记配方", "← Back to cookbook")
-      : t("← 返回上一词条", "← Back to previous entry");
-  } else if (options.returnIndexTitle) {
-    back.textContent = t("← 返回", "← Back to ") + options.returnIndexTitle;
-  }
-  back.addEventListener("click", (event) => {
-    if (options.returnToSearch && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && !event.defaultPrevented && event.button === 0) {
-      event.preventDefault();
-      options.returnToSearch();
-    }
-  });
 }
 
 function renderResponse(
@@ -236,6 +195,7 @@ function renderResponse(
   enemyMember?: string,
   shareSetup?: () => URLSearchParams | undefined,
   enemyVariant?: string,
+  views?: PanelHistory,
 ): DetailWidgetRoots {
   container.setAttribute("aria-busy", "false");
   const entry = response.entry;
@@ -438,7 +398,7 @@ function renderResponse(
     const related = guideLinks(lore ? withoutGuideLore(response, datasetId) : response, actions.guide.id, () => {
       focusSection(profile.excerpt);
       updateAnchor(GUIDE_EXCERPT_ANCHOR);
-    });
+    }, profile.shownSellers, views);
     if (related) {
       sections.classList.add("detail-sections--linked");
       sections.append(related);
@@ -458,6 +418,10 @@ function renderResponse(
     if (section.kind === "relationship_summary") continue;
     if (section.kind === "overview" && !hasItemDescription(section, entry, response.sections)) continue;
     const rendered = renderDetailSection(section, entry, response.sections, datasetId, enemyMember, enemyVariant);
+    if (section.kind === "starting_class") {
+      const intro = rendered.querySelector(".class-summary");
+      if (intro) titleBlock.append(intro);
+    }
     if (section.kind === "questline") {
       mountQuestProgress(rendered, datasetId, response, dataset);
       if (dataset) mountQuestItinerary(rendered, response, dataset);
@@ -482,6 +446,8 @@ function renderResponse(
   }
 
   sections.append(...deferredEvidence);
+  const weapons = sections.querySelector(':scope > [data-section-kind="skill"]:first-child > .skill-list > .skill-card:only-child > .skill-weapons');
+  if (weapons) sections.firstElementChild!.after(weapons);
   if (!actions.guide && !compactEquipment && !entry.description?.trim()
     && !sections.querySelector(':scope > :not([data-section-kind="evidence"])')) {
     titleBlock.classList.add("entry-heading-text--sources-only");
@@ -574,21 +540,16 @@ function renderResponse(
   };
 }
 
-function errorCopy(error: unknown): { title: string; message: string } {
-  if (error instanceof ApiClientError) {
-    if (error.status === 404 || error.code === "not_found") {
-      return {
-        title: t("没有找到这个词条", "Entry Not Found"),
-        message: t("它可能已改名、不在当前资料范围内，或链接不完整。", "It may not exist in this dataset or the link is incomplete."),
-      };
-    }
-    if (error.status === 422) {
-      return { title: t("资料条件无法使用", "Invalid Parameters"), message: t("请刷新页面后重试。", "Refresh the page and try again.") };
-    }
-    if (error.kind === "timeout") return { title: t("加载时间过长", "Request Timed Out"), message: t("资料库没有及时响应，请稍后重试。", "The knowledge base took too long to respond.") };
-    if (error.kind === "network") return { title: t("无法连接资料库", "Connection Error"), message: t("请检查网络后重试。", "Check your network connection and retry.") };
-  }
-  return { title: t("详情加载失败", "Failed to Load Details"), message: t("请重试。", "Please try again.") };
+function errorCopy(error: unknown) {
+  const api = error instanceof ApiClientError ? error : undefined;
+  const missing = api?.status === 404 || api?.code === "not_found";
+  const title = missing ? t("没有找到这个词条", "Entry not found")
+    : api?.kind === "timeout" ? t("加载时间过长", "Request timed out")
+    : api?.kind === "network" ? t("无法连接资料库", "Connection error")
+    : t("详情加载失败", "Failed to load details");
+  const message = missing ? t("请核对所选资料库和词条链接。", "Check the library and entry link.")
+    : api?.kind === "http" ? requestErrorMessage("", api.status ?? 0, api.code) : "";
+  return { title, message, retry: !missing && (api?.kind !== "http" || temporaryFailure(api)) };
 }
 
 // A long column must scroll to its last line before it can stay beside the other one.
@@ -627,8 +588,11 @@ function followReadingColumns(sections: HTMLElement, signal: AbortSignal) {
 export function mountEntryDetailPage(container: HTMLElement, options: EntryDetailPageOptions): () => void {
   const state = parseDetailState(options.query);
   const pageQuery = new URLSearchParams(options.query);
-  for (const key of ["version", "context", "upgrade", "upgrade_level", "affinity"]) pageQuery.delete(key);
+  // Keep valid parameters in place so undoing a workshop preview restores the original link.
+  pageQuery.delete("version");
+  pageQuery.delete("upgrade_level");
   if (state.context) pageQuery.set("context", state.context);
+  else pageQuery.delete("context");
   let currentEntityId = options.entityId;
   const setConfig = (query: URLSearchParams, affinity: string, level: number | null): void => {
     if (affinity) query.set("affinity", affinity);
@@ -658,6 +622,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       entityId: options.entityId, buildId: renderedResponse.build_id,
       dataVersion: renderedResponse.data_version ?? null, profile: renderedResponse.profile,
       open: disclosure.open, stage: activeStage, focusId: focus?.id || null, scrollY: window.scrollY,
+      panels: questPanels(disclosure),
     });
   };
   const scrollPosition = (): void => {
@@ -701,6 +666,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
   };
   container.addEventListener("click", questClick);
   container.addEventListener("toggle", saveQuestPosition, true);
+  container.addEventListener("change", saveQuestPosition);
   container.addEventListener("focusin", saveQuestPosition);
   window.addEventListener("scroll", scrollPosition, { passive: true });
   const updateQuery = (updates: Record<string, string | null>): void => {
@@ -722,7 +688,11 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
     const sequence = ++requestSequence;
     const active = () => !disposed && !controller.signal.aborted && sequence === requestSequence && options.api.datasetId === owner;
     container.setAttribute("aria-busy", "true");
-    if (sequence > 1 || !options.initialDetail) container.replaceChildren(createStatePanel(entryLoading()));
+    const pendingRetry = container.querySelector<HTMLButtonElement>(".entry-error-actions button");
+    if (pendingRetry) {
+      pendingRetry.ariaDisabled = "true";
+      pendingRetry.textContent = t("正在重试…", "Retrying…");
+    } else if (!options.initialDetail) container.replaceChildren(createStatePanel(entryLoading()));
     try {
       if (sequence === 1 && "initialError" in options) throw options.initialError;
       const initialQuery = toDetailRequestQuery(next);
@@ -758,7 +728,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       const activeUpgrade = activeStat?.upgrade_level ?? state.upgradeLevel ?? 0;
       if (weaponData && (canonicalId !== options.entityId || next.affinity || next.upgradeLevel !== null)) {
         setConfig(pageQuery, activeAffinity, activeUpgrade);
-      }
+      } else setConfig(pageQuery, "", null);
 
       const replaceEntryQuery = (query: URLSearchParams) => {
         const suffix = query.toString();
@@ -776,17 +746,21 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
 
       let weaponEffects: ReturnType<typeof mountWeaponEffects>;
       let shieldAshes: ReturnType<typeof mountShieldAshes> | undefined;
+      const retryFocused = pendingRetry === document.activeElement;
       const widgetRoots = renderResponse(container, response, options.api.datasetId ?? "eldenring", options, updateAnchor,
         activeStat && (() => currentSlot(pageQuery)),
         canonicalId === options.entityId && options.api.datasetId === "eldenring" ? bossMember(pageQuery, response.build_id) : undefined,
-        () => weaponEffects?.share() ?? shieldAshes?.share(), pageQuery.get("variant") ?? undefined);
+        () => weaponEffects?.share() ?? shieldAshes?.share(), pageQuery.get("variant") ?? undefined, views);
       if (pageQuery.get("anchor") === "section-dataset-diff" && pageQuery.getAll("diff_kind").length === 1
         && pageQuery.getAll("anchor").length === 1 && canonicalId === options.entityId) {
         selectDiffKind(widgetRoots.contentRoot, pageQuery.get("diff_kind"));
       }
       widgetRoots.contentRoot.append(backToTop);
+      // A response in one section can move a touch target in any later section.
+      const press = deferWhilePressed(widgetRoots.contentRoot, controller.signal);
+      const updateLayout = press.layout;
       const modEquipment = owner && owner !== "eldenring" ? mountModEquipment(widgetRoots.contentRoot, {
-        api: options.api, detail: response, signal: controller.signal,
+        api: options.api, detail: response, signal: controller.signal, views,
         book: options.allDatasets?.then(books => books.find(b => b.id === owner)) ?? options.dataset,
       }) : undefined;
       let player: ReturnType<typeof workshopAttributes> | undefined;
@@ -811,16 +785,19 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       };
       if (owner === "eldenring" && !options.guide && response.profile === "local-full"
           && ["armor", "talisman"].includes(response.entry.entity_type) && options.api.localReader?.()) {
+        const pending = element("div", "wearable-pending");
+        widgetRoots.contentRoot.querySelector(".entry-heading-text > .entry-scalar-strip")?.before(pending);
         void import("./wearable").then(({ mountWearable }) => {
           if (!active()) return;
           return mountWearable(widgetRoots.contentRoot, {
             api: options.api, detail: response, signal: controller.signal, selected: options.selectedDatasets,
             book: options.allDatasets?.then(books => books.find(b => b.id === owner)) ?? options.dataset,
-            tryOn: tryEquipment,
+            tryOn: tryEquipment, views, updateLayout,
           });
-        }).catch(() => undefined);
+        }).catch(() => undefined).finally(() => updateLayout(() => pending.remove()));
       }
       observeQuestLines(widgetRoots.sectionsContainer, controller.signal);
+      widgetRoots.directory.observe(controller.signal);
       followReadingColumns(widgetRoots.sectionsContainer, controller.signal);
       if (!options.guide && canonicalId === options.entityId && pageQuery.has("skill")) {
         attachSkillTargets(widgetRoots.sectionsContainer, response, pageQuery);
@@ -829,6 +806,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         api: options.api, detail: response, signal: controller.signal, linksAvailable: options.linksAvailable, history: views,
       });
       const mechanicLinks = !options.guide ? mountMechanicLinks(widgetRoots.contentRoot, {
+        updateLayout,
         matrixAvailable: options.matrixAvailable,
         api: options.api, detail: response, signal: controller.signal, linksAvailable: options.linksAvailable, query: pageQuery,
       }) : undefined;
@@ -871,21 +849,33 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         mountReader(container, widgetRoots.contentRoot, options.api, response, controller.signal,
           options.rememberOrigin, guideName, options.linksAvailable, options.matrixAvailable);
       }
-      const revealLate = (id: string) => {
+      const revealLate = (id: string, nested?: HTMLElement, card?: HTMLElement) => {
         if (pageQuery.get("anchor") === id && !controller.signal.aborted && (options.canReveal?.() ?? true)) {
-          widgetRoots.directory.reveal(id);
+          if (card && !card.isConnected && acquisition && card.dataset.acquisitionId) {
+            revealAcquisition(acquisition, card.dataset.acquisitionId);
+          }
+          if (nested) focusSection(nested);
+          else widgetRoots.directory.reveal(id);
         }
       };
-      const attachLinks = (section: HTMLElement, kind: string, label: string, after?: HTMLElement | null) => {
-        const { sectionsContainer, directory, contentRoot } = widgetRoots;
-        const evidence = sectionsContainer.querySelector(':scope > [data-section-kind="evidence"]');
-        if (after) after.after(section);
-        else sectionsContainer.insertBefore(section, evidence);
+      const { sectionsContainer, directory, contentRoot } = widgetRoots;
+      const indexSection = (section: HTMLElement, kind: string, label: string) => {
         directory.add(section, kind, label);
         if (!directory.nav.isConnected && directory.nav.childElementCount > 1) {
           contentRoot.insertBefore(directory.nav, sectionsContainer);
         }
-        revealLate(section.id);
+      };
+      const attachLinks = (section: HTMLElement, kind: string, label: string, after?: Element | null) => {
+        const evidence = sectionsContainer.querySelector(':scope > [data-section-kind="evidence"]');
+        const defer = press.pressed() && !section.hidden;
+        if (defer) section.hidden = true;
+        if (after) after.after(section);
+        else sectionsContainer.insertBefore(section, evidence);
+        updateLayout(() => {
+          if (defer) section.hidden = false;
+          indexSection(section, kind, label);
+          revealLate(section.id);
+        });
       };
       if (!options.guide && options.api.datasetId === "eldenring" && response.entry.subcategory === "items.cookbooks") {
         void options.linksAvailable?.then(async allowed => {
@@ -895,8 +885,9 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         }).catch(() => undefined);
       }
       const highlight = isMentionAnchor(pageQuery.get("anchor")) ? pageQuery.get("mention") : null;
+      let mentionsReady: Promise<void> | undefined;
       if (guideMentions || (!options.guide && !options.api.datasetId?.endsWith("-guide") && response.profile === "local-full")) {
-        void (guideMentions ? Promise.resolve(true) : options.linksAvailable)?.then(available => {
+        mentionsReady = (guideMentions ? Promise.resolve(true) : options.linksAvailable)?.then(available => {
           if (!available || controller.signal.aborted || !options.api.readingMentions) return;
           return mountReadingMentions({
             api: options.api, entityId: response.entry.entity_id, build: response.build_id,
@@ -910,13 +901,14 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         void options.linksAvailable?.then(available => {
           if (!available || disposed || controller.signal.aborted) return;
           mountSkillLinks({
-            api: options.api, detail: response, signal: controller.signal,
+            api: options.api, detail: response, signal: controller.signal, updateLayout,
             history: options.linkHistory?.(response.build_id, canonicalId),
             attach: section => attachLinks(section, "skill_links", t("关联装备", "Linked equipment")),
           });
         });
       }
       const actions = widgetRoots.contentRoot.querySelector<HTMLElement>(".entry-tools");
+      const addTool = (button: HTMLElement) => press.run(() => actions?.insertBefore(button, actions.querySelector(".entry-replacements")));
       if (options.api.datasetId === MARKET_OWNER) {
         const stock = widgetRoots.contentRoot.querySelector(".guide-stock");
         const purchase = response.mod_item?.facts.some(f => {
@@ -932,15 +924,21 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
             }),
           });
           if (stock) stock.before(button);
-          else actions?.append(button);
+          else addTool(button);
         }
       }
       if (actions && options.savedLibrary && options.saveEntry) {
-        mountSavedDetail(actions.closest<HTMLElement>(".entry-actions")!, options.savedLibrary, options.api.datasetId ?? "eldenring", canonicalId, controller.signal);
+        mountSavedDetail(actions.closest<HTMLElement>(".entry-actions")!, options.savedLibrary,
+          options.api.datasetId ?? "eldenring", canonicalId, controller.signal, options.dataset);
       }
       // Both the article and the library picker must read the last confirmed configuration.
       const weaponSectionEl = container.querySelector<HTMLElement>('[data-section-kind="weapon"]');
       const readers = new Set<HTMLButtonElement>();
+      const nav = widgetRoots.contentRoot.querySelector<HTMLElement>(".entry-nav-bar")!;
+      const mapActions = ".acquisition-map-link,.acquisition-map-retry";
+      const addNav = (item: HTMLElement, before?: string) => press.run(() => {
+        if (active()) nav.insertBefore(item, before ? nav.querySelector(before) : null);
+      });
       const currentDetail = { ...response };
       const mountLookup: MountNameLookup = (host, choices, selected, signal, replacement) => {
         const button = addNameLookup(host, response.entry, options.api, choices, selected, signal,
@@ -952,7 +950,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         }
         return button;
       };
-      void options.allDatasets?.then(datasets => {
+      void options.allDatasets?.then(datasets => press.run(() => {
         if (!active()) return;
         const book = datasets.find(item => item.id === options.api.datasetId);
         const sparse = widgetRoots.contentRoot.querySelector(".entry-heading-text--sources-only");
@@ -963,12 +961,13 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         if (book && book.id === "eldenring") {
           for (const section of widgetRoots.contentRoot.querySelectorAll<HTMLElement>(".quest-reading")) {
             mountQuestProgress(section, book.id, response, book);
-            mountQuestItinerary(section, response, book);
+            mountQuestItinerary(section, response, book,
+              restored && (options.canReveal?.(true) ?? true) ? questPosition?.panels : undefined);
             void mountQuestCrossings(section, response, book, options.api, controller.signal).then(() => {
               if (!active() || !restored || !questPosition?.open || !questPosition.focusId
-                || !(options.canReveal?.() ?? true)) return;
+                || !(options.canReveal?.(true) ?? true)) return;
               const target = document.getElementById(questPosition.focusId);
-              if (target && section.contains(target) && target.matches(".quest-crossings a, .questline-link[id*='-person-']")) {
+              if (target && section.contains(target) && target.matches(".quest-crossings a, .quest-itinerary :is(a,summary), .questline-link[id*='-person-']")) {
                 restoreQuestPosition(container, response, questPosition);
               }
             });
@@ -992,11 +991,11 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
             if (peers) peerHost.append(peers);
           }).catch(() => { /* Keep the current weapon available if comparison setup fails. */ });
         }
-        const reverse = entryLookupButton(options.api, book, currentDetail, controller.signal, widgetRoots.contentRoot);
+        const reverse = entryLookupButton(options.api, book, currentDetail, controller.signal, widgetRoots.contentRoot, mentionsReady);
         if (reverse) {
           reverse.disabled = weaponSectionEl?.getAttribute("aria-busy") === "true";
           readers.add(reverse);
-          widgetRoots.contentRoot.querySelector(".entry-nav-bar")?.append(reverse);
+          addNav(reverse, ".dataset-comparison-link," + mapActions);
         }
         const badges = widgetRoots.contentRoot.querySelector<HTMLElement>(".entry-badges");
         if (badges && !badges.querySelector(".entry-edition")) {
@@ -1012,7 +1011,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
           if (replacement && trigger && !trigger.disabled) trigger.click();
           else reopenHomeReadingPair(trigger, options.api, response, datasets, ids, controller.signal);
         }
-      });
+      }));
       const comparison = textLink(
         datasetComparisonHash(canonicalId, serializeDetailState(weaponData ? parseDetailState(pageQuery) : next)),
         t("跨库对照", "Compare Versions"),
@@ -1020,18 +1019,18 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       );
       void options.comparisonAvailable?.then(available => {
         if (!available || !active()) return;
-        container.querySelector(".entry-nav-bar")?.append(comparison);
+        addNav(comparison, mapActions);
       });
       if (response.image && (!options.guide || options.guide.mod_collection?.illustrated)) {
         if (options.multiIcon) {
           const button = multiSimilarIconButton(options.multiIcon, response, controller.signal);
-          if (button) actions?.append(button);
+          if (button) addTool(button);
         } else {
           void options.similarAvailable?.then(available => {
             if (!available || !active()) return;
             const button = iconSearchButton(options.api.iconSearch.bind(options.api), options.api.datasetId,
               () => ({ entity_id: canonicalId }), true, controller.signal, { api: options.api, source: response });
-            actions?.append(button);
+            addTool(button);
           });
         }
       }
@@ -1106,7 +1105,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       if (!options.guide) {
         void options.topicsAvailable?.then(enabled => {
           if (!enabled || controller.signal.aborted) return;
-          return attachTopicLinks(widgetRoots.sectionsContainer, options.api, response, controller.signal, enabled === "reading");
+          return attachTopicLinks(widgetRoots.sectionsContainer, options.api, response, controller.signal, enabled === "reading", updateLayout);
         }).catch(() => { /* The entry remains readable if its topic is unavailable. */ });
       }
       if (!options.guide && ["character", "npc", "creature", "boss"].includes(response.entry.entity_type)) {
@@ -1122,10 +1121,44 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       if (!options.guide) {
         void options.questRewardsAvailable?.then(enabled => {
           if (!enabled || controller.signal.aborted) return;
+          const cards = acquisition ? questAcquisitionCards(acquisition) : [];
           mountQuestRewards({
             api: options.api, detail: response, signal: controller.signal,
+            combine: cards.length ? section => {
+              const targets = section.querySelectorAll<HTMLAnchorElement>(".quest-rewards__step");
+              const target = targets[0];
+              const title = section.querySelector("h3");
+              // Never attach a route to a different step just because the character matches.
+              const matching = target ? cards.filter(card =>
+                card.querySelector<HTMLAnchorElement>(":scope > .acquisition-stage")?.href === target.href) : cards;
+              const card = matching[0];
+              if (!card || matching.length !== 1 || targets.length > 1 || (target && !title)) return false;
+              section.id = "section-quest-rewards";
+              updateLayout(() => {
+                const step = card.querySelector(":scope > .acquisition-stage");
+                if (target && title && step) {
+                  const focused = document.activeElement === step;
+                  section.querySelector("h2")!.replaceChildren(...title.childNodes);
+                  title.remove();
+                  const extra = acquisitionDetails(card);
+                  const notes = section.querySelector(".quest-rewards__notes")!;
+                  const summary = extra.querySelector("summary")!;
+                  summary.textContent = notes.firstElementChild!.textContent;
+                  summary.after(...notes.querySelectorAll(":scope > p"));
+                  notes.remove();
+                  const region = card.querySelector(":scope > .acquisition-caveat");
+                  if (region && section.querySelector(".quest-rewards__directions")) extra.append(region);
+                  card.querySelector(":scope > strong")!.replaceWith(section);
+                  step.remove();
+                  if (focused) target.focus({ preventScroll: true });
+                } else if (!section.isConnected) card.append(section);
+                revealLate(section.id, section, card);
+              });
+              return true;
+            } : undefined,
             attach: section => attachLinks(section, "quest_rewards", t("支线获取线索", "Quest clues"), acquisition),
-            attachMentions: section => attachLinks(section, "quest_item_mentions", t("支线提及", "Quest mentions")),
+            attachMentions: section => attachLinks(section, "quest_item_mentions", t("支线提及", "Quest mentions"),
+              acquisition?.parentElement?.classList.contains("reading-column") ? acquisition.parentElement.lastElementChild : null),
           });
         });
       }
@@ -1133,7 +1166,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         void options.matrixAvailable?.then(enabled => {
           if (!enabled || controller.signal.aborted || options.api.datasetId !== "eldenring") return;
           mountEnchantableWeapons({
-            api: options.api, detail: response, signal: controller.signal,
+            api: options.api, detail: response, signal: controller.signal, updateLayout,
             attach: section => attachLinks(section, "enchantable_weapons", t("可附魔武器", "Enchantable weapons")),
           });
         }).catch(() => { /* Keep the item readable if the weapon index is unavailable. */ });
@@ -1153,8 +1186,9 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
           const match = await graceForPlace(options.api.mapPage.bind(options.api), response.entry, response.build_id, controller.signal);
           if (!match || controller.signal.aborted || options.api.datasetId !== "eldenring") return;
           const nearby = textLink("#/map?" + new URLSearchParams({ grace_id: match.id }),
-            t("赐福附近的物品", "Nearby items"), "text-link acquisition-map-link");
-          widgetRoots.contentRoot.querySelector(".entry-nav-bar")?.append(nearby);
+            t("赐福周边", "Nearby items"), "text-link acquisition-map-link");
+          nearby.title = t("赐福附近的物品", "Items near this site of grace");
+          addNav(nearby);
         }).catch(() => { /* Nearby items and explicit place associations use different evidence. */ });
       }
       if (isPlace || acquisition?.querySelector(".acquisition-card")) {
@@ -1163,8 +1197,8 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
           const jump = await acquisitionMapLink(options.api, response.build_id, canonicalId, isPlace, acquisition, controller.signal);
           if (!jump || controller.signal.aborted) return;
           if (isPlace) {
-            widgetRoots.contentRoot.querySelector(".entry-nav-bar")?.append(jump);
-          } else if (acquisition) appendToolbarToSection(acquisition, jump);
+            addNav(jump, mapActions);
+          } else if (acquisition) updateLayout(() => appendToolbarToSection(acquisition, jump));
         }).catch(() => { /* The location index is optional. */ });
       }
 
@@ -1209,9 +1243,8 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       const matrixCandidate = !options.guide && (response.entry.entity_type === "weapon" || shield)
         && activeStat?.context === "shared" && activeStat.game_version && Boolean(options.matrixAvailable);
       if (weaponSectionEl && (supportsInPlaceAffinity || supportsInPlaceUpgrade || legacyVariantOnly || matrixCandidate)) {
-        const refreshStatus = element("p", "stat-refresh-status");
-        refreshStatus.setAttribute("role", "status");
-        if (!legacyVariantOnly) reference = weaponReference(weaponSectionEl, weaponData?.stats ?? []);
+        const refreshStatus = statusElement("p", "stat-refresh-status");
+        if (!legacyVariantOnly) reference = weaponReference(weaponSectionEl, weaponData?.stats ?? [], views);
         let confirmedAffinity = activeAffinity || availableAffinities[0] || "";
         let confirmedUpgrade = availableUpgrades.includes(activeUpgrade) ? activeUpgrade : availableUpgrades[0];
         let matrix: ReturnType<typeof mountWeaponMatrix> | undefined;
@@ -1230,7 +1263,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
           weaponSectionEl.setAttribute("aria-busy", String(busy));
           weaponSectionEl.classList.toggle("is-updating", busy);
           for (const button of readers) button.disabled = busy;
-          for (const control of weaponSectionEl.querySelectorAll<HTMLElement>(".weapon-boss-links, .workshop-casting")) {
+          for (const control of weaponSectionEl.querySelectorAll<HTMLElement>(".weapon-boss-links")) {
             control.inert = busy;
           }
         };
@@ -1241,6 +1274,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
           const nextAffinity = affinitySelect?.value ?? activeAffinity;
           const nextUpgrade = upgradeSelect ? Number(upgradeSelect.value) : activeStat?.upgrade_level ?? null;
           refreshStatus.textContent = "";
+          workshop.placeStatus();
           if ((!affinitySelect || nextAffinity === confirmedAffinity) && (!upgradeSelect || nextUpgrade === confirmedUpgrade)) {
             setUpdating(false);
             resumeEffects?.();
@@ -1315,7 +1349,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
             if (workshop.panel) workshop.panel.hidden = false;
             const title = displayEntryNames(response.entry.name_zh, response.entry.name_en).primary;
             const draft = takeTrial(options.api, trialIdentity(latest));
-            const restored = draft?.kind === "workshop" ? draft : undefined;
+            const restored = draft?.kind === "workshop" ? draft : views?.read("workshopDraft");
             if (workshop.panel && options.api.datasetId === "eldenring" && response.profile === "local-full"
               && latest.projection_version === "p10-equipment-v1" && latest.requirements && !Array.isArray(latest.requirements)) {
               player = workshopAttributes(workshop.panel, latest, (points, twoHanded) => {
@@ -1324,7 +1358,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
                 (options.selectedDatasets?.length ?? 1) === 1 && typeof options.api.catalog === "function"
                   ? points => { if (active()) sendWorkshopStats(options.api, points); } : undefined,
                 options.linksAvailable ? { api: options.api, build: response.build_id, signal: controller.signal,
-                  links: options.linksAvailable } : undefined, restored);
+                  links: options.linksAvailable } : undefined, restored, value => views?.write("workshopDraft", value));
               const config = currentConfig(canonicalId, latest);
               if (config && requestedPlan(options.query, response.build_id, config)) {
                 const points = takeWorkshopStats(options.api, location.hash);
@@ -1340,7 +1374,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
                   if (!active() || !availableAffinities.includes(affinity)) return;
                   affinitySelect.value = affinity;
                   void refreshWeaponStatsInPlace();
-                }, affinitySelect.compatibility);
+                }, affinitySelect.compatibility, views);
             }
             weaponEffects?.setPlayer(player?.read() ?? null, restored?.twoHanded);
             if (workshop.panel && shield && player && options.api.localReader?.()) {
@@ -1351,7 +1385,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
             }
             const planSource = weaponEffects ?? shieldAshes;
             if (workshop.panel && planSource) {
-              if (restored || (options.query.get("setup") === response.build_id && !views?.read("workshop"))) {
+              if (draft?.kind === "workshop" || (options.query.get("setup") === response.build_id && views?.read("workshop") == null)) {
                 workshop.panel.open = true;
               }
               if (player && options.api.localReader?.()) {
@@ -1366,6 +1400,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
                   tryEquipment(canonicalId + "?" + planQuery(plan, response.build_id), undefined,
                     { stat: latest, points: points ?? undefined });
                 }, "text-link");
+                tryOn.dataset.trialReturn = "workshop";
                 tryOn.disabled = !planSource.read();
                 player.editor.querySelector(".workshop-stats__actions")?.append(tryOn);
               }
@@ -1373,7 +1408,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
             if (shield && workshop.panel && options.api.datasetId === "eldenring"
                 && latest.game_version === "1.17.1" && availableUpgrades.length > 1) {
               updateSmithing = smithingPlanner(workshop.panel, options.api, canonicalId, response.build_id,
-                availableUpgrades, latest, controller.signal);
+                availableUpgrades, latest, controller.signal, views);
             }
             matrix = mountWeaponMatrix(workshop.panel ?? weaponSectionEl, {
               views, shield,
@@ -1383,6 +1418,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
               select({ affinity, level }) {
                 if ((!affinitySelect && affinity !== confirmedAffinity) || (!upgradeSelect && level !== confirmedUpgrade)
                   || (affinitySelect && !availableAffinities.includes(affinity)) || (upgradeSelect && !availableUpgrades.includes(level))) {
+                  workshop.placeStatus();
                   refreshStatus.textContent = t("正文没有可核对的这一组配置。", "This configuration is missing from the article.");
                   return;
                 }
@@ -1391,7 +1427,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
                 void refreshWeaponStatsInPlace();
               },
             });
-            if (workshop.panel) groupWorkshopTools(workshop.panel);
+            if (workshop.panel) groupWorkshopTools(workshop.panel, views);
           });
         }
 
@@ -1436,6 +1472,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       }
       const back = container.querySelector<HTMLAnchorElement>(".entry-back");
       if (back) configureEntryBack(back, options);
+      if (retryFocused) back?.focus({ preventScroll: true });
       const anchor = pageQuery.get("anchor");
       const questPosition = options.readQuestPosition?.();
       restoringQuest = true;
@@ -1489,24 +1526,18 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       restoringQuest = false;
       const guideKey = `classGuideState:${options.api.datasetId ?? "eldenring"}:${response.build_id}:${options.entityId}`;
       const guideDisclosures = [...container.querySelectorAll<HTMLDetailsElement>(".class-guide-disclosure")];
-      if (guideDisclosures.length && typeof sessionStorage !== "undefined") {
+      if (guideDisclosures.length) {
         try {
-          const raw = sessionStorage.getItem(guideKey);
-          if (raw) {
-            const saved = JSON.parse(raw) as { open?: string[] };
-            const openSet = new Set(saved.open ?? []);
-            for (const item of guideDisclosures) {
-              if (item.dataset.guideGroup && openSet.has(item.dataset.guideGroup)) item.open = true;
-            }
+          const opened = views?.read("classGuides") ?? JSON.parse(sessionStorage.getItem(guideKey) ?? "null")?.open;
+          if (Array.isArray(opened)) {
+            for (const item of guideDisclosures) item.open = opened.includes(item.dataset.guideGroup);
           }
         } catch { /* Ignore storage errors in restricted contexts. */ }
         const persistGuide = (): void => {
-          try {
-            const open = guideDisclosures
-              .filter((item) => item.open && item.dataset.guideGroup)
-              .map((item) => item.dataset.guideGroup!);
-            sessionStorage.setItem(guideKey, JSON.stringify({ open }));
-          } catch { /* Ignore storage errors. */ }
+          const open = guideDisclosures.flatMap(item => item.open && item.dataset.guideGroup ? [item.dataset.guideGroup] : []);
+          views?.write("classGuides", open);
+          try { sessionStorage.setItem(guideKey, JSON.stringify({ open })); }
+          catch { /* Visit history still restores this page. */ }
         };
         for (const item of guideDisclosures) item.addEventListener("toggle", persistGuide);
         for (const link of container.querySelectorAll<HTMLAnchorElement>(".class-guide-link")) {
@@ -1537,6 +1568,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       if (widgetRoots.crafting) {
         let craftingAnchorAdded = false;
         widgetDisposers.push(mountCraftingView(widgetRoots.crafting, {
+          updateLayout,
           api: options.api,
           history: views,
           entityId: canonicalId,
@@ -1548,11 +1580,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
           onSectionAvailable: (sectionEl) => {
             if (craftingAnchorAdded) return;
             craftingAnchorAdded = true;
-            const { directory, contentRoot, sectionsContainer } = widgetRoots;
-            directory.add(sectionEl, "crafting", t("制作关系", "Crafting"));
-            if (!directory.nav.isConnected && directory.nav.childElementCount > 1) {
-              contentRoot.insertBefore(directory.nav, sectionsContainer);
-            }
+            indexSection(sectionEl, "crafting", t("制作关系", "Crafting"));
             if (!restored) revealLate("section-crafting");
           },
         }));
@@ -1565,25 +1593,22 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       if (!active()) return;
       container.setAttribute("aria-busy", "false");
       const copy = errorCopy(error);
-      const isNotFound = error instanceof ApiClientError && (error.status === 404 || error.code === "not_found");
-      const panel = createStatePanel({
-        kind: "error",
-        title: copy.title,
-        message: copy.message,
-      });
+      const panel = createStatePanel({ kind: "error", ...copy });
       const actions = element("div", "entry-error-actions");
-      if (isNotFound || options.returnIndexTitle || options.returnEntryHash || options.acquisitionOrigin || publicChapter(options)) {
-        const back = textLink("#/search", t("返回检索", "Back to Search"), "text-link");
-        configureEntryBack(back, options);
-        actions.append(back);
+      const back = textLink("#/search", t("返回检索", "Back to Search"));
+      configureEntryBack(back, options);
+      actions.append(back);
+      if (copy.retry) {
+        actions.append(makeButton(t("重试", "Retry"), () => {
+          if (active() && !options.retryEntry?.()) void run(next);
+        }, "button button--secondary"));
+      } else if (error instanceof ApiClientError && (error.status === 401 || error.status === 403)) {
+        actions.append(textLink("#/home", t("返回首页", "Home")));
       }
-      const retry = makeButton(t("重试", "Retry"), undefined, "button button--secondary");
-      retry.addEventListener("click", () => {
-        if (!options.retryEntry?.()) void run(next);
-      });
-      actions.append(retry);
+      const focused = container.querySelector(".entry-error-actions :focus")?.tagName;
       panel.querySelector("div")?.append(actions);
       container.replaceChildren(panel);
+      if (focused) (actions.querySelector<HTMLElement>(focused) ?? back).focus();
     }
   };
 
@@ -1608,6 +1633,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
     if (positionTimer !== null) clearTimeout(positionTimer);
     container.removeEventListener("click", questClick);
     container.removeEventListener("toggle", saveQuestPosition, true);
+    container.removeEventListener("change", saveQuestPosition);
     container.removeEventListener("focusin", saveQuestPosition);
     window.removeEventListener("scroll", scrollPosition);
     window.removeEventListener("scroll", syncBackToTop);

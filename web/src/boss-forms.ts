@@ -160,6 +160,13 @@ export function formLabel(row: BossForm) {
   return [row.title, row.sub].filter(Boolean).join(" · ");
 }
 
+export function restoreControl(control: HTMLElement | null | undefined, top?: number) {
+  if (!control?.isConnected || top == null) return;
+  control.focus({ preventScroll: true });
+  const offset = control.getBoundingClientRect().top - top;
+  if (offset) window.scrollBy({ top: offset, behavior: "instant" });
+}
+
 function formHeading(row: BossForm, selected: boolean) {
   const th = element("th");
   th.scope = "col";
@@ -178,7 +185,7 @@ export function formTable(forms: BossForm[], caption: string, selected?: BossFor
   const table = element("table");
   table.createCaption().textContent = caption + " · PvE v" + version;
   const header = table.createTHead().insertRow();
-  const heading = element("th", undefined, "形态与依据");
+  const heading = element("th", undefined, "项目");
   heading.scope = "col";
   header.append(heading, ...forms.map(row => formHeading(row, row === selected)));
   const body = table.createTBody();
@@ -238,7 +245,12 @@ export function bossForms(forms: BossForm[], selected: BossForm, field: string) 
   }
   if (forms.length > 2) {
     const scroller = element("div", "boss-forms__scroll");
-    table.style.minWidth = 7 + forms.length * 7 + "rem";
+    table.style.setProperty("--records", String(forms.length));
+    scroller.addEventListener("focusin", event => {
+      if (event.target instanceof HTMLAnchorElement && event.target.matches(":focus-visible")) {
+        event.target.scrollIntoView?.({ block: "nearest", inline: "nearest", behavior: "instant" });
+      }
+    });
     scroller.append(table);
     panel.append(scroller);
   } else panel.append(table);

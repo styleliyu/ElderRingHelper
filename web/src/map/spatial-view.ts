@@ -2,6 +2,7 @@ import { button as control, element as el } from "../dom";
 import { itemScopes, itemTypes, type RouteClue } from "../api/map-routes";
 import { entryTypeLabel } from "../entry-detail/entry-controls";
 import { displayEntryNames, t } from "../i18n";
+import { scopeLabel, sheetName } from "./labels";
 import {
   createSpatialIndex, type ItemRoute, type SpatialIndex, type SpatialResult, type SpatialScope,
   type SpatialSource, type SpatialSpace, type SpatialTarget, type SpatialViewport,
@@ -33,8 +34,6 @@ const PAGE = 8;
 const MAX_ZOOM = 128;
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
 const methodLabel = (method: SpatialRoute["method"]) => method === "pickup" ? t("拾取", "Pickup") : t("宝箱", "Chest");
-const scopeLabel = (scope: SpatialRoute["scope"]) =>
-  scope === "base" ? t("本篇", "Base game") : scope === "dlc" ? "DLC" : t("归属待核实", "Scope unknown");
 const siteCount = (count: number) => t(count + " 个地点", count + (count === 1 ? " site" : " sites"));
 const title = (route: SpatialRoute) => displayEntryNames(route.name, route.name_en).primary;
 
@@ -46,7 +45,7 @@ function filter<T extends string>(
   label: string, values: readonly T[], name: (key: T) => string, initial: T | undefined, update: (value?: T) => void,
 ) {
   const menu = el("select", "spatial-filter");
-  menu.setAttribute("aria-label", label);
+  menu.ariaLabel = label;
   menu.add(new Option(label, ""));
   for (const value of values) menu.add(new Option(name(value), value));
   if (initial && values.includes(initial)) menu.value = initial;
@@ -127,10 +126,10 @@ function renderList(
         const row = el("div", "spatial-item");
         const choose = button(title(route), () => act(target, false), "spatial-pick");
         choose.dataset.spatialKey = "item/" + target.marker_id;
-        choose.setAttribute("aria-pressed", String(target === result.selected));
+        choose.ariaPressed = String(target === result.selected);
         choose.append(el("small", "", methodLabel(target.method) + " · " + entryTypeLabel(route.entity_type)));
         const read = button(t("词条", "Read"), () => act(target, true), "spatial-read");
-        read.setAttribute("aria-label", t("查看词条 ", "Read entry for ") + title(route));
+        read.ariaLabel = t("查看词条 ", "Read entry for ") + title(route);
         read.dataset.spatialKey = "read/" + target.marker_id;
         row.append(choose, read);
         group.append(row);
@@ -165,21 +164,19 @@ export function mountSpatialView(host: HTMLElement, options: SpatialViewOptions)
   const state = initial(space, options.initialState);
   const root = el("section", "spatial-view");
   const heading = el("header", "spatial-heading");
-  const layer = space.map_layer === "underground" ? t("地下", "Underground")
-    : space.map_layer === "realm_of_shadow" ? t("幽影之地", "Realm of Shadow") : t("交界地地表", "Lands Between");
   const name = t("位置示意", "Location diagram");
-  root.setAttribute("aria-label", name);
-  heading.append(el("h2", "", name), el("span", "", layer + t(" · 楼层 ", " · Floor ") + space.floor));
+  root.ariaLabel = name;
+  heading.append(el("h2", "", name), el("span", "", sheetName(space)));
   const layout = el("div", "spatial-layout");
   const map = el("div", "spatial-map");
   const stage = el("div", "spatial-stage");
   stage.tabIndex = 0;
-  stage.setAttribute("role", "group");
-  stage.setAttribute("aria-label", t("方向键平移，加减键缩放，Home 键全览",
-    "Arrow keys pan, plus and minus zoom, Home resets"));
-  stage.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight ArrowUp ArrowDown - = Home");
+  stage.role = "group";
+  stage.ariaLabel = t("方向键平移，加减键缩放，Home 键全览",
+    "Arrow keys pan, plus and minus zoom, Home resets");
+  stage.ariaKeyShortcuts = "ArrowLeft ArrowRight ArrowUp ArrowDown - = Home";
   const paper = el("div", "spatial-paper");
-  paper.setAttribute("aria-hidden", "true");
+  paper.ariaHidden = "true";
   const pins = el("div", "spatial-pins");
   const empty = el("span", "spatial-empty", t("此范围没有符合筛选的目标", "No matching targets in this area"));
   stage.append(paper, pins, empty);
@@ -188,8 +185,8 @@ export function mountSpatialView(host: HTMLElement, options: SpatialViewOptions)
   const level = el("span", "spatial-level");
   const out = button("−", () => zoom(state.zoom / 2));
   const more = button("+", () => zoom(state.zoom * 2));
-  out.setAttribute("aria-label", t("缩小", "Zoom out"));
-  more.setAttribute("aria-label", t("放大", "Zoom in"));
+  out.ariaLabel = t("缩小", "Zoom out");
+  more.ariaLabel = t("放大", "Zoom in");
   const home = button(t("全览", "Overview"), () => zoom(1));
   const center = button(t("定位所选", "Find selection"), () => {
     const target = selected();
@@ -206,9 +203,9 @@ export function mountSpatialView(host: HTMLElement, options: SpatialViewOptions)
   )));
 
   const panel = el("section", "spatial-panel");
-  panel.setAttribute("aria-label", t("地点物品", "Items at these sites"));
+  panel.ariaLabel = t("地点物品", "Items at these sites");
   const selection = el("p", "spatial-selection");
-  selection.setAttribute("aria-live", "polite");
+  selection.ariaLive = "polite";
   const list = el("ol", "spatial-sites");
   const pager = el("div", "spatial-pages");
   const pageLabel = el("span", "");
@@ -317,8 +314,8 @@ export function mountSpatialView(host: HTMLElement, options: SpatialViewOptions)
       const pin = button(text, () => choose(target, false), "spatial-pin");
       const label = title(routes.get(target.route_id)!) + (sites > 1 ? " · " + siteCount(sites) : "");
       pin.title = label;
-      pin.setAttribute("aria-label", label);
-      pin.setAttribute("aria-pressed", String(target === result.selected));
+      pin.ariaLabel = label;
+      pin.ariaPressed = String(target === result.selected);
       pin.dataset.spatialKey = "pin/" + target.marker_id;
       pin.style.left = 24 + (target.x - view.left) * px + "px";
       pin.style.top = 24 + (target.y - view.top) * py + "px";
@@ -329,9 +326,9 @@ export function mountSpatialView(host: HTMLElement, options: SpatialViewOptions)
     empty.hidden = result.target_count > 0;
     stage.classList.toggle("can-pan", state.zoom > 1);
     level.textContent = state.zoom + "×";
-    out.setAttribute("aria-disabled", String(state.zoom === 1));
-    more.setAttribute("aria-disabled", String(state.zoom === MAX_ZOOM));
-    center.setAttribute("aria-disabled", String(!state.selected_marker_id));
+    out.ariaDisabled = String(state.zoom === 1);
+    more.ariaDisabled = String(state.zoom === MAX_ZOOM);
+    center.ariaDisabled = String(!state.selected_marker_id);
     pages = Math.max(1, Math.ceil(result.target_count / PAGE));
     state.page = Math.min(pages - 1, state.page);
     const chosen = selected();
@@ -340,8 +337,8 @@ export function mountSpatialView(host: HTMLElement, options: SpatialViewOptions)
       + (result.selected ? "" : t(" · 视野外", " · Outside view")) : "";
     renderList(list, result, routes, state.page, choose);
     pager.hidden = pages === 1;
-    previous.setAttribute("aria-disabled", String(!state.page));
-    next.setAttribute("aria-disabled", String(state.page === pages - 1));
+    previous.ariaDisabled = String(!state.page);
+    next.ariaDisabled = String(state.page === pages - 1);
     pageLabel.textContent = state.page + 1 + " / " + pages;
     if (focusKey) {
       const current = Array.from(root.querySelectorAll<HTMLElement>("[data-spatial-key]"))

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { ApiClient } from "./api/client";
+import { ApiClient, ApiClientError } from "./api/client";
 import { fixtureEntryDetail } from "./api/fixtures";
 import { createApp } from "./app";
 import { moveTo, pausePageChange } from "./transition.test-support";
@@ -42,6 +42,7 @@ it("opens editorial collections from a public deep link without enabling private
   const index = vi.spyOn(api, "wikiTopics");
   const privateTopic = vi.spyOn(api, "readTopic");
   start(api, "/ui/#/topic/collections");
+  await vi.dynamicImportSettled();
   await vi.waitFor(() => expect(root.querySelector<HTMLAnchorElement>(".collection-group a")?.hash)
     .toBe("#/topic/collections?set=sky"));
   expect(collections).toHaveBeenCalledWith(expect.any(AbortSignal), undefined, true);
@@ -125,6 +126,32 @@ it.each([390, 1280])("retries the exact failed entry read without remounting the
   expect(root.querySelector(".content-panel")).toBe(panel);
   expect(registry).toHaveBeenCalledOnce();
   expect(mount).toHaveBeenCalledOnce();
+});
+
+it("keeps a pending registry and keyboard focus when retrying a single-library entry", async () => {
+  const api = new ApiClient({ mode: "fixture" });
+  const choices = [{ id: "eldenring", label: "原版", available: true, capabilities: { detail: true } }];
+  let finish!: () => void;
+  const registry = vi.spyOn(api, "datasets").mockReturnValue(new Promise(resolve => {
+    finish = () => resolve({ default: "eldenring", datasets: choices });
+  }));
+  const failure = new ApiClientError("slow", "http", 429);
+  const read = vi.spyOn(api, "entryDetail").mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+  const mount = vi.spyOn(entries, "mountEntryDetailPage");
+  start(api, "/ui/" + entry);
+  const retry = () => root.querySelector<HTMLButtonElement>(".entry-error-actions button");
+  await vi.waitFor(() => expect(retry()).not.toBeNull());
+  const first = retry()!;
+  first.focus();
+  first.click();
+  await vi.waitFor(() => expect(retry()).not.toBe(first));
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(mount).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(retry());
+  finish();
+  expect(await mount.mock.calls[0]![1].allDatasets).toEqual(choices);
+  expect(registry).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(retry());
 });
 
 it("waits for refreshed library permissions before remounting a multi-library entry on retry", async () => {

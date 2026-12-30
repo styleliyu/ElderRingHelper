@@ -29,6 +29,9 @@ export function upgradeControl(levels: readonly number[], selected: number, chan
   group.onpointerdown = event => {
     if (event.target instanceof HTMLButtonElement && document.activeElement === input) event.preventDefault();
   };
+  group.onclick = event => {
+    if (!event.detail && event.target instanceof HTMLButtonElement && event.target.disabled) input.focus();
+  };
 
   function parse(value: string) {
     return /^\d+$/.test(value) ? steps.indexOf(Number(value)) : -1;

@@ -16,6 +16,19 @@ export function categoryLabel(id: string, zh: string): string {
   return isEn() ? (CATEGORY_LABELS_EN[id] ?? zh) : zh;
 }
 
+export function catalogFacets() {
+  return [
+    ["weapon_types", t("武器类型", "Weapon Type")],
+    ["effects", t("武器固有效果", "Passive Effects")],
+    ["factions", t("已知阵营", "Factions")],
+    ["armor_slots", t("防具部位", "Armor Slot")],
+    ["place_regions", t("所在区域", "Region")],
+    ["guide_roles", t("攻略内容与用途", "Guide topics and uses")],
+    ["acquisition_types", t("获取途径", "How to obtain")],
+    ["regions", t("获取地区", "Acquisition area")],
+  ] as const;
+}
+
 export function coveredCategoryLabel(
   [id, label, members]: typeof CATEGORIES[number], typeCounts?: Record<string, number>,
 ): string {
@@ -47,38 +60,55 @@ export function categoryCoverage(data: CatalogResponse): Record<string, number> 
 
 let nextQuickId = 0;
 
-function categoryRail(strip: HTMLElement) {
-  const rail = element("div", "category-rail");
-  strip.id = `category-quick-${++nextQuickId}`;
-  function arrow(direction: -1 | 1): HTMLButtonElement {
-    const button = element("button");
+export function railControls(strip: HTMLElement, tabs?: { signal: AbortSignal; manual: () => void }) {
+  let position = 0;
+  const limit = () => Math.max(0, strip.scrollWidth - strip.clientWidth);
+  function arrow(direction: -1 | 1) {
+    const button = element("button", tabs ? "multi-tab-scroll" : "category-quick__arrow");
     button.type = "button";
-    button.className = "category-quick__arrow";
     button.dataset.direction = direction < 0 ? "left" : "right";
-    button.title = direction < 0 ? t("查看左侧分类", "Show categories to the left") : t("查看右侧分类", "Show categories to the right");
+    if (tabs) {
+      button.id = strip.id + "-" + button.dataset.direction;
+      button.hidden = true;
+      button.title = direction < 0 ? t("查看左侧资料库", "Show datasets to the left") : t("查看右侧资料库", "Show datasets to the right");
+    } else {
+      button.title = direction < 0 ? t("查看左侧分类", "Show categories to the left") : t("查看右侧分类", "Show categories to the right");
+    }
     button.setAttribute("aria-label", button.title);
     button.setAttribute("aria-controls", strip.id);
-    button.hidden = true;
     button.onclick = () => {
-      if (button.getAttribute("aria-disabled") !== "true") move(strip.scrollLeft + direction * Math.floor(strip.clientWidth * 0.8));
+      if (tabs?.signal.aborted || button.getAttribute("aria-disabled") === "true") return;
+      tabs?.manual();
+      move(strip.scrollLeft + direction * Math.floor(strip.clientWidth * .8));
     };
     return button;
   }
   const left = arrow(-1), right = arrow(1);
-  rail.append(left, strip, right);
-
-  function edge(button: HTMLButtonElement, reached: boolean): void {
+  function edge(button: HTMLButtonElement, reached: boolean) {
     button.setAttribute("aria-disabled", String(reached));
     button.tabIndex = reached ? -1 : 0;
   }
-  function syncEdges(): void {
-    edge(left, strip.scrollLeft <= 1);
-    edge(right, strip.scrollWidth - strip.clientWidth - strip.scrollLeft <= 1);
+  function syncEdges() {
+    position = strip.scrollLeft;
+    edge(left, position <= 1);
+    edge(right, limit() - position <= 1);
   }
-  function move(position: number): void {
-    strip.scrollLeft = Math.max(0, Math.min(position, strip.scrollWidth - strip.clientWidth));
+  function move(next: number) {
+    strip.scrollLeft = Math.max(0, Math.min(limit(), next));
     syncEdges();
   }
+  strip.addEventListener("scroll", () => {
+    if (tabs && Math.abs(strip.scrollLeft - Math.min(position, limit())) > 1) tabs.manual();
+    syncEdges();
+  }, { passive: true, signal: tabs?.signal });
+  return { left, right, move, syncEdges, reset: () => { position = 0; } };
+}
+
+function categoryRail(strip: HTMLElement) {
+  const rail = element("div", "category-rail");
+  strip.id = `category-quick-${++nextQuickId}`;
+  const { left, right, move, syncEdges } = railControls(strip);
+  rail.append(left, strip, right);
   function center(button: HTMLElement): void {
     if (strip.clientWidth) move(button.offsetLeft - (strip.clientWidth - button.offsetWidth) / 2);
   }
@@ -101,7 +131,6 @@ function categoryRail(strip: HTMLElement) {
     else syncEdges();
     lastLayout = key;
   }
-  strip.addEventListener("scroll", syncEdges, { passive: true });
   strip.addEventListener("focusin", event => {
     if (event.target instanceof HTMLButtonElement && event.target.matches(":focus-visible")) center(event.target);
   });

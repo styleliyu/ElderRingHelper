@@ -121,7 +121,7 @@ describe("catalog coverage", () => {
       catalog_summary: { ...summary, facets: { ...summary.facets, acquisition_types: [{ value: "pickup", count: 8 }] } },
     }]);
     expect(dialog.querySelector(".dataset-coverage__edition")?.textContent).toBe(en
-      ? "26.2 · Catalog 2026-12-26 · Names & categories only" : "26.2 · 目录 2026-12-26 · 仅名称与分类");
+      ? "26.2 · Names & categories only" : "26.2 · 仅名称与分类");
     expect(dialog.querySelector(".dataset-coverage__status")?.textContent).toBe(en ? "Available" : "可用");
     expect(dialog.querySelector("summary")?.textContent).toBe(en ? "Browse by category" : "按分类浏览");
     expect(links.map(link => link.hash)).toEqual(["#/search", "#/search?category=weapons", "#/search?category=items"]);
@@ -205,8 +205,8 @@ describe("catalog coverage", () => {
       expect(dialog.open).toBe(true);
     }
     const row = dialog.querySelector('[data-dataset="erte-guide"]')!;
-    expect(row.textContent).toContain("Guide 2026-12-26");
-    expect(row.textContent).not.toContain("2026-12-26.1");
+    expect(row.querySelector(".dataset-coverage__edition")?.textContent).toBe("Curated entries");
+    expect(row.outerHTML).not.toContain("2026-12-26");
     expect(row.textContent).not.toContain("erte-notes");
     expect(dialog.querySelector('details[open]')?.closest("section")?.dataset.dataset).toBe(base.id);
     expect(location.href).toBe(initial);
@@ -250,7 +250,7 @@ describe("catalog coverage", () => {
     expect(links.some(link => link.hash === "#/search?illustrated=1&show=eldenring")).toBe(true);
     expect(links.some(link => link.hash.includes("illustrated=1&show=clever-guide"))).toBe(false);
     expect(dialog.querySelector('[data-dataset="clever-guide"] .dataset-coverage__edition')?.textContent)
-      .toBe("26.2 · Guide 2026-12-26 · Curated entries");
+      .toBe("26.2 · Curated entries");
     expect(dialog.textContent).not.toMatch(/curated cards|with acquisition notes|Totals count|may overlap/);
   });
 
@@ -260,7 +260,7 @@ describe("catalog coverage", () => {
     const { dialog } = mount([mod, missing, offline]);
     const [curated, absent, disabled] = dialog.querySelectorAll("section");
     expect(curated?.querySelector("a")?.textContent).toBe("全部词条");
-    expect(curated?.querySelector(".dataset-coverage__edition")?.textContent).toBe("26.2 · 资料 2026-12-26 · 精选图鉴");
+    expect(curated?.querySelector(".dataset-coverage__edition")?.textContent).toBe("26.2 · 精选图鉴");
     expect(curated?.querySelector('a[href*="illustrated"], a[href*="acquisition_types"]')).toBeNull();
     expect(curated?.textContent).not.toMatch(/带图词条|张资料卡|含获取说明/);
     expect(absent?.querySelector(".dataset-coverage__edition")?.textContent).toBe("1.17.1 · 部分收录");

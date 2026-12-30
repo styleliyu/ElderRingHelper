@@ -1,4 +1,5 @@
 import type { Attribute } from "./api/weapon-matrix";
+import type { InvestmentDraft } from "./entry-detail/workshop-investment";
 
 export interface WorkshopDraft {
   kind: "workshop";
@@ -6,6 +7,7 @@ export interface WorkshopDraft {
   open: boolean;
   equipped: boolean;
   twoHanded: boolean;
+  investment?: InvestmentDraft;
 }
 
 type TrialDraft = WorkshopDraft | { kind: "compare"; fields: ReadonlyMap<Attribute, string> };

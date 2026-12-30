@@ -1,5 +1,6 @@
+import { statusElement } from "./dom";
 import { isEn, t } from "./i18n";
-import { NOTE_LIMIT } from "./saved-progress";
+import { NOTE_LIMIT, sessionWarning } from "./saved-progress";
 import { entryLabel } from "./saved-label";
 
 export { renderSavedPage } from "./saved-page";
@@ -66,25 +67,31 @@ function recordFromKey(key: string, value: SavedItem | string | null): SavedReco
   return { dataset, item };
 }
 
+function stored(key: string) {
+  try { return window.localStorage.getItem(key); } catch { return; }
+}
+
 export class SavedLibrary {
-  private readonly temporary = new Map<string, SavedItem | null>();
+  private readonly temporary = new Map<string, { item: SavedItem | null; before: string | null }>();
   private readonly writers = new Map<string, symbol>();
 
-  records(): SavedRecord[] {
+  records(unavailable?: () => void): SavedRecord[] {
     const records: SavedRecord[] = [];
+    const add = (key: string) => {
+      const value = this.read(key);
+      if (value === undefined) return unavailable?.();
+      const record = recordFromKey(key, value);
+      if (record) records.push(record);
+    };
     try {
       const storage = window.localStorage;
       for (let i = 0; i < storage.length; i++) {
         const key = storage.key(i);
         if (!key?.startsWith(PREFIX) || this.temporary.has(key)) continue;
-        const record = recordFromKey(key, storage.getItem(key));
-        if (record) records.push(record);
+        add(key);
       }
-    } catch { /* Session-only changes remain available when storage is blocked. */ }
-    for (const [key, item] of this.temporary) {
-      const record = recordFromKey(key, item);
-      if (record) records.push(record);
-    }
+    } catch { unavailable?.(); }
+    for (const key of this.temporary.keys()) add(key);
     return records;
   }
 
@@ -98,24 +105,40 @@ export class SavedLibrary {
     return counts;
   }
 
-  has(dataset: string, item: SavedItem): boolean {
-    const key = keyFor(dataset, item);
-    if (this.temporary.has(key)) return this.temporary.get(key) !== null;
-    try { return window.localStorage.getItem(key) !== null; } catch { return false; }
+  private read(key: string) {
+    const current = stored(key);
+    const pending = this.temporary.get(key);
+    if (pending) {
+      if (current === undefined || current === pending.before) return pending.item;
+      this.temporary.delete(key);
+    }
+    return current;
   }
 
-  set(dataset: string, item: SavedItem, saved: boolean): boolean {
+  has(dataset: string, item: SavedItem): boolean {
+    return this.read(keyFor(dataset, item)) != null;
+  }
+
+  // Only null confirms the bookmark is absent. A read error must not authorize an overwrite.
+  get(dataset: string, item: SavedItem) {
+    const key = keyFor(dataset, item);
+    const value = this.read(key);
+    return value == null ? value : recordFromKey(key, value)?.item;
+  }
+
+  set(dataset: string, item: SavedItem, saved: boolean, persist = true): boolean {
     const key = keyFor(dataset, item);
     this.writers.delete(key);
-    try {
-      if (saved) window.localStorage.setItem(key, encodeItem(item));
-      else window.localStorage.removeItem(key);
-      this.temporary.delete(key);
-      return true;
-    } catch {
-      this.temporary.set(key, saved ? item : null);
-      return false;
+    if (persist) {
+      try {
+        if (saved) window.localStorage.setItem(key, encodeItem(item));
+        else window.localStorage.removeItem(key);
+        this.temporary.delete(key);
+        return true;
+      } catch { /* Retain the change until storage recovers or a newer version arrives. */ }
     }
+    this.temporary.set(key, { item: saved ? item : null, before: persist ? stored(key) ?? null : null });
+    return false;
   }
 
   private trackedWrites() {
@@ -194,8 +217,7 @@ export function savedToggle(library: SavedLibrary, dataset: string, getItem: () 
   const button = document.createElement("button");
   button.type = "button";
   button.className = "button button--quiet save-toggle";
-  const status = document.createElement("small");
-  status.setAttribute("role", "status");
+  const status = statusElement("small");
   const update = (): void => {
     const item = getItem();
     const selected = library.has(dataset, item);
@@ -207,9 +229,14 @@ export function savedToggle(library: SavedLibrary, dataset: string, getItem: () 
   };
   button.onclick = () => {
     const item = getItem();
-    const saved = !library.has(dataset, item);
-    const persisted = library.set(dataset, item, saved);
-    status.textContent = persisted ? "" : t("更改仅在本次使用中生效", "Saved for this session only");
+    const saved = button.getAttribute("aria-pressed") !== "true";
+    const current = library.get(dataset, item);
+    if (!!current === saved) {
+      status.textContent = t("请核对收藏状态后重试", "Check the saved state and retry.");
+      return update();
+    }
+    const persisted = library.set(dataset, item, saved, current !== undefined);
+    status.textContent = sessionWarning(persisted);
     control.dispatchEvent(new CustomEvent("savedchange", { bubbles: true, detail: { kind: item.kind, id: item.id } }));
     update();
   };

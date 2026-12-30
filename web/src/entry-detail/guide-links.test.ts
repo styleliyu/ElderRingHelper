@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ApiClient } from "../api/client";
 import { fixtureEntryDetail } from "../api/fixtures";
 import type { DatasetChoice, GuideLink } from "../api/types";
+import type { PanelHistory } from "../entry-reading";
 import { setLocale } from "../i18n";
 import { entryHash, resolveRoute } from "../router";
 import { guideLinks, hydrateGuideLinkThumbnails } from "./guide-links";
@@ -48,6 +49,26 @@ afterEach(() => {
   vi.unstubAllGlobals();
   setLocale("zh", false);
   history.replaceState(null, "", "/ui/#/search");
+});
+
+it("omits only the exact shop evidence already shown in the article, retaining other notes about the same person", () => {
+  const detail = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword")!);
+  const sale: GuideLink = {
+    ...base, kind: "related", entity_id: "er:npc:autumn-guide-merchant", entity_type: "npc",
+    name_zh: "晨星", name_en: "Dawn", evidence_id: detail.entry.entity_id, qualifier_zh: null, qualifier_en: null,
+    evidence_zh: "晨星出售，限购 2。", evidence_en: "Sold by Dawn, limit 2.",
+  };
+  const note = { ...sale, evidence_zh: "夜晚暂停营业。", evidence_en: "Closed at night." };
+  const shown = new Set([sale]);
+  detail.guide_links = [sale, note];
+  const read = () => guideLinks(detail, guide.id, vi.fn(), shown);
+  const section = read()!;
+  expect(section.querySelectorAll(".guide-link")).toHaveLength(1);
+  expect(section.querySelector("blockquote")?.textContent).toBe(note.evidence_zh);
+  expect(section.querySelector<HTMLAnchorElement>(".guide-link__target")!.hash).toBe(entryHash(note.entity_id));
+  detail.guide_links = [sale];
+  expect(read()).toBeNull();
+  expect(guideLinks(detail, guide.id, vi.fn())?.querySelector("blockquote")?.textContent).toBe(sale.evidence_zh);
 });
 
 it("presents a default skill with its scope and exact quote, opens the source without reloading", async () => {
@@ -161,7 +182,7 @@ it("drops unsupported, unqualified, off-site and cross-dataset links without hid
   expect(root.querySelector(".guide-excerpt")?.textContent).toContain(base.evidence_zh);
 });
 
-function longGroup(recipes = false) {
+function longGroup(recipes = false, views?: PanelHistory) {
   const detail = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword"));
   const id = "er:item:autumn-guide-shop";
   Object.assign(detail.entry, { entity_id: id, entity_type: "item", name_zh: "商店", name_en: "Shop" });
@@ -182,7 +203,7 @@ function longGroup(recipes = false) {
   detail.guide_links = [...links, { ...links[7]! },
     { ...links[7]!, entity_id: "er:armor:winter-guide-same-name", qualifier_zh: "另一资料库" }];
   const show = vi.fn();
-  const section = guideLinks(detail, guide.id, show)!;
+  const section = guideLinks(detail, guide.id, show, undefined, views)!;
   const search = section.querySelector<HTMLInputElement>(recipes ? ".guide-recipes__filter" : ".guide-links__filter")!;
   const filter = (value: string) => {
     search.value = value;
@@ -237,6 +258,54 @@ it("filters all verified shop targets, keeps citation state, and restores an exp
   expect(more.querySelectorAll(".guide-link")[2]).toBe(last);
   expect(status.hidden).toBe(true);
   expect(evidence.open).toBe(true);
+});
+
+it.each([1, 6])("restores open citations without introducing a filter for %i related entries", count => {
+  const detail = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword"));
+  Object.assign(detail.entry, weapon);
+  detail.guide_links = Array.from({ length: count }, (_, index) => ({
+    ...base, kind: "related", entity_id: skill.entity_id + "-" + index, name_en: "Wind " + index,
+  }));
+  const read = vi.fn(), write = vi.fn();
+  const open = () => guideLinks(detail, guide.id, vi.fn(), undefined, { read, write })!;
+  const section = open();
+  document.body.append(section);
+  dispose = () => section.remove();
+  const more = section.querySelector<HTMLDetailsElement>(".guide-links__more");
+  if (more) more.open = true;
+  const last = [...section.querySelectorAll<HTMLDetailsElement>(".guide-link__evidence")].at(-1)!;
+  last.open = true;
+  last.dispatchEvent(new Event("toggle"));
+  read.mockReturnValue(write.mock.calls.at(-1)![1]);
+  setLocale("en", false);
+  const restored = open();
+  expect(restored.querySelector(".guide-links__filter")).toBeNull();
+  expect(!!restored.querySelector(".guide-links__more[open]")).toBe(count > 5);
+  expect(restored.querySelectorAll(".guide-link__evidence[open]")).toHaveLength(1);
+  expect(restored.querySelector(".guide-link__evidence[open]")?.closest("article")?.textContent).toContain("Wind " + (count - 1));
+});
+
+it("restores the filtered target and its citation by original card order without serializing the query", () => {
+  const read = vi.fn(), write = vi.fn();
+  const first = longGroup(false, { read, write });
+  first.section.querySelector<HTMLDetailsElement>(".guide-links__more")!.open = true;
+  first.filter("苍蓝护手");
+  const citation = first.section.querySelector<HTMLDetailsElement>(".guide-link__evidence")!;
+  citation.open = true;
+  citation.dispatchEvent(new Event("toggle"));
+  const state = write.mock.calls.at(-1)!;
+  expect(state).toEqual(["guideLinks", expect.any(Number)]);
+  dispose?.();
+  read.mockReturnValue(state[1]);
+  setLocale("en", false);
+  const { section, search } = longGroup(false, { read, write });
+  expect(search.value).toBe("苍蓝护手");
+  expect(section.querySelectorAll(".guide-link:not([hidden])")).toHaveLength(2);
+  const opened = section.querySelector(".guide-link__evidence[open]")!.closest(".guide-link")!;
+  expect(opened.querySelector("h3 a")?.textContent).toBe("Blue Gauntlets");
+  search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  expect(section.querySelector<HTMLDetailsElement>(".guide-links__more")?.open).toBe(true);
+  expect(section.querySelector(".guide-links__more .guide-links__cards")?.lastElementChild).toBe(opened);
 });
 
 it("matches Chinese names in English without switching the visible language or losing results on clear", () => {
@@ -305,6 +374,33 @@ it("observes only eligible target links and ignores offscreen, folded, foreign a
   expect(read).toHaveBeenCalledOnce();
   expect(disconnect).toHaveBeenCalledOnce();
   expect(section.querySelector("img")).toBeNull();
+});
+
+it.each(["expand", "filter"])("returns to a later recipe and its citation after %s without saving the search in history", mode => {
+  const read = vi.fn(), write = vi.fn();
+  const first = longGroup(true, { read, write });
+  if (mode === "filter") first.filter("苍蓝护手");
+  else first.section.querySelector<HTMLButtonElement>(".guide-recipes__more")!.click();
+  expect(write.mock.calls.at(-1)).toEqual(["guideLinks", expect.any(Number)]);
+  const last = first.section.querySelector<HTMLElement>(".guide-recipes__product:last-child")!;
+  expect(last.hidden).toBe(false);
+  const cite = last.querySelector<HTMLDetailsElement>("details")!;
+  cite.open = true;
+  cite.dispatchEvent(new Event("toggle"));
+  const state = write.mock.calls.at(-1)!;
+  expect(state).toEqual(["guideLinks", expect.any(Number)]);
+  dispose?.();
+  read.mockReturnValue(state[1]);
+  setLocale("en", false);
+  const { section, search } = longGroup(true, { read, write });
+  expect(search.value).toBe(mode === "filter" ? "苍蓝护手" : "");
+  expect(section.querySelectorAll(".guide-recipes__product:not([hidden])")).toHaveLength(mode === "filter" ? 1 : 8);
+  expect(section.querySelector(".guide-recipes__more")?.getAttribute("aria-expanded")).toBe(String(mode === "expand"));
+  const restored = section.querySelector(".guide-recipes__product:last-child:not([hidden])")!;
+  expect(restored.querySelector(".guide-recipe__link")?.textContent).toBe("Blue Gauntlets");
+  expect(restored.querySelector("details[open]")).not.toBeNull();
+  expect(section.querySelectorAll("details[open]")).toHaveLength(1);
+  expect(JSON.stringify(write.mock.calls)).not.toContain("苍蓝护手");
 });
 
 it("tracks the independent recipe filter and reveals icons only for visible products", async () => {

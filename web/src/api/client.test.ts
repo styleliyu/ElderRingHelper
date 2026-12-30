@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { ApiClient, ApiClientError } from "./client";
+import { ApiClient, ApiClientError, permanentError, temporaryFailure } from "./client";
 import { setLocale } from "../i18n";
 
 function response(body: unknown, status = 200): Response {
@@ -11,6 +11,23 @@ function response(body: unknown, status = 200): Response {
 }
 
 describe("ApiClient", () => {
+  it("distinguishes temporary read failures from unavailable or invalid data", () => {
+    for (const kind of ["network", "timeout"] as const) {
+      expect(temporaryFailure(new ApiClientError("", kind))).toBe(true);
+    }
+    for (const status of [408, 429, 500, 503, 504]) {
+      expect(temporaryFailure(new ApiClientError("", "http", status))).toBe(true);
+      expect(permanentError(new ApiClientError("中断", "http", status))).toBe(false);
+    }
+    for (const status of [400, 403, 404, 409, 422]) {
+      expect(temporaryFailure(new ApiClientError("", "http", status))).toBe(false);
+      expect(permanentError(new ApiClientError("未收录", "http", status))).toBe("未收录");
+    }
+    expect(temporaryFailure(new ApiClientError("", "invalid-response", 500))).toBe(false);
+    expect(temporaryFailure(new Error())).toBe(false);
+    expect(permanentError(new Error("private"))).toBe(false);
+  });
+
   it.each([[1, 8], [7, 8], [9, 9], [10, 10], [12, 12]])(
     "requests room for same-name suggestions across %i selected libraries", async (size, limit) => {
       const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response({ items: [], unavailable: [] }));
@@ -65,6 +82,27 @@ describe("ApiClient", () => {
     controller.abort();
     await expect(new ApiClient({ fetcher }).health(controller.signal)).rejects.toMatchObject({ kind: "timeout" });
     expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("lets a cold elemental lookup finish without extending other requests or delaying cancellation", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetcher = vi.fn<typeof fetch>(async () => response({ items: [] }));
+      const api = new ApiClient({ fetcher });
+      const lookup = api.elementalWeapons("magic");
+      const health = api.health();
+      vi.advanceTimersByTime(15_000);
+      await expect(lookup).resolves.toEqual({ items: [] });
+      await expect(health).rejects.toMatchObject({ kind: "timeout" });
+      const controller = new AbortController();
+      const other = api.elementalWeapons("fire", controller.signal);
+      controller.abort();
+      expect(fetcher.mock.calls[2]![1]!.signal!.aborted).toBe(true);
+      await expect(other).rejects.toMatchObject({ kind: "timeout" });
+      const stuck = api.elementalWeapons("holy");
+      vi.advanceTimersByTime(30_000);
+      await expect(stuck).rejects.toMatchObject({ kind: "timeout" });
+    } finally { vi.useRealTimers(); }
   });
 
   it("retains registry discovery while discarding delayed responses from a previous dataset", async () => {
@@ -152,7 +190,9 @@ describe("ApiClient", () => {
       items: [{ entity_id: "one", entity_type: "weapon" }], missing_ids: [],
       ...overrides,
     }) });
-    await expect(api.entrySummariesWithMissing(["one"])).rejects.toMatchObject({ kind: "invalid-response" });
+    await expect(api.entrySummariesWithMissing(["one"])).rejects.toMatchObject({
+      kind: "invalid-response", message: "资料与当前选择不符，请刷新后重试。",
+    });
   });
 
   it("rejects mixed builds across summary batches", async () => {

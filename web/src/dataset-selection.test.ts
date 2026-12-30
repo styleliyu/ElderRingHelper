@@ -108,8 +108,10 @@ describe("dataset selection and deep links", () => {
     expect(datasetShortName(choices[2]!)).toBe("法环重铸");
     setLocale("en", false);
     expect(datasetShortName(choices[2]!)).toBe("Reforged");
-    expect(datasetVersion({ ...choices[2]!, version: "26.2-guide-2026-12-26.1" })).toBe("26.2 · Guide 2026-12-26");
-    expect(datasetVersion({ ...choices[2]!, version: "alpha-guide-2026-12-26.1" })).toBe("Alpha · Guide 2026-12-26");
+    expect(datasetVersion({ ...choices[2]!, version: "26.2-guide-2026-12-26.1" })).toBe("26.2");
+    expect(datasetVersion({ ...choices[2]!, version: "alpha-guide-2026-12-26.1" })).toBe("Alpha");
+    expect(datasetVersion(choices[2]!)).toBe("");
+    expect(datasetRelease(choices[2]!)).toBe("guide-2026-12-26.1");
     expect(datasetVersion(choices[3]!)).toBe("");
   });
 
@@ -131,11 +133,13 @@ describe("dataset selection and deep links", () => {
       const copy = [host, heading].flatMap(root => [root.textContent, ...Array.from(
         root.querySelectorAll("[title], [aria-label]"), el => [el.getAttribute("title"), el.getAttribute("aria-label")],
       )]).flat().join(" ");
-      expect(copy).toContain("10 · 资料 2026-12-26");
-      expect(copy).not.toMatch(/regulation-|tht-2\.4|guide-2026|2026-12-26\.5/);
+      expect(copy).toContain("v10");
+      expect(copy).not.toMatch(/regulation-|tht-2\.4|guide-2026|2026-12-26/);
     }
     expect(host.querySelector('[data-dataset="onimusha-guide"] .dataset-picker__version')?.textContent)
-      .toBe("10 · 资料 2026-12-26");
+      .toBe("v10");
+    expect(datasetVersion({ ...mod, version: "v10-guide-2026-12-26.5" })).toBe("v10");
+    expect(datasetRelease(mod)).toBe(raw);
   });
 
   it("falls back to a real translated name or library position rather than an internal key", () => {
@@ -171,8 +175,10 @@ describe("dataset picker", () => {
     for (const choice of limited) {
       const row = check(choice.id).closest("label")!;
       expect(row.querySelector(".dataset-picker__scope")?.textContent).toBe(scope);
-      expect(datasetVersion(choice)).toContain(en ? "Catalog 2026-12-26" : "目录 2026-12-26");
-      expect(row.querySelector(".dataset-picker__version")?.textContent).toBe(datasetVersion(choice));
+      const version = choice.id === "age-of-night-guide" ? "1.5.0" : "";
+      expect(datasetVersion(choice)).toBe(version);
+      expect(row.querySelector(".dataset-picker__version")?.textContent).toBe(version || undefined);
+      expect(row.outerHTML).not.toContain("2026-12-26");
       expect(row.querySelector(".dataset-picker__coverage")?.textContent).toBe(scope);
       expect(row.querySelector(".dataset-picker__totals")).toBeNull();
       expect(row.querySelector(".dataset-picker__image-status")).toBeNull();
@@ -213,9 +219,8 @@ describe("dataset picker", () => {
     const list = [...registry(7), ...collections];
     const { dialog, quick, trigger, check, change } = mount(["erte-guide"], list);
     const names = locale === "en" ? ["Golden Age", "ERTE", "The Age of Night"] : ["黄金时代", "ERTE", "黑夜时代"];
-    const edition = locale === "en" ? "Guide 2026-12-26" : "资料 2026-12-26";
     expect(collections.map(datasetShortName)).toEqual(names);
-    expect(collections.map(datasetVersion)).toEqual([edition, edition, "1.5.0 · " + edition]);
+    expect(collections.map(datasetVersion)).toEqual(["", "", "1.5.0"]);
     expect([...quick.options].slice(-3).map(option => option.label)).toEqual(names);
     expect(trigger.querySelector(".dataset-picker__label")?.textContent).toBe("ERTE");
     expect(trigger.querySelector(".dataset-picker__badge")).toBeNull();
@@ -229,6 +234,7 @@ describe("dataset picker", () => {
     expect(labels.map(el => el.title)).toEqual(collections.map(choice => locale === "en" ? choice.label_en : choice.label));
     expect(labels.map(el => el.textContent)).toEqual(names);
     expect(dialog.textContent).not.toContain("erte-notes");
+    expect(dialog.outerHTML).not.toContain("2026-12-26");
     expect(document.activeElement).toBe(check("erte-guide"));
     check("erte-guide").dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
     expect(document.activeElement).toBe(check("age-of-night-guide"));
@@ -270,7 +276,7 @@ describe("dataset picker", () => {
     guide.release = { game: "eldenring", dataset: items[7]!.id, release: "wrong-release" };
     expect(datasetVersion(guide)).toBe("");
     guide.version = "preview.3-guide-2000-01-02.1";
-    expect(datasetVersion(guide)).toBe("preview.3 · Guide 2000-01-02");
+    expect(datasetVersion(guide)).toBe("preview.3");
     const { dialog, quick, trigger } = mount([guide.id], items);
     expect(quick.title).toBe(guide.label);
     expect(quick.selectedOptions[0]?.label).toBe("ERTE");

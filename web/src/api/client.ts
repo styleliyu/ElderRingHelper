@@ -4,7 +4,8 @@ import { wearableBatch, wearableId } from "./wearable-effects";
 import { matchesMatrix, type WeaponMatrix } from "./weapon-matrix";
 import { validMapPage, validMapRegionQuery, type MapResponses } from "./map-routes";
 import type { MapPoints } from "./map-points";
-import type { ReadingMentions } from "./reading-mentions";
+import { matchesReadingMentions, type ReadingMentions } from "./reading-mentions";
+import { isQuestPlaces, validItemMentions, validRewardPath } from "./quest-places";
 import type { EnchantableWeaponsQuery, EnchantableWeapons } from "./enchantable-weapons";
 import type { Collection, QuestChoiceTopic, RemembranceTopic, TopicCollections, TopicId, WikiTopics } from "./wiki-topics";
 import { matchesProvidedItems, type ProvidedItems, type ProvidedItemsQuery } from "./provided-items";
@@ -41,6 +42,23 @@ export class ApiClientError extends Error {
     super(message);
     this.name = "ApiClientError";
   }
+}
+
+function mismatchedData() {
+  return new ApiClientError(
+    t("资料与当前选择不符，请刷新后重试。", "This data does not match your selection. Refresh and try again."),
+    "invalid-response",
+  );
+}
+
+export function temporaryFailure(error: unknown): boolean {
+  if (!(error instanceof ApiClientError)) return false;
+  return error.kind === "timeout" || error.kind === "network" ||
+    (error.kind === "http" && (error.status === 408 || error.status === 429 || (error.status ?? 0) >= 500));
+}
+
+export function permanentError(error: unknown) {
+  return error instanceof ApiClientError && !temporaryFailure(error) && error.message;
 }
 
 export interface ApiClientOptions {
@@ -239,7 +257,7 @@ export class ApiClient {
   elementalWeapons(field: string, signal?: AbortSignal, level: number | "max" = 0): Promise<unknown> {
     const query = new URLSearchParams({ field });
     if (level !== 0) query.set("level", String(level));
-    return this.request("/v1/elemental-weapons?" + query, { signal, cache: "no-store" });
+    return this.request("/v1/elemental-weapons?" + query, { signal, cache: "no-store" }, Math.max(this.timeoutMs, 30_000));
   }
 
   modChanges(query: URLSearchParams, signal?: AbortSignal) {
@@ -257,7 +275,7 @@ export class ApiClient {
       import("./wiki-topics"), this.request<WikiTopics>("/v1/topics", { signal, cache: "no-store" }),
     ]);
     if (!validator.matchesWikiTopics(data, this.datasetId)) {
-      throw new ApiClientError(t("专题目录与资料库不符。", "Topic index does not match this library."), "invalid-response");
+      throw mismatchedData();
     }
     return data;
   }
@@ -270,7 +288,7 @@ export class ApiClient {
       import("./wiki-topics"), this.request<unknown>(path, { signal, cache: "no-store" }),
     ]);
     if (dataset !== this.datasetId || !validator.matchesCollections(data, dataset, build) || (readingOnly && !article && !data.items.length)) {
-      throw new ApiClientError(t("专题目录与资料库不符。", "Topic index does not match this library."), "invalid-response");
+      throw mismatchedData();
     }
     return data;
   }
@@ -281,7 +299,7 @@ export class ApiClient {
       import("./wiki-topics"), this.request<unknown>("/v1/topics/collections/directory", { signal, cache: "no-store" }),
     ]);
     if (dataset !== "eldenring" || this.datasetId !== dataset || !validator.matchesDirectory(data, dataset)) {
-      throw new ApiClientError("专题索引与资料库不符。", "invalid-response");
+      throw mismatchedData();
     }
     return data;
   }
@@ -303,11 +321,10 @@ export class ApiClient {
   }
 
   async collectionAcquisitions(series: Collection, build: string, signal?: AbortSignal) {
-    const invalid = () => new ApiClientError(t("专题记录与当前版本不符。", "Mismatched collection records."), "invalid-response");
     const validator = await import("./wiki-topics");
-    if (!validator.hasItemRoutes(series) || !/^[a-z]+(?:-[a-z0-9]+)*$/.test(series.slug)) throw invalid();
+    if (!validator.hasItemRoutes(series) || !/^[a-z]+(?:-[a-z0-9]+)*$/.test(series.slug)) throw mismatchedData();
     const data = await this.request<unknown>(`/v1/topics/collections/${series.slug}/acquisitions`, { signal, cache: "no-store" });
-    if (!validator.matchesCollectionAcquisitions(data, this.datasetId, build, series)) throw invalid();
+    if (!validator.matchesCollectionAcquisitions(data, this.datasetId, build, series)) throw mismatchedData();
     return data;
   }
 
@@ -318,7 +335,7 @@ export class ApiClient {
     ]);
     const matches = id === "remembrances" ? validator.matchesRemembranceTopic : validator.matchesQuestChoiceTopic;
     if (!matches(data, this.datasetId, build)) {
-      throw new ApiClientError(t("专题内容与当前版本不符。", "The topic does not match this edition."), "invalid-response");
+      throw mismatchedData();
     }
     return data;
   }
@@ -333,7 +350,7 @@ export class ApiClient {
       `/v1/map/${endpoint}?${query}`, { signal, cache: "no-store" }, timeout,
     );
     if (this.datasetId !== dataset || !validMapPage(page, endpoint, query, dataset)) {
-      throw new ApiClientError(t("地点线索与当前资料库不符。", "Location data does not match this library."), "invalid-response");
+      throw mismatchedData();
     }
     if (page.availability !== "no_data") this.readyMap = dataset;
     return page;
@@ -357,7 +374,7 @@ export class ApiClient {
       this.request<MapPoints>(`/v1/map/markers?${params}`, { signal, cache: "no-store" }),
     ]);
     if (!validMapPoints(data, this.datasetId, build, params)) {
-      throw new ApiClientError(t("点位与当前线索不符。", "These markers do not match the current clues."), "invalid-response");
+      throw mismatchedData();
     }
     return data;
   }
@@ -433,7 +450,7 @@ export class ApiClient {
       this.getEntryResource<unknown>(entityId, "enchantable-weapons", params, signal),
     ]);
     if (!matchesEnchantableWeapons(data, this.datasetId, entityId, buildId, filter)) {
-      throw new ApiClientError(t("可附魔武器与当前条件不符。", "Enchantable weapons do not match these filters."), "invalid-response");
+      throw mismatchedData();
     }
     return data;
   }
@@ -447,7 +464,7 @@ export class ApiClient {
   async weaponMatrix(id: string, build: string, version: string, signal?: AbortSignal): Promise<WeaponMatrix> {
     const data = await this.getEntryResource<WeaponMatrix>(id, "matrix", new URLSearchParams(), signal);
     if (!matchesMatrix(data, this.datasetId, id, build, version)) {
-      throw new ApiClientError(t("强化数据与当前版本不符。", "Upgrade data does not match this edition."), "invalid-response");
+      throw mismatchedData();
     }
     return data;
   }
@@ -460,13 +477,10 @@ export class ApiClient {
     const query = new URLSearchParams({ limit: String(limit) });
     if (lang) query.set("lang", lang);
     if (cursor) query.set("cursor", cursor);
-    const [{ matchesReadingMentions }, data] = await Promise.all([
-      import("./reading-mentions"),
-      this.getEntryResource<ReadingMentions>(entityId, "mentions", query, signal),
-    ]);
+    const data = await this.getEntryResource<ReadingMentions>(entityId, "mentions", query, signal);
     if (dataset !== this.datasetId || (lang && lang !== getLocale())
       || !matchesReadingMentions(data, dataset, entityId, buildId, limit, cursor, lang)) {
-      throw new ApiClientError(t("正文提及与当前词条不符。", "Mentions do not match this entry."), "invalid-response");
+      throw mismatchedData();
     }
     return data;
   }
@@ -480,25 +494,21 @@ export class ApiClient {
     if (filter.cursor) params.set("cursor", filter.cursor);
     const data = await this.getEntryResource<ProvidedItems>(entityId, "provided-items", params, signal);
     if (!matchesProvidedItems(data, this.datasetId, entityId, buildId, filter)) {
-      throw new ApiClientError(t("物品来源与当前词条不符。", "Item sources do not match this entry."), "invalid-response");
+      throw mismatchedData();
     }
     return data;
   }
 
   async questPlaces(entityId: string, buildId: string, signal?: AbortSignal): Promise<QuestPlaces> {
-    const [validator, data] = await Promise.all([
-      import("./quest-places"), this.getEntryResource<unknown>(entityId, "quest-places", new URLSearchParams(), signal),
-    ]);
-    if (!validator.isQuestPlaces(data, this.datasetId, entityId, buildId)) {
-      throw new ApiClientError(t("支线地点与当前词条不符。", "Quest locations do not match this entry."), "invalid-response");
+    const data = await this.getEntryResource<unknown>(entityId, "quest-places", new URLSearchParams(), signal);
+    if (!isQuestPlaces(data, this.datasetId, entityId, buildId)) {
+      throw mismatchedData();
     }
     return data;
   }
 
   async questRewards(entityId: string, buildId: string, signal?: AbortSignal): Promise<QuestRewards> {
-    const [data, { validItemMentions, validRewardPath }] = await Promise.all([
-      this.getEntryResource<QuestRewards>(entityId, "quest-rewards", new URLSearchParams(), signal), import("./quest-places"),
-    ]);
+    const data = await this.getEntryResource<QuestRewards>(entityId, "quest-rewards", new URLSearchParams(), signal);
     const present = (value: unknown) => typeof value === "string" && !!value.trim() && !/[\x00-\x1f\x7f]/.test(value);
     const optional = (value: unknown) => value === null || present(value);
     const evidence = (value: string) => ["guide", "game_script", "reviewed_derivation", "unknown"].includes(value);
@@ -509,6 +519,7 @@ export class ApiClient {
       || !data.items.every(step => step && present(step.character_id) && present(step.quest_id) && present(step.stage_id)
         && present(step.reward_id) && present(step.quest_name) && present(step.character_name) && validRewardPath(step)
         && optional(step.quest_name_en) && optional(step.character_name_en) && optional(step.title_zh) && optional(step.title_en)
+        && (step.directions == null || (present(step.directions.zh) && present(step.directions.en)))
         && (present(step.title_zh) || present(step.title_en)) && typeof step.has_warning === "boolean"
         && (step.amount === null || (Number.isSafeInteger(step.amount) && step.amount > 0))
         && Number.isSafeInteger(step.display_order) && step.display_order >= 0 && evidence(step.evidence_level)
@@ -518,7 +529,7 @@ export class ApiClient {
           && ["optional", "exclusive", "failure"].includes(branch.kind) && evidence(branch.evidence_level)))
       || !validItemMentions(data.mentions, entityId, data.items)
       || (data.mentions.length && !["available", "empty"].includes(data.availability))) {
-      throw new ApiClientError(t("支线奖励与当前词条不符。", "Quest rewards do not match this entry."), "invalid-response");
+      throw mismatchedData();
     }
     return data;
   }
@@ -565,12 +576,12 @@ export class ApiClient {
           && (weaponType === undefined || binding.weapon_type === weaponType)
           && (kind === "built_in" ? binding.slot_role === "default_active"
             : binding.slot_role === "compatible_candidate" && binding.replaceable && !!binding.ash_id)))) {
-      throw new ApiClientError(t("词条关联与当前版本不符。", "Links do not match this edition."), "invalid-response");
+      throw mismatchedData();
     }
     if (ashes?.length && data.items.length === data.total) {
       const observed = new Set(data.items.flatMap(item => item.bindings.map(binding => binding.ash_id)));
       if (ashes.some(id => !observed.has(id))) {
-        throw new ApiClientError(t("战灰与装备关联不符。", "Ashes do not match equipment links."), "invalid-response");
+        throw mismatchedData();
       }
     }
     return data;
@@ -611,25 +622,22 @@ export class ApiClient {
       ),
     );
     const build = expectedBuild ?? responses[0]?.build_id;
-    const invalidSummary = () => new ApiClientError(
-      t("词条摘要与当前资料库不匹配。", "Entry summaries do not match the current dataset."), "invalid-response",
-    );
     for (const [index, res] of responses.entries()) {
       if (res.schema_version !== "entry-summary-v1" || res.dataset_id !== this.datasetId ||
           typeof build !== "string" || !build.trim() || res.build_id !== build ||
           !Array.isArray(res.items) || !Array.isArray(res.missing_ids)) {
-        throw invalidSummary();
+        throw mismatchedData();
       }
       const remaining = new Set(chunks[index]);
       for (const item of res.items) {
-        if (!remaining.delete(item?.entity_id)) throw invalidSummary();
+        if (!remaining.delete(item?.entity_id)) throw mismatchedData();
         map.set(item.entity_id, item);
       }
       for (const missing of res.missing_ids) {
-        if (!remaining.delete(missing)) throw invalidSummary();
+        if (!remaining.delete(missing)) throw mismatchedData();
         missingIds.push(missing);
       }
-      if (remaining.size) throw invalidSummary();
+      if (remaining.size) throw mismatchedData();
     }
     return { items: map, missingIds };
   }

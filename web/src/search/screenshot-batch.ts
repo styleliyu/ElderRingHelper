@@ -1,4 +1,4 @@
-import { button, element } from "../dom";
+import { button, element, statusElement } from "../dom";
 import { t } from "../i18n";
 import type { CropReview } from "./icon-query";
 import {
@@ -31,8 +31,8 @@ export function mountScreenshotBatch(
   const title = element("summary", "", t("批量选框", "Select multiple crops"));
   const list = element("div", "screenshot-batch__list");
   const summary = element("p");
-  const progress = element("p");
-  progress.setAttribute("role", "status");
+  const progress = statusElement("p");
+  progress.tabIndex = -1;
   const send = button(t("确认发送所选框", "Send selected crops"), undefined, "button button--secondary");
   const stop = button(t("停止", "Stop"));
   send.disabled = stop.hidden = true;
@@ -66,7 +66,10 @@ export function mountScreenshotBatch(
     check.type = "checkbox";
     check.autocomplete = "off";
     check.checked = false;
-    check.onchange = update;
+    check.onchange = () => {
+      progress.textContent = "";
+      update();
+    };
     const stamp = element("canvas");
     stamp.width = stamp.height = 64;
     stamp.setAttribute("aria-hidden", "true");
@@ -111,14 +114,14 @@ export function mountScreenshotBatch(
           view.append(stamp, name);
           label.replaceWith(view);
         }
-        const text = result?.query ? t("已按文字筛选", "Text filter applied") : review.label(crop.key);
-        state.textContent = t(`查看 · ${text}`, `View · ${text}`);
+        state.textContent = result?.query ? t("查看筛选结果", "View filtered results") : review.label(crop.key, t("查看", "View"));
       } else {
         if (view.isConnected) {
           label.append(stamp, name);
           view.replaceWith(label);
         }
-        state.textContent = books.length === libraries.length ? t("未查", "Unchecked") : books.map(book => book.label).join(" · ");
+        state.textContent = books.length === libraries.length ? t("未查", "Unchecked")
+          : [t("待查", "Remaining"), ...books.map(book => book.label)].join(" · ");
       }
     }
     const plan = selected();
@@ -127,19 +130,20 @@ export function mountScreenshotBatch(
     const requests = plan.reduce((sum, item) => sum + item.books.length, 0);
     const owners = new Set(plan.flatMap(item => item.books.map(book => book.id)));
     const names = libraries.filter(book => !count || owners.has(book.id)).map(book => book.label).join(t("、", ", "));
-    summary.textContent = t(
-      `本机 · ${names}。已勾选 ${count} 框，共发送 ${requests} 次。跳过已查库和有文字条件的框。`,
-      `Local · ${names}. ${count} crops selected, ${requests} requests. Skips searched libraries and text-filtered crops.`);
+    send.hidden = rows.every(item => item.check.disabled);
+    summary.textContent = send.hidden ? "" : t(`本机 · ${names}`, `Local · ${names}`) + (count ? t(
+      `。已选 ${count} 框，发送 ${requests} 次。`, `. ${count} crops selected, ${requests} requests.`) : "");
     send.disabled = !requests;
   }
   function finish(message: string) {
+    const focused = document.activeElement === stop;
     active?.abort();
     active = undefined;
-    send.hidden = false;
     stop.hidden = true;
     for (const item of rows) item.check.checked = false;
     update();
     progress.textContent = message;
+    if (focused) progress.focus();
   }
   function stopRun() {
     if (active) finish(t(`已停止（${completed}/${total}）。可逐框查看已查结果。`,
@@ -196,11 +200,18 @@ export function mountScreenshotBatch(
   };
   stop.onclick = stopRun;
 
+  function warn(message: string) {
+    status.textContent = message;
+    if (document.activeElement === document.body || panel.contains(document.activeElement)) {
+      status.tabIndex = -1;
+      status.focus();
+    }
+  }
   function revoke(owner?: string) {
     clear();
     reset();
     review.discardBatch(owner);
-    status.textContent = t("本机图库或权限有变，请重新核对选区。", "Local gallery or access changed. Check your crops again.");
+    warn(t("未能核对本机图库，请重新选框。", "Cannot verify the local gallery. Select crops again."));
   }
   function revisit(key: string, resume: () => void) {
     const result = review.records.get(key);
@@ -227,7 +238,7 @@ export function mountScreenshotBatch(
       if (error instanceof BatchAccessChanged) return revoke(error.owner);
       viewing = undefined;
       reset();
-      status.textContent = t("暂时无法核对图库，请点选该框重试。", "Cannot verify the gallery. Select the crop to retry.");
+      warn(t("暂时无法核对图库，请点选该框重试。", "Cannot verify the gallery. Select the crop to retry."));
     });
   }
 
@@ -282,8 +293,7 @@ export function mountScreenshotBatch(
           state.textContent = review.label(crop.key);
         }
       }
-      if (current()) finish(t(`已查 ${completed}/${total}。点选各框核对词条。`,
-        `${completed}/${total} complete. Open each crop to confirm an entry.`));
+      if (current()) finish(t(`已完成 ${completed} 次查找。`, `${completed} searches complete.`));
     } catch (error) {
       if (signal.aborted) return;
       if (error instanceof BatchAccessChanged) return revoke(error.owner);

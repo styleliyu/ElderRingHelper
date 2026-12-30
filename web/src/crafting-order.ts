@@ -6,6 +6,8 @@ import { displayEntryNames, t } from "./i18n";
 
 type Materials = NonNullable<ReturnType<typeof combinedMaterials>>;
 
+const expanded = new Set<string>();
+
 function allocate(list: CraftingList, recipes: Map<string, CheckedRecipe>, priority: string[], materials: Materials) {
   const pending = new Map(list.products.map(product => [product.entity_id, product]));
   const remaining = new Map(materials.map(row => [row.id, row.owned]));
@@ -42,6 +44,17 @@ function allocate(list: CraftingList, recipes: Map<string, CheckedRecipe>, prior
 
 export function craftingOrder(initial: CraftingList, recipes: Map<string, CheckedRecipe>) {
   const panel = element("details", "crafting-order");
+  const visit = window.navigation?.currentEntry?.key ?? history.state?.p10Navigation;
+  if (visit != null) {
+    const key = visit + "/" + initial.dataset;
+    panel.open = expanded.has(key);
+    panel.ontoggle = () => {
+      if (!panel.isConnected) return;
+      if (panel.open) expanded.add(key);
+      else expanded.delete(key);
+      if (expanded.size > 24) expanded.delete(expanded.values().next().value!);
+    };
+  }
   const priority = craftingPriority(initial);
   const rows = element("ol");
   const hint = element("p", "crafting-list__hint");

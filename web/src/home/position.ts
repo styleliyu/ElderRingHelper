@@ -3,14 +3,15 @@ import { originQuery } from "../atlas-navigation";
 const dialog = "dialog, [role=dialog]";
 const homeEntries = ":is(.wiki-home__intro, .wiki-home__recent, .wiki-home__collection-resume, .wiki-home__pairs,"
   + " .wiki-home__directory, .wiki-home__topics, .mod-mechanics-shelf) a[href]:not([target]), "
-  + ".wiki-home__tools > .icon-lookup-trigger";
+  + ".wiki-home__tools > button";
 export const visitKeys = new WeakMap<HTMLAnchorElement, string>();
 
 function homeKey(target: HTMLElement) {
   if (target instanceof HTMLAnchorElement) {
-    return target.dataset.homePairKey ?? visitKeys.get(target) ?? originQuery(target.search) + target.hash;
+    const source = target.closest(".mechanics-directory") ? "m:" : "";
+    return target.dataset.homePairKey ?? visitKeys.get(target) ?? source + originQuery(target.search) + target.hash;
   }
-  return target.matches(".icon-lookup-trigger") ? "lookup" : target.tagName;
+  return target.matches(".icon-trigger") ? "image" : target.matches(".icon-lookup-trigger") ? "lookup" : target.tagName;
 }
 
 // Keep unsubmitted text out of addresses, history state and browser storage.
@@ -80,7 +81,7 @@ export function homePosition(home: HTMLElement, input: HTMLInputElement, signal:
     if (target) {
       const active = document.activeElement;
       if (active === document.body) target.focus({ preventScroll: true });
-      else if (active !== target && !(view.key === "lookup" && active?.closest(dialog))) return;
+      else if (active !== target && !(target.closest(".wiki-home__tools") && active?.closest(dialog))) return;
       const header = home.closest(".app-shell")?.querySelector<HTMLElement>(".site-header");
       const inset = header && getComputedStyle(header).position === "sticky" ? header.offsetHeight : 0;
       const rect = target.getBoundingClientRect();

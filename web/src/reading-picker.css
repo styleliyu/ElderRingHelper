@@ -1,24 +1,24 @@
-.multi-reading {
+:is(.multi-reading, .saved-reading) {
   min-width: 0;
   font: 500 .9rem/1.5 var(--font-body);
 }
-.multi-reading > summary {
+.saved-reading { padding-block: .25rem .6rem; }
+:is(.multi-reading, .saved-reading) > summary {
   width: fit-content;
-  padding: .625rem 0;
+  padding-block: .45rem;
   color: var(--color-accent-strong);
   cursor: pointer;
 }
-.multi-reading__fields {
+.multi-reading__fields, .saved-reading__fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
-  align-items: stretch;
   gap: .5rem;
   margin: .35rem 0;
 }
-.multi-reading__fields select {
+:is(.multi-reading__fields, .saved-reading__fields) select {
   min-width: 0;
   width: 100%;
-  min-height: 2.5rem;
+  min-height: 2.75rem;
   padding: .4rem;
   border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-sm);
@@ -29,4 +29,8 @@
 }
 @container multi-overview (max-width: 36rem) {
   .multi-reading__fields { grid-template-columns: minmax(0, 1fr); }
+}
+@container saved (max-width: 38rem) {
+  .saved-reading__fields { grid-template-columns: minmax(0, 1fr); }
+  .saved-reading__fields > * { min-height: 2.75rem; }
 }

@@ -343,6 +343,22 @@ it("navigates markers from the keyboard without leaking focus or selecting the w
   expect(document.activeElement).toBe(viewport());
 });
 
+it("returns focus to the region toggle when Escape closes a focused directory", () => {
+  start();
+  const toggle = first(".world-toggle");
+  toggle.click();
+  const item = first(".world-region");
+  item.focus();
+  key(item, "Escape");
+  expect(first(".world-directory").hidden).toBe(true);
+  expect(document.activeElement).toBe(toggle);
+  toggle.click();
+  viewport().focus();
+  key(viewport(), "Escape");
+  expect(first(".world-directory").hidden).toBe(true);
+  expect(document.activeElement).toBe(viewport());
+});
+
 it("wraps Tab within the expanded map and returns from Escape without closing the underlying directory", () => {
   start();
   first(".world-toggle").click();
@@ -687,6 +703,28 @@ it("keeps the live view when the markers arrive during an unfinished drag", () =
   touch("move", 466);
   touch("up", 466);
   expect(last().x).toBeCloseTo(5000 - 66 / .128);
+});
+
+it("adds recovered marker options without closing zoom controls or duplicating regions", () => {
+  const control = start({ points: [cave] });
+  resize(800, 640);
+  const mode = host.querySelector<HTMLSelectElement>(".world-kind")!;
+  mode.value = "place";
+  mode.dispatchEvent(new Event("change"));
+  key(viewport(), "+");
+  const before = first(".world-tiles");
+  const handle = first(".world-controls summary");
+  handle.click();
+  handle.focus();
+  const grace: Landmark = { ...cave, kind: "grace", grace_id: "a".repeat(64) };
+  expect(control.complete?.({ basemap: testMap, regions, select, initial: last(), points: [cave, grace] })).toBe(true);
+  expect(first(".world-tiles")).toBe(before);
+  expect(first(".world-controls[open] summary")).toBe(handle);
+  expect(document.activeElement).toBe(handle);
+  expect(mode.value).toBe("place");
+  expect(all(".world-kind option[value=grace]")).toHaveLength(1);
+  expect(all(".world-kind option[value=place]")).toHaveLength(1);
+  expect(all(".world-region")).toHaveLength(regions.length);
 });
 
 it("reveals incoming labels after the existing zoom finishes, without cancelling the movement", async () => {

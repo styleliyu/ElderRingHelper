@@ -1,3 +1,7 @@
+.detail-widget-root[data-widget="crafting"] > .state-panel--loading {
+  min-height: min(15rem, 32vh);
+  animation: wait-for-content 0s .16s backwards;
+}
 .entry-detail-content .detail-widget-root > .crafting-explorer {
   border: 0;
   border-block-start: 1px solid var(--color-line);
@@ -13,7 +17,7 @@
     grid-template-rows: auto auto 1fr;
     align-items: start;
     column-gap: var(--page-gap);
-    & > h3 { align-self: center; }
+    & > :is(h2, h3) { align-self: center; }
     & > .vanilla-recipe { grid-area: 1 / 2; }
     & > .vanilla-recipe[open] { grid-row: 1 / 4; }
     & > .crafting-card-list:has(+ .vanilla-recipe:not([open])) { grid-column: 1 / -1; }
@@ -40,9 +44,6 @@
   background: transparent;
   font-variant-numeric: tabular-nums;
 }
-.detail-section .recipe-list[hidden],
-.detail-section .recipe-list > [hidden],
-.detail-section .recipe-more[hidden] { display: none; }
 .crafting-card .crafting-card__heading, .cookbook-product, .recipe-filter,
 .recipe-ingredients, .cookbook-product .recipe-product {
   display: flex;

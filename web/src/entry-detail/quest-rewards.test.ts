@@ -139,11 +139,16 @@ describe("quest rewards from an item", () => {
     expect(api.questRewards).toHaveBeenCalledWith(id, response.build_id, abort.signal);
     const section = document.querySelector('[data-section-kind="quest_rewards"]')!;
     expect(section.querySelector("h2")?.textContent).toBe("支线获取线索");
-    expect(section.textContent).toContain("支线名 × 5");
+    expect(section.querySelector("h3")?.textContent).toBe("支线名");
+    expect(section.querySelector(".quest-rewards__amount")?.textContent).toBe("可获得 5 件");
     expect(section.querySelector(".quest-rewards__basis")?.textContent).toBe("支线奖励 · 人物 · 据线索推测 · 触发条件说法不一");
     expect(section.querySelector(".quest-rewards__branch")?.textContent).toBe("互斥选择 · 攻略提及 伸出援手");
-    expect(section.querySelector(".quest-rewards__warning")?.textContent).toBe("请先查看本步提醒。");
-    expect(section.querySelector(".quest-rewards__step")?.textContent).toBe("第 2 步 · 收取奖励 →");
+    expect(section.querySelector("h3 + .quest-rewards__step > .quest-rewards__warning")?.textContent).toBe("查看注意事项");
+    const notes = section.querySelector<HTMLDetailsElement>("article > details:last-child")!;
+    expect(notes.open).toBe(false);
+    expect(notes.querySelector("summary")?.textContent).toBe("分支选择与线索");
+    expect(notes.lastElementChild).toBe(section.querySelector(".quest-rewards__basis"));
+    expect(section.querySelector(".quest-rewards__step")?.firstChild?.textContent).toBe("第 2 步 · 收取奖励 →");
     const prefix = "#/entry/" + encodeURIComponent(actor) + "?anchor=";
     expect(section.querySelector(".quest-rewards__step")?.getAttribute("href")).toBe(
       prefix + encodeURIComponent(questStageAnchor(award.stage_id)),
@@ -152,6 +157,19 @@ describe("quest rewards from an item", () => {
       prefix + encodeURIComponent(questStageAnchor(award.branches[0]!.stage_id)),
     );
     expect(section.querySelector("[data-quest-anchor]")).toBeNull();
+  });
+
+  it("puts a reviewed route before the only primary link and keeps earlier checks in the disclosure", async () => {
+    const directions = { zh: "在熔岩池交谈，决斗获胜后拾取遗物。", en: "Speak in the lava pool, then win the duel." };
+    const { mount, attach } = start({ ...response, items: [{ ...award, directions, amount: 1,
+      checks: [{ stage_id: quest + ":stage:s1", display_order: 1, has_warning: true, alternatives: [] }] }] });
+    mount();
+    await vi.waitFor(() => expect(attach).toHaveBeenCalledOnce());
+    expect(document.querySelector("h3 + p.quest-rewards__directions")?.textContent).toBe(directions.zh);
+    expect(document.querySelectorAll("article > a")).toHaveLength(1);
+    expect(document.querySelector(".quest-rewards__step")?.textContent).toBe("第 2 步 · 收取奖励 →");
+    expect(document.querySelector(".quest-rewards__amount")).toBeNull();
+    expect(document.querySelector("details:not([open]) .quest-rewards__checks a")?.textContent).toBe("第 1 步");
   });
 
   it.each(["guide_item", undefined] as const)("keeps a %s relation out of the counted rewards", async relation => {
@@ -173,11 +191,13 @@ describe("quest rewards from an item", () => {
     mount();
     await vi.waitFor(() => expect(attach).toHaveBeenCalledOnce());
     expect(document.querySelector("h2")?.textContent).toBe("Quest clues");
-    expect(document.querySelector("a")?.textContent).toBe("View the linked variant");
+    expect(document.querySelector("a")?.textContent).toBe("Step 2 · Collect the reward →");
+    const variant = document.querySelector("article > a:not(.quest-rewards__step)");
+    expect(variant?.textContent).toBe("View the linked variant");
     expect(document.body.textContent).toContain("Character · Guide record · Script triggers unverified");
     expect(document.body.textContent).toContain("Step 2 · Collect the reward");
     expect(document.body.textContent).not.toMatch(/×|[\u4e00-\u9fff]/);
-    expect(document.querySelector("a")?.getAttribute("href")).toBe("#/entry/er%3Aweapon%3A4");
+    expect(variant?.getAttribute("href")).toBe("#/entry/er%3Aweapon%3A4");
     expect(document.querySelector(".quest-rewards__warning")).toBeNull();
   });
 
@@ -222,11 +242,48 @@ describe("quest rewards from an item", () => {
     const header = document.createElement("header");
     heading.before(header);
     header.append(heading);
-    document.querySelector("button")!.click();
+    const retry = document.querySelector("button")!;
+    retry.focus();
+    retry.click();
+    retry.click();
     await vi.waitFor(() => expect(document.querySelector(".quest-rewards__step")).not.toBeNull());
+    expect(document.activeElement).toBe(document.querySelector(".quest-rewards__body a"));
+    expect(view.api.questRewards).toHaveBeenCalledTimes(2);
     expect(view.attach).toHaveBeenCalledOnce();
     expect(document.querySelector("header h2")).toBe(heading);
     expect(document.querySelector("img")).toBeNull();
+  });
+
+  it.each([true, false])("reuses one clue section and restores the actual step on retry (combined=%s)", async combined => {
+    const { api, abort, detail, attach } = start({ ...response, items: [{ ...award, amount: null, relation: "guide_item",
+      character_name: "“战士壶”亚历山大", quest_name: "亚历山大（铁拳）的任务",
+      branches: [], checks: [{ stage_id: quest + ":stage:s1", display_order: 1, has_warning: true, alternatives: [] }],
+    }] });
+    api.questRewards.mockRejectedValueOnce(new Error());
+    const acquisition = document.createElement("div");
+    document.body.append(acquisition);
+    const combine = vi.fn((section: HTMLElement) => {
+      if (!combined && !section.querySelector("button")) return false;
+      acquisition.append(section);
+      return true;
+    });
+    mountQuestRewards({ api, detail, signal: abort.signal, attach, combine });
+    await vi.waitFor(() => expect(combine).toHaveBeenCalledOnce());
+    expect(attach).not.toHaveBeenCalled();
+    const retry = acquisition.querySelector("button")!;
+    retry.focus();
+    retry.click();
+    await vi.waitFor(() => expect(combine).toHaveBeenCalledTimes(2));
+    expect(combine.mock.calls[1]![0]).toBe(combine.mock.calls[0]![0]);
+    expect(attach).toHaveBeenCalledTimes(combined ? 0 : 1);
+    expect(document.querySelectorAll(".quest-rewards")).toHaveLength(1);
+    expect(document.activeElement).toBe(document.querySelector("h3 + a.quest-rewards__step"));
+    expect(document.activeElement?.ariaDescription).toBe("“战士壶”亚历山大");
+    expect(document.querySelector(".quest-rewards__basis")?.textContent).toBe("关联物品 · 据线索推测 · 触发条件说法不一");
+    expect(document.querySelector(".quest-rewards__step > .quest-rewards__warning")?.textContent).toBe("查看注意事项");
+    expect(document.querySelector(".quest-rewards__checks a")?.getAttribute("href")).toBe(
+      "#/entry/" + encodeURIComponent(actor) + "?anchor=" + encodeURIComponent(questStageAnchor(quest + ":stage:s1")),
+    );
   });
 
   it("keeps the neutral title if a retry returns no quest steps", async () => {
@@ -234,8 +291,11 @@ describe("quest rewards from an item", () => {
     view.api.questRewards.mockRejectedValueOnce(new Error());
     view.mount();
     await vi.waitFor(() => expect(view.attach).toHaveBeenCalledOnce());
-    document.querySelector("button")!.click();
+    const retry = document.querySelector("button")!;
+    retry.focus();
+    retry.click();
     await vi.waitFor(() => expect(document.body.textContent).toContain("暂未找到支线获取线索。"));
+    expect(document.activeElement).toBe(document.querySelector(".quest-rewards__body"));
     expect(document.body.textContent).not.toMatch(/奖励|授予/);
     expect(document.querySelector("a")).toBeNull();
   });

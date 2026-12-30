@@ -148,6 +148,25 @@ function setup(screen = pair()) {
   return { dialog, submit, auto, drawImage, read, candidates, saved, load, canvas, send, bitmap, dispose };
 }
 
+it("brings the canvas back into view when editing or applying a grid below the image", async () => {
+  const ui = setup();
+  await vi.waitFor(() => expect(ui.canvas.hidden).toBe(false));
+  ui.dialog.scrollTop = 300;
+  ui.dialog.querySelector<HTMLButtonElement>(".icon-crop-grid-toggle")!.click();
+  expect(ui.dialog.scrollTop).toBe(0);
+  const panel = ui.dialog.querySelector<HTMLElement>(".icon-crop-grid")!;
+  expect(panel.hidden).toBe(false);
+  ui.dialog.scrollTop = 450;
+  const apply = [...panel.querySelectorAll("button")].find(button => button.textContent === "生成选框")!;
+  expect(apply.disabled).toBe(false);
+  apply.click();
+  expect(panel.hidden).toBe(true);
+  expect(ui.dialog.scrollTop).toBe(0);
+  expect(ui.candidates.querySelectorAll("button").length).toBeGreaterThan(1);
+  expect(ui.submit).not.toHaveBeenCalled();
+  ui.dispose();
+});
+
 it("preserves manual slots, supports each proposal and its adjustments, and sends only the confirmed crop", async () => {
   const ui = setup();
   await vi.waitFor(() => expect(ui.canvas.hidden).toBe(false));

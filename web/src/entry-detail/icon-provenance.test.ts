@@ -49,7 +49,7 @@ it("uses the current icon's public file page without loading another image or sh
   expect(link.getAttribute("aria-label")).toContain("在新标签页打开");
   expect(source.textContent).toContain("Item's Blade.png");
   expect(source.textContent).toContain("展示图 · 1280 × 720 px");
-  expect(source.textContent).toContain("资料 2026-12-26");
+  expect(source.textContent).not.toContain("2026-12-26");
   expect(source.outerHTML).not.toMatch(/local-private|example\.org|ei-a123|00314|\/media\/|<img|v10/);
   const picture = entryPicture(detail.image, "测试", oni)!;
   picture.append(source);
@@ -68,7 +68,8 @@ it("keeps legitimate wiki punctuation and WebP filenames and separates catalog e
   expect(source.querySelector("a")?.href).toBe(err + name);
   expect(source.textContent).toContain("G. Item (A+B).webp");
   expect(source.textContent).toContain("err.fandom.com");
-  expect(source.textContent).toContain("Guide 2026-12-26");
+  expect(source.textContent).not.toContain("2026-12-26");
+  expect(source.textContent).toContain("Display image · 1280 × 720 px");
   expect(source.textContent).not.toMatch(/revision|license/i);
   const sourceWithoutVersion = iconProvenance(card(), { ...owner(), release: undefined, version: "C:/private/12" });
   expect(sourceWithoutVersion?.textContent).not.toMatch(/private|Guide 2026/);

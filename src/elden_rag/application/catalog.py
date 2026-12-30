@@ -1549,11 +1549,12 @@ class CatalogService:
                 args.append(1 if request.scope == 'dlc' else 0)
             suffix = (' AND ' if where else ' WHERE ') + ' AND '.join(member_checks) if member_checks else ''
             with ctx:
-                return frozenset(row[0] for row in conn.execute(
-                    'SELECT m.id FROM member m JOIN entity e ON e.id=m.canonical_id' + where + suffix, args))
+                matches = conn.execute(
+                    'SELECT m.id, m.canonical_id FROM member m JOIN entity e ON e.id=m.canonical_id' + where + suffix, args)
+                return frozenset(member for member, owner in matches if member in self.member_ids.get(owner, ()))
         with ctx:
             rows = conn.execute('SELECT id FROM entity e' + where, args).fetchall()
-        return frozenset(member for row in rows for member in self.member_ids[row['id']])
+        return frozenset(member for row in rows for member in self.member_ids.get(row['id'], ()))
 
     def names_for_browse(self, sort: str) -> Iterator[dict[str, Any]]:
         """Read only catalogue identities, without gallery priority or private search fields."""

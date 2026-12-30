@@ -1,9 +1,10 @@
-import { ApiClientError, type ApiClient } from "../api/client";
+import { ApiClientError, temporaryFailure, type ApiClient } from "../api/client";
+import { onSearchInput } from "../search/interaction";
 import type { DatasetChoice, EntrySummaryItem } from "../api/types";
 import { entryThumbnail } from "../components/entry-image";
 import { entrySigil } from "../components/sigil";
 import { datasetShortName, isNameOnlyCatalog } from "../dataset-selection";
-import { button, element as node, textLink } from "../dom";
+import { button, type deferWhilePressed, element as node, statusElement, textLink } from "../dom";
 import { statContext } from "../entry-detail/entry-summary";
 import { parseDetailState } from "../entry-detail/state";
 import { displayEntryNames, getLocale, t } from "../i18n";
@@ -18,6 +19,7 @@ const filters = new Map<string, { target: string; value: string }>();
 interface Summary {
   book: DatasetChoice;
   item: EntrySummaryItem;
+  icon?: HTMLElement;
   current: () => boolean;
 }
 
@@ -48,6 +50,7 @@ async function readLibrary(
     try {
       result = await client.entrySummaries(rows.map(visit => visit.id), signal, build);
     } catch (error) {
+      if (temporaryFailure(error)) return book;
       if (error instanceof ApiClientError && error.kind !== "invalid-response") return;
       continue;
     }
@@ -84,8 +87,9 @@ function matches(row: Card, query: string) {
 }
 
 export async function loadRecent(
-  host: HTMLElement, api: ApiClient, books: DatasetChoice[], ids: string[], signal: AbortSignal, input: HTMLInputElement,
-  pressed: () => EventTarget | null | undefined, register: (a: HTMLAnchorElement, key: string) => void,
+  host: HTMLElement, slot: HTMLElement, api: ApiClient, books: DatasetChoice[], ids: string[], signal: AbortSignal, input: HTMLInputElement,
+  { pressed, run }: Pick<ReturnType<typeof deferWhilePressed>, "pressed" | "run">,
+  register: (a: HTMLAnchorElement, key: string) => void,
 ) {
   host.hidden = true;
   const owner = api.datasetId, locale = getLocale();
@@ -94,18 +98,32 @@ export async function loadRecent(
   const active = () => !signal.aborted && getLocale() === locale && JSON.stringify([api.datasetId, ids]) === scope;
   const visits = recentVisits().filter(visit => ids.includes(visit.owner));
   if (!active() || !ids.includes(owner) || !visits.length) return;
+  const title = t("继续阅读", "Continue reading");
+  const expected = visits.filter(v => books.some(book => book.id === v.owner && book.capabilities?.batch_icon_build === v.build));
+  const size = expected.length > 2 ? "many" : "one";
+  if (expected.length) {
+    delete slot.dataset.resume;
+    slot.hidden = false;
+    slot.ariaHidden = "true";
+    slot.append(node("h2", "", title), node("p", "muted", t("正在读取记录…", "Loading history…")));
+    slot.dataset.reading = size;
+  }
   const summaries = new Map<string, Summary>();
-  await Promise.allSettled(books.filter(book => ids.includes(book.id)
-    && books.filter(other => other.id === book.id).length === 1).map(book =>
-    readLibrary(api, book, visits.filter(visit => visit.owner === book.id), signal, active, summaries)));
-  if (!active() || !summaries.size) return;
+  let pending = books.filter(book => ids.includes(book.id) && books.filter(other => other.id === book.id).length === 1);
+  async function read() {
+    const results = await Promise.allSettled(pending.map(book =>
+      readLibrary(api, book, visits.filter(visit => visit.owner === book.id), signal, active, summaries)));
+    pending = results.flatMap(result => result.status === "fulfilled" && result.value ? [result.value] : []);
+  }
+  await read();
+  if (!active()) return;
 
   const cards = () => recentVisits().flatMap(visit => {
     const summary = summaries.get(visitKey(visit));
     return summary?.current() ? [card(visit, summary, ids)] : [];
   });
   let rows = cards();
-  if (!rows.length) return;
+  if (!rows.length && !pending.length) return;
   let removable = visits.length > 1;
   const target = rows.find(row => row.key === history.state?.homeView?.key);
   let expanded = history.state?.recentOpen === scope || (!!target && rows.indexOf(target) >= PREVIEW);
@@ -122,14 +140,37 @@ export async function loadRecent(
   search.setAttribute("aria-label", search.placeholder);
   const saved = filters.get(source);
   if (expanded && target && saved?.target === target.key && matches(target, saved.value)) search.value = saved.value;
-  const count = node("small", "muted");
-  count.setAttribute("role", "status");
+  const count = statusElement("small", "muted");
   const list = node("ul");
   list.id = "recent-entries";
   more.setAttribute("aria-controls", list.id);
   filter.append(search, count, clear);
-  line.append(node("h2", "", t("继续阅读", "Continue reading")), more);
+  line.append(node("h2", "", title), more);
   host.append(line, filter, list);
+  if (pending.length) {
+    const label = t("重新加载阅读记录", "Retry loading history");
+    const retry = button(label, async () => {
+      if (!active() || retry.ariaDisabled) return;
+      retry.ariaDisabled = "true";
+      retry.textContent = t("正在重试…", "Retrying…");
+      await read();
+      run(() => {
+        if (!active() || !retry.isConnected) return;
+        const focus = document.activeElement;
+        const link = list.contains(focus) && focus?.closest("li")?.querySelector("a");
+        if (pending.length) {
+          retry.ariaDisabled = null;
+          retry.textContent = label;
+        } else retry.remove();
+        refresh(!pending.length && focus === retry ? 0 : -1);
+        if (link) {
+          const item = [...list.querySelectorAll("a")].find(a => a.href === link.href);
+          (item?.parentElement?.querySelector<HTMLElement>(focus!.tagName) ?? item ?? more).focus({ preventScroll: true });
+        }
+      });
+    }, "text-link");
+    line.after(retry);
+  }
 
   function remember(open: boolean) {
     filters.delete(source);
@@ -138,16 +179,17 @@ export async function loadRecent(
 
   function refresh(index: number) {
     rows = cards();
-    if (!rows.length) {
+    if (!rows.length && !pending.length) {
       remember(false);
       host.hidden = true;
       host.replaceChildren();
       host.dispatchEvent(new Event("resume-empty", { bubbles: true }));
-      input.focus({ preventScroll: true });
+      if (index >= 0) input.focus();
       return;
     }
     removable = recentVisits().filter(visit => ids.includes(visit.owner)).length > 1;
     render();
+    if (index < 0 || !rows.length) return;
     const next = list.children[Math.min(index, list.childElementCount - 1)]?.querySelector("a");
     (next ?? search).focus();
   }
@@ -159,9 +201,16 @@ export async function loadRecent(
     register(link, key);
     const title = node("span", "recent-title", name);
     if (meta) title.append(node("small", "", meta));
-    const icon = entryThumbnail(summary.item.image, name, "compact", visit.owner) ?? entrySigil(summary.item.entity_type);
-    icon.setAttribute("aria-hidden", "true");
-    link.append(icon, title);
+    if (!summary.icon) {
+      const icon = summary.icon = entrySigil(summary.item.entity_type);
+      const thumb = entryThumbnail(summary.item.image, name, "compact", visit.owner);
+      if (thumb) {
+        const image = thumb.querySelector("img")!;
+        image.onload = () => { if (image.naturalWidth) icon.querySelector("svg")?.remove(); };
+        icon.append(thumb);
+      }
+    }
+    link.append(summary.icon, title);
     link.onclick = link.onauxclick = (event: MouseEvent) => {
       if (!link.isConnected || link.getAttribute("href") !== href || !summary.current()
         || !cards().some(item => item.key === key && item.href === href)) {
@@ -191,21 +240,26 @@ export async function loadRecent(
   }
 
   function render() {
+    if (rows.length) delete host.dataset.reading;
+    else host.dataset.reading = size;
+    more.hidden = !rows.length;
     more.textContent = expanded ? t("收起", "Show less") : rows.length > PREVIEW
-      ? t("全部 " + rows.length + " 条", "View all " + rows.length) : t("管理", "Manage");
-    search.hidden = count.hidden = rows.length <= 1 && !search.value;
+      ? t("全部记录", "View all") : t("管理", "Manage");
+    search.hidden = rows.length <= 1 && !search.value;
     more.setAttribute("aria-expanded", String(expanded));
-    filter.hidden = !expanded;
+    filter.hidden = !expanded || !rows.length;
     clear.hidden = !!search.value.trim();
+    count.hidden = !clear.hidden;
     const shown = expanded ? rows.filter(row => matches(row, search.value)) : rows.slice(0, PREVIEW);
-    count.textContent = shown.length ? shown.length + " / " + rows.length : t("没有匹配的记录", "No matches");
+    count.textContent = count.hidden ? "" : shown.length ? t("匹配 ", "Matches ") + shown.length : t("没有匹配的记录", "No matches");
     list.replaceChildren(...shown.map(rowFor));
     list.hidden = !shown.length;
   }
   clear.onclick = event => {
     if (!active() || !clear.isConnected || (event.detail && pressed() !== clear)) return;
-    if (forgetVisits(ids)) refresh(0);
-    else clear.textContent = t("重试清除", "Retry clearing");
+    if (!forgetVisits(ids)) return void (clear.textContent = t("重试清除", "Retry clearing"));
+    pending = [];
+    refresh(0);
   };
   more.onclick = event => {
     if (!active() || !more.isConnected) return;
@@ -215,7 +269,7 @@ export async function loadRecent(
     render();
     if (expanded && !event.detail && !search.hidden) search.focus();
   };
-  search.oninput = () => { if (active()) render(); };
+  onSearchInput(search, () => { if (active()) render(); });
   render();
   host.hidden = false;
 }

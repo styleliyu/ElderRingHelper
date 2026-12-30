@@ -44,6 +44,50 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
+it("keeps name validation at the search field and clears it as the player corrects the name", async () => {
+  const { root, input, ready, button, catalog } = mount("mode=name");
+  await ready();
+  input.value = "月".repeat(201);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  button("button[type=submit]").click();
+  const alert = root.querySelector<HTMLElement>(".search-primary #search-form-error")!;
+  expect(alert.hidden).toBe(false);
+  expect(alert.textContent).toContain("200");
+  expect(document.activeElement).toBe(input);
+  expect(input.getAttribute("aria-errormessage")).toBe(alert.id);
+  expect(catalog).toHaveBeenCalledTimes(1);
+  input.value = "名刀月隐";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(input.hasAttribute("aria-invalid")).toBe(false);
+  expect(alert.hidden).toBe(true);
+  input.form!.requestSubmit();
+  await ready();
+  expect(catalog.mock.calls.at(-1)![0]).toMatchObject({ query: "名刀月隐", name_only: true });
+});
+
+it("discards stale clipboard feedback across search changes and competing attempts", async () => {
+  const writes: { ok: () => void; fail: () => void }[] = [];
+  const { button, root, ready, input } = mount("", {
+    copyText: () => new Promise<void>((ok, fail) => writes.push({ ok, fail })),
+  });
+  await ready();
+  const status = root.querySelector(".copy-status")!;
+  const copy = button("[data-action=copy-url]");
+  copy.click();
+  copy.click();
+  writes[1]!.ok();
+  writes[0]!.fail();
+  await Promise.resolve();
+  expect(status.textContent).toBe("链接已复制");
+  copy.click();
+  input.value = "青剑";
+  input.form!.requestSubmit();
+  await ready();
+  writes[2]!.ok();
+  await Promise.resolve();
+  expect(status.textContent).toBe("");
+});
+
 it("restores a named guide page with no visual capability and keeps filters while sorting and paging", async () => {
   const weight = { field: "weight", operator: "lt", value: 20 };
   const query = new URLSearchParams("mode=name&q=Blade+of&category=weapons&type=weapon&acquisition_types=merchant&sort=name_asc&offset=30");

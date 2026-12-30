@@ -112,7 +112,7 @@ details.mechanic-links { border-top: 1px solid var(--color-line); }
 .mechanic-links__load label:has(select) { flex-basis: 14rem; }
 .mechanic-links__load :is(output, p, small) { flex: 1 1 100%; }
 .mechanic-links__load output:empty { display: none; }
-.mechanic-links__load output { color: var(--color-accent-strong); }
+.mechanic-links__load output { color: var(--color-accent-strong); text-wrap: balance; }
 .mechanic-links__mix {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));

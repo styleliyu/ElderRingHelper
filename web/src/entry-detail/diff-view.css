@@ -26,7 +26,7 @@
 .diff-view .dataset-diff-table :is(th, td):last-child { text-align: right; }
 .diff-view .diff-col-field { width: 26%; }
 .diff-view .diff-col-base { color: var(--color-muted); }
-.diff-view .diff-col-mod { font-weight: 600; }
+.diff-view .diff-col-mod { font-weight: 600; text-wrap: pretty; }
 .diff-view .diff-col-delta { width: 21%; white-space: normal; }
 .diff-view .dataset-diff-more {
   display: block;

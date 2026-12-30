@@ -1,10 +1,11 @@
 import { ApiClientError, type ApiClient } from "../api/client";
 import type { DatasetChoice, PlayerSearchResponse } from "../api/types";
 import { t } from "../i18n";
+import { PageCache } from "./cache";
 import { toCatalogRequest, type CatalogResponse } from "./catalog";
 import { DatasetRequestQueue } from "./multi-queue";
 import { GROUP_SIZE, type GroupSize } from "./multi-state";
-import { searchHash, toSearchRequest, type SearchState } from "./state";
+import { isInventory, searchHash, toSearchRequest, type SearchState } from "./state";
 import type { VisualResponse } from "./visual";
 
 export type GroupPage =
@@ -12,42 +13,9 @@ export type GroupPage =
   | { kind: "search"; data: PlayerSearchResponse; facets?: CatalogResponse["facets"] }
   | { kind: "visual"; data: VisualResponse };
 
-interface CachedPage { page: GroupPage; expires: number; bytes: number }
-
-class MultiCache {
-  private entries = new Map<string, CachedPage>();
-  private bytes = 0;
-
-  private remove(key: string): void {
-    const row = this.entries.get(key);
-    if (row) this.bytes -= row.bytes;
-    this.entries.delete(key);
-  }
-
-  get(key: string): GroupPage | undefined {
-    const row = this.entries.get(key);
-    if (!row) return;
-    if (row.expires <= Date.now()) {
-      this.remove(key);
-      return;
-    }
-    this.entries.delete(key);
-    this.entries.set(key, row);
-    return row.page;
-  }
-
-  set(key: string, page: GroupPage): void {
-    const now = Date.now();
-    for (const [id, row] of this.entries) if (row.expires <= now) this.remove(id);
-    this.remove(key);
-    const bytes = new TextEncoder().encode(key + JSON.stringify(page)).byteLength;
-    if (bytes > 5 * 1024 * 1024) return;
-    this.entries.set(key, { page, bytes, expires: now + 120_000 });
-    this.bytes += bytes;
-    while (this.entries.size > 72 || this.bytes > 5 * 1024 * 1024) {
-      this.remove(this.entries.keys().next().value!);
-    }
-  }
+class MultiCache extends PageCache<GroupPage> {
+  get(key: string): GroupPage | undefined { return this.lookup(key)?.response; }
+  set(key: string, page: GroupPage): void { this.store(key, page); }
 
   clearSequence(prefix: string): void {
     for (const key of this.entries.keys()) if (key.startsWith(prefix)) this.remove(key);
@@ -82,10 +50,6 @@ function validateCounts(data: CatalogResponse | PlayerSearchResponse): void {
   }
 }
 
-export function isInventory(state: SearchState): boolean {
-  return !state.query && !state.entityTypes.length && state.contentScope === "all" && !state.catalogFilters;
-}
-
 export class DatasetQueries {
   private readonly cache: MultiCache;
   private readonly prefix: string;
@@ -95,7 +59,7 @@ export class DatasetQueries {
     private readonly api: ApiClient, private readonly choice: DatasetChoice,
     private readonly queue = new DatasetRequestQueue(),
   ) {
-    this.cache = sessions.get(api) ?? new MultiCache();
+    this.cache = sessions.get(api) ?? new MultiCache(72, 120_000);
     sessions.set(api, this.cache);
     const summary = choice.catalog_summary;
     // Payloads carry both languages. Order is an explicit part of the query, independent of UI locale.

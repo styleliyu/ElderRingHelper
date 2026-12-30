@@ -60,12 +60,19 @@ describe("cross-library filter coverage", () => {
       source.choice, parseSearchState(new URLSearchParams(params)), source.inventory,
     );
     expect(reason("acquisition_types=merchant")).toBeTruthy();
+    expect(reason("acquisition_types=merchant")).toContain("获取途径");
     expect(reason("acquisition_types=merchant&acquisition_types=enemy_drop")).toBeUndefined();
     expect(reason("guide_roles=fixed_art&guide_roles=ingredient")).toBeUndefined();
     expect(reason("effects=bleed&effects=frost&effect_match=all")).toBeTruthy();
+    expect(reason("effects=bleed&effects=frost&effect_match=all")).toContain("武器固有效果");
     expect(reason("effects=bleed&effects=frost")).toBeUndefined();
     expect(reason("subcategories=items.tools")).toBeUndefined();
     expect(reason("subcategories=items.keys")).toBeTruthy();
+    expect(reason("subcategories=items.keys")).toContain("物品类别");
+    expect(reason("factions=missing")).toContain("词条类型");
+    expect(unsupportedFilter(source.choice, parseSearchState(new URLSearchParams("factions=missing")), {
+      ...source.inventory!, type_counts: { character: 5 },
+    })).toContain("已知阵营");
     expect(reason("mod_diff=changed")).toBeUndefined();
     expect(reason("mod_diff=added")).toBeTruthy();
     expect(reason("type=shield")).toBeTruthy();
@@ -165,7 +172,40 @@ describe("cross-library filter coverage", () => {
     expect(label.hidden).toBe(false);
     expect(label.textContent).toBe("仅带图标");
     expect(label.querySelector("small")).toBeNull();
+    expect(form.querySelector("[name=acquisition_types][value=merchant]")?.closest("label")?.textContent).toBe("购买");
+    input.click();
     expect(form.querySelector("[name=acquisition_types][value=merchant]")?.closest("label")?.textContent).toContain("(2)");
+  });
+
+  it("keeps composing and selected text intact across slow libraries and applies only the latest facets", () => {
+    const types = (n: number) => ({ facets: { weapon_types: Array.from({ length: n }, (_, i) => row(String(i + 1))) } });
+    const second = group("other", "乙", types(15));
+    const { form, sync } = setup([group("one", "甲", types(15)), second],
+      parseSearchState(new URLSearchParams("category=weapons&weapon_types=1")));
+    const field = () => form.querySelector<HTMLInputElement>("[data-facet-key=weapon_types] .facet-search-input")!;
+    const initial = field();
+    initial.focus();
+    initial.dispatchEvent(new CompositionEvent("compositionstart"));
+    initial.value = "zhijian";
+    initial.dispatchEvent(new InputEvent("input", { isComposing: true }));
+    const refresh = (count: number) => {
+      Object.assign(second, group("other", "乙", types(count)));
+      sync();
+    };
+    refresh(16);
+    refresh(18);
+    expect(field()).toBe(initial);
+    expect(form.querySelectorAll("[name=weapon_types]")).toHaveLength(15);
+    initial.value = "直剑";
+    initial.dispatchEvent(new CompositionEvent("compositionend"));
+    expect(form.querySelectorAll("[name=weapon_types]")).toHaveLength(18);
+    expect(document.activeElement).toBe(field());
+    expect(field().value).toBe("直剑");
+    field().setSelectionRange(0, 1, "backward");
+    refresh(20);
+    expect(document.activeElement).toBe(field());
+    expect([field().selectionStart, field().selectionEnd, field().selectionDirection]).toEqual([0, 1, "backward"]);
+    expect(field().id).toBe(initial.id);
   });
 
   it("waits for all available type counts before hiding an apparently absent category", () => {

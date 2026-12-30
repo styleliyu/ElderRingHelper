@@ -37,7 +37,6 @@ export function serializeDetailState(state: DetailPageState): URLSearchParams {
 export function entryLoading() {
   return {
     kind: "loading" as const, title: t("正在整理词条", "Loading Entry"),
-    message: t("正在读取资料。", "Fetching entry data…"),
   };
 }
 

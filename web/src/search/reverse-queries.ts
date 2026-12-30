@@ -139,7 +139,7 @@ export async function readEnchantableWeapons(ctx: ReverseContext): Promise<Rever
   const first = await api.enchantableWeapons!(id, build, { limit }, signal);
   sameEdition(ctx, first);
   if (first.availability !== "available") return [];
-  const trial = await enchantmentTrial(ctx);
+  const trial = enchantmentTrial(ctx);
   const title = t("可附魔武器", "Enchantable weapons");
   const all = { label: t("按质变和武器类型筛选", "Filter by affinity and weapon type"), href: href(id, "section-enchantable-weapons") };
   const seen = new Set<string>(), cursors = new Set<string>();
@@ -165,7 +165,7 @@ export async function readEnchantableWeapons(ctx: ReverseContext): Promise<Rever
         label: displayEntryNames(item.name, item.name_en).primary,
         href: page(weaponHref(config)),
         note: [configLabel(config), hand === "right" ? t("右手武器", "Right-hand weapon") : ""].filter(Boolean).join(" · "),
-        related: trial?.(config, id),
+        trial: trial?.(config, id),
       };
     });
     for (const member of members) seen.add(member);
@@ -245,9 +245,12 @@ function questStep(ctx: ReverseContext, step: RewardStep): ReverseRow {
   if (step.reward_id !== ctx.detail.entry.entity_id) {
     related.push({ label: t("物品对应配置", "Linked variant"), href: href(step.reward_id) });
   }
-  const basis = step.relation === "guide_item" ? t("获取方式见步骤说明", "Check the step for how to obtain it") : "";
-  return { label: [quest, index, title].join(" · "), href: href(step.character_id, questStageAnchor(step.stage_id)),
-    note: [character, basis, step.relation === "reward" && step.amount ? "× " + step.amount : "", ...questCaveats(step)].filter(Boolean).join(" · "), related };
+  const amount = step.relation === "reward" && step.amount ? " × " + step.amount : "";
+  return {
+    label: [quest, index, title].join(" · ") + amount, href: href(step.character_id, questStageAnchor(step.stage_id)),
+    directions: step.directions ? t(step.directions.zh, step.directions.en) : undefined,
+    note: [character, ...questCaveats(step)].filter(Boolean).join(" · "), related,
+  };
 }
 
 export async function readQuests(ctx: ReverseContext): Promise<ReverseGroup[]> {

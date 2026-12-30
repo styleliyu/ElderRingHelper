@@ -1,4 +1,4 @@
-import { button as makeButton, element } from "../dom";
+import { button as makeButton, element, statusElement } from "../dom";
 import type { DatasetChoice, EntryIdentity } from "../api/types";
 import { datasetVersion, linkedDatasets } from "../dataset-selection";
 import { ENTITY_TYPE_LABELS_EN, ENTRY_TYPE_LABELS_ZH, isEn, t } from "../i18n";
@@ -21,7 +21,7 @@ export function entryEdition(dataset?: DatasetChoice): string | null {
   if (!release || !/^[a-z0-9.-]{1,72}(?:\/regulation-\d+)?$/i.test(release)
     || release.includes("..") || !/\d/.test(release)) return null;
   const value = datasetVersion(dataset);
-  return /^\d/.test(value) ? "v" + value : value;
+  return /^\d/.test(value) ? "v" + value : value || null;
 }
 
 export function entryAliases(entry: EntryIdentity, guide: boolean): HTMLElement | null {
@@ -97,8 +97,7 @@ export function copyEntryLink(dataset: string, entityId: string, currentUrl: () 
   setup?: () => URLSearchParams | undefined): HTMLElement {
   const control = element("span", "save-control entry-share");
   const button = makeButton(t("复制链接", "Copy link"));
-  const status = element("small");
-  status.setAttribute("role", "status");
+  const status = statusElement("small");
   button.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(shareUrl(dataset, entityId, currentUrl(), setup?.()));

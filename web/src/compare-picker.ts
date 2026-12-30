@@ -1,4 +1,4 @@
-import { element } from "./dom";
+import { button, element, statusElement } from "./dom";
 import type { ApiClient } from "./api/client";
 import type { EntryImage } from "./api/types";
 import type { CompareSlot } from "./compare-state";
@@ -70,7 +70,14 @@ export function comparisonPicker(options: PickerOptions) {
   let compositing = false;
 
   function show(open: boolean): void {
-    if (open) options.open();
+    if (open) {
+      options.open();
+      const { top, bottom } = input.getBoundingClientRect();
+      const above = top - Math.max(0, document.querySelector(".site-header")?.getBoundingClientRect().bottom ?? 0);
+      const below = innerHeight - bottom;
+      list.style.bottom = above > below ? "100%" : "";
+      list.style.maxHeight = `min(22rem, ${Math.max(above, below) - 6}px)`;
+    }
     list.hidden = !open;
     input.setAttribute("aria-expanded", String(open));
     input.removeAttribute("aria-activedescendant");
@@ -84,18 +91,18 @@ export function comparisonPicker(options: PickerOptions) {
     show(false);
   }
 
-  function reset(): void {
+  function reset(clear = false): void {
     close();
     controller?.abort();
     controller = undefined;
+    if (clear) input.value = "";
     list.replaceChildren();
   }
 
-  function status(message: string): void {
-    const row = element("li", "compare-picker__status muted");
-    row.setAttribute("role", "status");
-    row.textContent = message;
+  function status(message: string) {
+    const row = statusElement("li", "compare-picker__status muted", message);
     list.replaceChildren(row);
+    return row;
   }
 
   function result(item: Candidate, dataset: string): HTMLLIElement {
@@ -109,6 +116,7 @@ export function comparisonPicker(options: PickerOptions) {
     button.setAttribute("role", "option");
     button.setAttribute("aria-selected", "false");
     const label = entryLabel(item.id, item.name, item.name_en);
+    button.value = label;
     const thumb = entryThumbnail(item.image, label, "compact", dataset);
     if (thumb) button.append(thumb);
     const title = element("span", "compare-picker__name", label);
@@ -119,8 +127,6 @@ export function comparisonPicker(options: PickerOptions) {
     button.onmousedown = event => event.preventDefault();
     button.onclick = () => {
       if (dataset !== options.dataset() || !list.contains(button)) return;
-      input.value = "";
-      reset();
       options.select({ dataset, id: item.id, type: item.type, label });
     };
     li.append(button);
@@ -149,7 +155,13 @@ export function comparisonPicker(options: PickerOptions) {
       }
       if (!seen.size) status(t("没有匹配的同类词条，换个名字或资料库试试。", "No matching entries of this type. Try another name or dataset."));
     } catch {
-      if (!current.signal.aborted) status(t("暂时无法查找，按回车重试。", "Search failed. Press Enter to retry."));
+      if (current.signal.aborted) return;
+      const retry = button(t("重试", "Retry"), search);
+      retry.tabIndex = -1;
+      retry.onmousedown = event => event.preventDefault();
+      status(t("暂时无法查找。", "Search failed.")).append(retry);
+    } finally {
+      if (controller === current) controller = undefined;
     }
   }
 
@@ -161,9 +173,10 @@ export function comparisonPicker(options: PickerOptions) {
   input.addEventListener("compositionstart", () => { compositing = true; reset(); });
   input.addEventListener("compositionend", () => { compositing = false; schedule(); });
   input.oninput = schedule;
-  input.onfocus = () => {
+  input.onfocus = input.onclick = () => {
+    if (!list.hidden || compositing || timer !== undefined) return;
     if (list.childElementCount) show(true);
-    else if (timer === undefined) void search();
+    else void search();
   };
   input.onkeydown = event => {
     if (event.isComposing || compositing) return;
@@ -173,20 +186,21 @@ export function comparisonPicker(options: PickerOptions) {
       return;
     }
     if (event.key === "Tab") { close(); return; }
+    if (!["Enter", "ArrowDown", "ArrowUp"].includes(event.key)) return;
+    event.preventDefault();
     const choices = [...list.querySelectorAll<HTMLButtonElement>(".compare-picker__option")];
     if (event.key === "Enter") {
-      event.preventDefault();
-      if (!list.hidden && choices.length) choices[Math.max(0, active)]?.click();
-      else void search();
-      return;
+      if (list.hidden || !choices.length) return controller ? show(true) : void search();
+      if (active >= 0) return choices[active]!.click();
+      const exact = choices.filter(choice => choice.value === input.value.trim());
+      if (exact.length < 2) return (exact[0] ?? choices[0]!).click();
+      active = choices.indexOf(exact[0]!) - 1;
     }
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    event.preventDefault();
     if (list.hidden && !list.childElementCount) { void search(); return; }
     if (list.hidden) show(true);
     if (!choices.length) return;
     choices[active]?.setAttribute("aria-selected", "false");
-    active = event.key === "ArrowDown" ? (active + 1) % choices.length : (active <= 0 ? choices.length : active) - 1;
+    active = event.key === "ArrowUp" ? (active <= 0 ? choices.length : active) - 1 : (active + 1) % choices.length;
     const choice = choices[active]!;
     choice.setAttribute("aria-selected", "true");
     input.setAttribute("aria-activedescendant", choice.id);

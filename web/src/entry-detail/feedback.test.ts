@@ -15,6 +15,36 @@ async function setup(enabled?: boolean) {
 function send(root: HTMLElement) { root.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); }
 
 describe("entry correction feedback", () => {
+  it("switches an untouched correction prefix but never submits that alone or overwrites a draft", () => {
+    const api = new ApiClient({ mode: "fixture" });
+    const request = vi.spyOn(api, "entryFeedback");
+    const sections = ["如何获得", "武器工坊"].map(label => {
+      const section = document.createElement("section");
+      section.appendChild(document.createElement("h2")).textContent = label;
+      return section;
+    });
+    const root = document.body.appendChild(document.createElement("div"));
+    const dispose = mountEntryFeedback(root, api, "er:weapon:9060000", "detail", sections, true);
+    const field = root.querySelector("textarea")!;
+    field.scrollIntoView = vi.fn();
+    const actions = sections.map(section => section.querySelector("button")!);
+    actions[0]!.click();
+    expect(field.value).toContain("如何获得");
+    expect(document.activeElement).toBe(field);
+    expect(field.scrollIntoView).toHaveBeenCalledWith({ block: "center", behavior: "instant" });
+    send(root);
+    expect(request).not.toHaveBeenCalled();
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    actions[1]!.click();
+    expect(field.value).toContain("武器工坊");
+    expect(field.hasAttribute("aria-invalid")).toBe(false);
+    field.value += "请核对记录";
+    actions[0]!.click();
+    expect(field.value).toBe("「武器工坊」：请核对记录");
+    dispose();
+    root.remove();
+  });
+
   it.each([false, undefined])("keeps disabled or old capability hidden: %s", async (enabled) => {
     const { root, dispose } = await setup(enabled);
     expect(root.querySelector("form")).toBeNull();

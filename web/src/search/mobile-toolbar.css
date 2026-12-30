@@ -3,7 +3,7 @@
   .app-shell--search .atlas-heading {
     container: search-title / inline-size;
     min-height: 3rem;
-    padding-block: .18rem;
+    padding-block: .5rem .25rem;
     gap: .15rem;
   }
   .app-shell--search .atlas-heading__intro {
@@ -68,40 +68,6 @@
     }
   }
 
-  /* Each slot uses the width of the rail, independent of the arrows being
-     hidden. Counts arriving later can then remove both arrows without reflow loops. */
-  @supports (width: 1cqi) {
-    .search-primary .category-rail { container: categories / inline-size; }
-    .search-primary .category-rail > .category-quick {
-      --slots: 4;
-      gap: 0;
-      mask-image: none;
-      scroll-snap-type: x mandatory;
-    }
-    .search-primary .category-rail > .category-quick:lang(en) { --slots: 2; }
-    @container categories (max-width: 17rem) {
-      .search-primary .category-rail > .category-quick:lang(zh) { --slots: 3; }
-    }
-    @container categories (min-width: 21rem) {
-      .search-primary .category-rail > .category-quick { --slots: 5; }
-      .search-primary .category-rail > .category-quick:lang(en) { --slots: 3; }
-    }
-    @container categories (min-width: 27rem) {
-      .search-primary .category-rail > .category-quick { --slots: 6; }
-      .search-primary .category-rail > .category-quick:lang(en) { --slots: 4; }
-    }
-    .search-primary .category-rail .category-quick button[data-category] {
-      flex: 1 0 calc((100cqi - 2 * min(2.75rem, 18cqi)) / var(--slots));
-      min-width: 0;
-      padding: .1rem;
-      line-height: 1.23;
-      white-space: normal;
-      overflow-wrap: anywhere;
-      text-wrap: balance;
-      scroll-snap-align: start;
-    }
-  }
-
   .app-shell--search .search-workspace .search-results { row-gap: .28rem; }
   .app-shell--search .search-results > .results-header {
     gap: .1rem .25rem;
@@ -115,7 +81,7 @@
     min-width: 2.3rem;
     min-height: 2.3rem;
   }
-  .app-shell--search .multi-heading .multi-counts { gap: .08rem .3rem; }
+  .app-shell--search .multi-heading .multi-caption { gap: .08rem .45rem; }
 
   .search-results > .results-header > h2 + .catalog-sort:has(option[value="default"]:checked) {
     flex: 0 1 6rem;
@@ -135,25 +101,8 @@
     column-gap: .2rem;
   }
   .multi-search .multi-heading:has(.catalog-sort[hidden]) { grid-template-columns: minmax(0, 1fr) auto; }
-  .multi-search .multi-heading .multi-counts { grid-column: 1 / -1; }
+  .multi-search .multi-heading .multi-caption { grid-column: 1 / -1; }
   .multi-search .multi-heading :is(.catalog-sort, .multi-size) { width: 100%; }
-
-  @container multi-overview (min-width: 22rem) {
-    .multi-search .multi-heading:lang(zh):has(.catalog-sort:not([hidden]) option[value="default"]:checked) {
-      grid-template-columns: max-content minmax(0, 1fr) minmax(0, 1.08fr) auto;
-    }
-    .multi-search .multi-heading:has(.catalog-sort[hidden] + .multi-size:not([hidden])) {
-      grid-template-columns: max-content minmax(0, 1fr) auto;
-    }
-    .multi-search .multi-heading:lang(zh):has(.catalog-sort:not([hidden]) option[value="default"]:checked) .multi-counts,
-    .multi-search .multi-heading:has(.catalog-sort[hidden] + .multi-size:not([hidden])) .multi-counts {
-      display: grid;
-      grid-column: auto;
-      gap: 0 .2rem;
-      line-height: 1.25;
-    }
-    .multi-search .multi-heading .multi-progress { grid-column: 1 / -1; line-height: 1.3; }
-  }
 
   .multi-group[data-status="ready"] .multi-group__heading:has(.multi-group__info:not([hidden]) + .results-refresh) {
     display: grid;
@@ -165,4 +114,12 @@
   .multi-group__heading .multi-group__title { grid-area: library; }
   .multi-group__heading .multi-group__info { grid-area: version; line-height: 1.35; }
   .multi-group__heading .results-refresh { grid-area: refresh; min-height: 2.5rem; min-width: 2.5rem; }
+  @container multi-overview (max-width: 18rem) {
+    .multi-bar .multi-jump { appearance: none; flex-basis: 2.35rem; text-align: center; padding-inline: 0; }
+    .multi-bar .multi-switcher select { padding-inline: .15rem; }
+    .multi-group[data-status="ready"] .multi-group__heading:has(.multi-group__info:not([hidden]) + .results-refresh) {
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas: "library refresh" "version version";
+    }
+  }
 }

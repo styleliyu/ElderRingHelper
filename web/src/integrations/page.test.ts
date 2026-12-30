@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ApiClient } from "../api/client";
-import type { AnswerResponse, DiagnosticsResponse } from "../api/types";
+import { ApiClient, ApiClientError } from "../api/client";
+import type { AnswerResponse, AnsweringSettingsResponse, DiagnosticsResponse } from "../api/types";
 import { setLocale } from "../i18n";
 import { mountIntegrationsPage } from "./page";
 import { BrowserPreferences } from "../settings/preferences";
@@ -84,6 +84,14 @@ function citedAnswer(): AnswerResponse {
 function ask(container: HTMLElement): void {
   container.querySelector("textarea")!.value = "暗月大剑在哪里获得？";
   container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+}
+
+function session(configured: boolean): AnsweringSettingsResponse {
+  return {
+    provider: "deepseek", display_name: "DeepSeek", base_url: "", models: [], selected_model: "deepseek-flash",
+    configured, source: configured ? "session" : "none", session_only: true, local_only: true,
+    search_ready: true, recovery_commands: [], session_status: configured ? "active" : "missing",
+  };
 }
 
 afterEach(() => setLocale("zh", false));
@@ -194,6 +202,7 @@ describe("answer chat page", () => {
     details.open = false;
     details.open = true;
     await vi.waitFor(() => expect(details.querySelector("a")).not.toBeNull());
+    expect(details.querySelector("li strong + a + p")).not.toBeNull();
     const entry = new URL(details.querySelector("a")!.href);
     expect(entry.searchParams.get("dataset")).toBe("convergence");
     expect(entry.searchParams.get("datasets")).toBe("eldenring,convergence");
@@ -469,6 +478,109 @@ describe("answer chat page", () => {
       dispose();
     },
   );
+
+  it.each(["answer_session_expired", "answer_session_required"])("blocks more sends after %s and keeps the draft through reauthorization", async code => {
+    const api = new ApiClient();
+    const request = vi.spyOn(api, "answer").mockRejectedValue(new ApiClientError("请重新授权", "http", 401, code));
+    const onSessionInvalidated = vi.fn();
+    let update!: (value: AnsweringSettingsResponse) => void;
+    const host = document.createElement("section");
+    const dispose = mountIntegrationsPage(host, {
+      api, diagnostics: Promise.resolve(diagnostics()), onSessionInvalidated,
+      subscribeSettings(listener) { update = listener; return () => {}; },
+    });
+    await vi.waitFor(() => expect(host.querySelector("textarea")).not.toBeNull());
+    const draft = host.querySelector("textarea")!;
+    draft.value = "保留这段问题\n";
+    const send = () => host.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    send();
+    await vi.waitFor(() => expect(host.textContent).toContain("请重新授权"));
+    expect(draft.disabled).toBe(true);
+    expect(host.querySelector(".chat-setup")).not.toBeNull();
+    expect(host.querySelector(".chat-local__input")).not.toBeNull();
+    send();
+    update(session(true));
+    expect(draft.value).toBe("保留这段问题\n");
+    expect(draft.disabled).toBe(false);
+    expect(request).toHaveBeenCalledOnce();
+    expect(onSessionInvalidated).toHaveBeenCalledOnce();
+    dispose();
+  });
+
+  it("keeps an active session after a temporary service failure", async () => {
+    const api = new ApiClient();
+    vi.spyOn(api, "answer").mockRejectedValue(new ApiClientError("稍后重试", "http", 503, "index_not_ready"));
+    const onSessionInvalidated = vi.fn();
+    const host = document.createElement("section");
+    const dispose = mountIntegrationsPage(host, { api, diagnostics: Promise.resolve(diagnostics()), onSessionInvalidated });
+    await vi.waitFor(() => expect(host.querySelector("textarea")).not.toBeNull());
+    ask(host);
+    await vi.waitFor(() => expect(host.textContent).toContain("稍后重试"));
+    expect(host.querySelector("textarea")!.disabled).toBe(false);
+    expect(host.querySelector("textarea")!.value).toBe(answer().query);
+    expect(onSessionInvalidated).not.toHaveBeenCalled();
+    dispose();
+  });
+
+  it("turns off the composer if the provider has been disabled since opening Q&A", async () => {
+    const api = new ApiClient();
+    const onSessionInvalidated = vi.fn();
+    vi.spyOn(api, "answer").mockResolvedValue({
+      ...answer(), status: "provider_error", answer: null, claims: [], evidence: [],
+      error: { category: "provider_disabled", retryable: false, message: "internal" },
+    });
+    const host = document.createElement("section");
+    const dispose = mountIntegrationsPage(host, { api, diagnostics: Promise.resolve(diagnostics()), onSessionInvalidated });
+    await vi.waitFor(() => expect(host.querySelector("textarea")).not.toBeNull());
+    ask(host);
+    await vi.waitFor(() => expect(host.querySelector(".chat-setup")).not.toBeNull());
+    expect(host.querySelector("textarea")!.value).toBe(answer().query);
+    expect(host.querySelector("textarea")!.disabled).toBe(true);
+    expect(host.textContent).not.toContain("internal");
+    expect(onSessionInvalidated).toHaveBeenCalledOnce();
+    dispose();
+  });
+
+  it.each(["none", "startup", "session"] as const)("discards a pending answer on change to %s without losing the unsent retry or unlocking a newer request", async source => {
+    const api = new ApiClient();
+    let finish!: (value: AnswerResponse) => void;
+    const request = vi.spyOn(api, "answer")
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockReturnValueOnce(new Promise(() => {}));
+    let update!: (value: AnsweringSettingsResponse) => void;
+    const host = document.createElement("section");
+    const dispose = mountIntegrationsPage(host, {
+      api, diagnostics: Promise.resolve(diagnostics()),
+      subscribeSettings(listener) { update = listener; return () => {}; },
+    });
+    await vi.waitFor(() => expect(host.querySelector("textarea")).not.toBeNull());
+    ask(host);
+    update({ ...session(source === "session"), source, configured: source !== "none" });
+    expect(request.mock.calls[0]![1]?.aborted).toBe(true);
+    expect(host.querySelector("[data-pending]")).toBeNull();
+    expect(host.querySelector("textarea")!.value).toBe(answer().query);
+    expect(host.querySelector("textarea")!.disabled).toBe(source === "none");
+    expect(host.querySelector<HTMLElement>(".chat-thread")!.hidden).toBe(source === "none");
+    update(session(true));
+    ask(host);
+    finish(answer());
+    await Promise.resolve();
+    expect(host.querySelector("textarea")!.disabled).toBe(true);
+    expect(host.textContent).not.toContain(answer().answer!);
+    expect(request).toHaveBeenCalledTimes(2);
+    dispose();
+    expect(request.mock.calls[1]![1]?.aborted).toBe(true);
+  });
+
+  it("keeps expired startup sessions closed until settings confirm a new one", async () => {
+    const host = document.createElement("section");
+    const state = diagnostics();
+    state.answering.session_status = "absolute_expired";
+    const dispose = mountIntegrationsPage(host, { api: new ApiClient(), diagnostics: Promise.resolve(state) });
+    await vi.waitFor(() => expect(host.querySelector(".chat-setup")).not.toBeNull());
+    expect(host.querySelector("textarea")!.disabled).toBe(true);
+    dispose();
+  });
 
   it("keeps a cancelled answer from reappearing after clearing the thread or unlocking the next request", async () => {
     const api = new ApiClient();

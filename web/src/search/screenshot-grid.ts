@@ -1,4 +1,4 @@
-import { button, element } from "../dom";
+import { button, element, statusElement } from "../dom";
 import { t } from "../i18n";
 import { detectCrops } from "./auto-crop";
 import {
@@ -8,6 +8,12 @@ import {
 export { gridBoxes, type GridArea, type GridBox };
 
 type Point = { x: number; y: number };
+
+export function focusCrop(canvas: HTMLCanvasElement) {
+  const dialog = canvas.closest("dialog");
+  if (dialog) dialog.scrollTop = 0;
+  canvas.focus({ preventScroll: true });
+}
 
 function bound(n: number, max: number) {
   return Math.max(0, Math.min(max, n));
@@ -58,8 +64,7 @@ export function createGridEditor(
   const fit = button("", undefined, "button button--secondary");
   const whole = button(t("框住全图", "Use full image"), undefined, "button button--secondary");
   const apply = button(t("生成选框", "Make crops"), undefined, "button button--secondary");
-  const message = element("small");
-  message.setAttribute("role", "status");
+  const message = statusElement("small");
   panel.append(rows.label, columns.label, margin, fit, whole, apply, message);
   let area: GridArea | undefined;
   let suggestion: ReturnType<typeof suggestGrid>;
@@ -93,11 +98,11 @@ export function createGridEditor(
     for (const box of boxes) ctx.strokeRect(box.x, box.y, box.size, box.size);
     const max = MAX_CROP_CANDIDATES;
     const hint = boxes.length
-      ? t(`拖框圈住整块物品，金框预览 ${boxes.length} 格，可能含空格。已调整和已选的框保持原位，确认搜图后才发送。`,
-        `Drag around the grid. The ${boxes.length} gold frames may include empty slots. Adjusted crops and picks stay. Confirm a search to send.`)
+      ? t(`框选整个网格。金框 ${boxes.length} 格，可能含空格。保留已调整和已选的框，确认搜图后才发送。`,
+        `Drag around the grid. ${boxes.length} slots may include blanks. Edits and picks stay. Confirm to send.`)
       : !Number.isInteger(r) || !Number.isInteger(c) || r < 1 || c < 1 || r * c < 2 || r * c > max
         ? t(`行列须为正整数，共 2–${max} 格。`, `Use whole rows and columns for 2–${max} cells.`)
-        : t("内缩后每格至少 16 × 16 像素，请减小内缩、扩大范围或减少行列。", "Each crop needs 16 × 16 pixels. Reduce the inset, enlarge the area or use fewer cells.");
+        : t("每格至少 16 × 16 像素。请减小内缩或扩大选区。", "Each crop needs 16 × 16 pixels. Reduce the inset or enlarge the area.");
     if (message.textContent !== hint) message.textContent = hint;
   }
   function close() {
@@ -148,7 +153,7 @@ export function createGridEditor(
       full();
     }
     mode(true);
-    canvas.focus({ preventScroll: true });
+    focusCrop(canvas);
   };
   function split() {
     if (!area || !source() || canvas.inert || apply.disabled) return;
@@ -159,7 +164,7 @@ export function createGridEditor(
     if (error) { message.textContent = error; return; }
     lastApplied = { area, rows: r, columns: c, inset: inset.valueAsNumber };
     close();
-    canvas.focus({ preventScroll: true });
+    focusCrop(canvas);
   }
   function keys(event: KeyboardEvent) {
     if (!area || canvas.inert || event.isComposing) return;

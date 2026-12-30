@@ -18,6 +18,7 @@ function install() {
 }
 
 afterEach(() => {
+  root.remove();
   for (const finish of completions.splice(0)) finish();
   Reflect.deleteProperty(document, "startViewTransition");
   document.documentElement.classList.remove("previous-page");
@@ -65,6 +66,35 @@ it("coalesces matching history events and rejects callbacks from superseded page
   cancel();
   updates[2]!();
   expect(render).toHaveBeenCalledOnce();
+});
+
+it("prevents a second activation on outgoing content while leaving navigation available", () => {
+  const { present, updates, cancel } = install();
+  const main = root.querySelector("main")!;
+  const header = document.createElement("header");
+  main.before(header);
+  document.body.append(root);
+  const link = document.createElement("button");
+  main.append(link);
+  link.focus();
+  expect(document.activeElement).toBe(link);
+  present("first", render);
+  expect(document.activeElement).not.toBe(link);
+  expect(main.inert).toBe(true);
+  expect(header.inert).toBeFalsy();
+  present("next", () => {
+    expect(main.inert).toBe(false);
+    main.replaceWith(document.createElement("main"));
+  });
+  updates[0]!();
+  expect(main.inert).toBe(true);
+  updates[1]!();
+  const next = root.querySelector("main")!;
+  expect(next.inert).toBeFalsy();
+  present("back", render);
+  expect(next.inert).toBe(true);
+  cancel();
+  expect(next.inert).toBe(false);
 });
 
 it("ends the captured frame when reading moves and stops listening after the transition", async () => {

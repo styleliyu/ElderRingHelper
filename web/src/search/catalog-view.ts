@@ -2,7 +2,7 @@ import { element } from "../dom";
 import type { ModItemFact, ModItemPreview } from "../api/types";
 import { isEn, t } from "../i18n";
 import { resolveRoute } from "../router";
-import { playerName, playerText, showCardFact } from "./player-display";
+import { cardFactText, playerName, playerText, showCardFact } from "./player-display";
 import { CATALOG_SORTS, type SearchState } from "./state";
 
 const VIEW_KEY = "elden-rag:catalog-layout:v1";
@@ -11,7 +11,7 @@ type Layout = "grid" | "list";
 export function catalogSortSelect(state: SearchState, change: (sort: SearchState["sort"]) => void): HTMLSelectElement {
   const select = element("select", "catalog-sort");
   select.setAttribute("aria-label", t("目录排序", "Catalog order"));
-  select.title = t("图鉴默认优先展示带图标的词条。也可按中文或英文名称排序。", "Show illustrated entries first or order all entries by Chinese or English name.");
+  select.title = t("图鉴顺序优先显示有图标的词条", "Gallery order shows illustrated entries first");
   select.append(new Option(t("图鉴顺序", "Gallery order"), "default"));
   const zh = [
     new Option(t("中文名 · 字序 ↑", "Chinese name ↑"), "name_asc"),
@@ -60,7 +60,7 @@ export function catalogViewSwitch(results: HTMLElement): HTMLElement {
 }
 
 export function catalogTextKey(value: string): string {
-  return value.normalize("NFKC").trim().replace(/\s+/gu, " ").replace(/[‘’]/gu, "'").toLowerCase();
+  return value.normalize("NFKC").trim().replace(/\s+/gu, " ").replace(/ ?\/ ?/gu, "/").replace(/[‘’]/gu, "'").toLowerCase();
 }
 
 // Prefer a short stat, route or skill over another description of the same move.
@@ -89,24 +89,28 @@ function showMatchedText(host: HTMLElement, value: string, query: string): void 
   const prefix = [...value.slice(0, start)];
   const context = /[\u3400-\u9fff]/u.test(value) ? 8 : 18;
   const mark = element("mark", undefined, value.slice(start, start + query.length));
-  host.append(prefix.length > context + 2 ? "…" + prefix.slice(-context).join("") : prefix.join(""),
+  host.append(value.length > context * 3 && prefix.length > context + 2 ? "…" + prefix.slice(-context).join("") : prefix.join(""),
     mark, value.slice(start + query.length));
 }
 
 function appendMatchedFact(host: HTMLElement, fact: ModItemFact, seen: Set<string>): boolean {
   if (!showCardFact(fact)) return false;
   const label = playerName(t(fact.label_zh, fact.label_en));
-  const value = playerText(t(fact.value_zh, fact.value_en));
+  const value = cardFactText(fact);
   if (!label || !value || seen.has(catalogTextKey(`${label} ${value}`))) return false;
   const route = resolveRoute(location.hash).route;
   const query = route.kind === "search" ? route.query.get("q")?.trim() ?? "" : "";
+  const named = seen.has(catalogTextKey(query));
   const match = element("dl", "catalog-matched-fact");
-  const term = element("dt", undefined, t("匹配 · ", "Match · ") + label);
+  const term = element("dt", undefined, named ? label : t("匹配 · ", "Match · ") + label);
   const definition = element("dd");
   definition.title = value;
-  showMatchedText(definition, value, query);
+  // The place or required item often comes before a repeated entry name.
+  const lead = query + "的" + label + "为";
+  if (named && value.startsWith(lead)) definition.textContent = value.slice(lead.length).replace(/。$/u, "") || value;
+  else showMatchedText(definition, value, named ? "" : query);
   match.append(term, definition);
-  const english = playerText(fact.value_en);
+  const english = cardFactText(fact, true);
   let full = label + " · " + value;
   if (!isEn() && english && english.length <= 42 && value.length <= 20
     && /[\u3400-\u9fff]/u.test(value) && /[a-z]/iu.test(english) && !/[.!?。！？]/u.test(english)
@@ -144,7 +148,7 @@ export function appendModPreview(host: HTMLElement, item: ModItemPreview, shown:
     if (summaryKey && priority === QUICK_FACTS.length) continue;
     if (!showCardFact(fact)) continue;
     const label = playerName(t(fact.label_zh, fact.label_en));
-    const value = playerText(t(fact.value_zh, fact.value_en));
+    const value = cardFactText(fact);
     if (!label || !value || value.length > (isEn() ? 42 : 22) || seen.has(catalogTextKey(value))) continue;
     if (seen.has(catalogTextKey(`${label} ${value}`)) || alreadyDescribed(value, summaryKey)) continue;
     const pair = element("div");

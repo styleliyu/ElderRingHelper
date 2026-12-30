@@ -41,10 +41,11 @@ function validName(value: unknown): boolean {
 }
 
 function edition(mod: string, version: string): string | null {
-  if (typeof version !== "string") return null;
+  if (typeof version !== "string" || version.length > 72) return null;
   const date = /^(?:(?:alpha|\d+(?:\.\d+)*)-)?guide-(\d{4}-\d{2}-\d{2})(?:\.\d+)?$/i.exec(version)?.[1];
   if (!date || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) return null;
-  return entryEdition({ id: mod, label: mod, version, available: true, scope: "excerpt" });
+  // A valid date-only edition can support the link without a displayed version.
+  return entryEdition({ id: mod, label: mod, version, available: true, scope: "excerpt" }) ?? "";
 }
 
 function readableLibrary(choices: readonly DatasetChoice[], id: string): DatasetChoice | undefined {
@@ -73,11 +74,8 @@ function destination(item: Replacement, version: string, context: LinkContext) {
   link.append(phrase);
   const labels = [];
   if (multiple) labels.push(entryTypeLabel(modType ?? entry.entity_type));
-  if (fromBase) labels.push(version);
-  else {
-    if (baseEdition) labels.push(baseEdition);
-    if (version !== shownEdition) labels.push(mod + " " + version);
-  }
+  if (!fromBase && baseEdition) labels.push(baseEdition);
+  if (version && (fromBase || version !== shownEdition)) labels.push(fromBase ? version : mod + " " + version);
   if (labels.length) link.append(" ", element("small", "entry-replacement__version", labels.join(" · ")));
   if (added) {
     const note = element("small", "entry-replacement__join");
@@ -121,7 +119,7 @@ export function verifiedReplacements(detail: EntryDetailResponse, owner: string,
       if (selected.length > 1 && !selected.includes(item.dataset)) continue;
     } else if (item.direction !== "replaces" || item.dataset !== BASE) continue;
     const version = edition(fromBase ? item.dataset : owner, item.version);
-    if (!version) continue;
+    if (version === null) continue;
     const key = item.dataset + "/" + item.entity_id;
     const previous = entries.get(key);
     if (previous === undefined) entries.set(key, { item, version });

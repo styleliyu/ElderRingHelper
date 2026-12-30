@@ -159,6 +159,8 @@ class Probe:
     def expand(self, selector: str) -> None:
         section = self.page.locator(selector)
         section.wait_for(state="attached")
+        if selector == MATRIX and self.page.locator(WORKSHOP + " > details.workshop-more").count():
+            self.expand(WORKSHOP + " > details.workshop-more")
         if section.evaluate("el => !el.open"):
             section.locator(":scope > summary").click()
 
@@ -274,18 +276,32 @@ def home_and_switch(p: Probe) -> None:
     p.choose_guide()
     choice = page.locator(".entry-switch__candidate")
     choice.wait_for()
-    page.locator(".entry-switch__reading .same-name-trigger").click()
-    expect(dialog.locator(".world-reading__suggestion")).to_contain_text("舞雷刀")
-    page.keyboard.press("Escape")
-    expect(dialog).to_have_count(0)
-    p.check_detail(MOON)
+    origin = page.url
+    inspect = page.locator(".entry-switch__reading .same-name-trigger")
+    expect(inspect).to_contain_text("舞雷刀")
     p.check(not any(path.startswith("/datasets/") and path.endswith("/detail") for path in p.requests),
             "foreign_detail_before_choice")
+    route = f"/datasets/{GUIDE}/v1/entries/{REPLACEMENT}/detail"
+    inspect.click()
+    titles = dialog.locator(".world-reading__body table").first.locator("thead a")
+    expect(titles).to_have_text(["名刀月隐", "舞雷刀"])
+    expect(dialog).to_contain_text("右侧替换左侧")
+    p.check(p.requests[route] == 1, "duplicate_reading_request")
+    dialog.get_by_role("button", name="返回候选").click()
+    suggestion = dialog.locator(".world-reading__suggestion")
+    expect(suggestion).to_contain_text("舞雷刀")
+    expect(suggestion.locator(".world-reading__open")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    expect(inspect).to_be_focused()
+    p.check_detail(MOON)
+    p.check(page.url == origin and p.requests[route] == 1, "reading_replaced_origin")
     choice.click()
     p.check_detail(REPLACEMENT, GUIDE)
-    p.check(p.requests[f"/datasets/{GUIDE}/v1/entries/{REPLACEMENT}/detail"] == 1, "duplicate_destination_read")
+    p.check(p.requests[route] == 2, "duplicate_destination_read")
     page.go_back()
     p.check_detail(MOON)
+    expect(page.locator(".dataset-picker__trigger")).to_be_focused()
 
 
 def reader(p: Probe) -> None:
@@ -658,7 +674,10 @@ def saved_reading(p: Probe) -> None:
         page.locator(".saved-routes__export").click()
     route = download.value.path().read_text(encoding="utf-8-sig")
     p.check("名刀月隐" in route and "盖尔坑道" in route, "saved_route_missing_location")
-    expect(page.locator(".saved-routes__status")).to_contain_text("有获取依据 1")
+    exported = [line for line in route.splitlines() if line.startswith("- [")]
+    p.check(len(exported) == 1 and f"`{MOON}`" in exported[0], "saved_route_wrong_selection")
+    p.check("暂未确认获取方式" not in route and "词条暂不可用" not in route, "saved_route_unverified")
+    expect(page.locator(".saved-routes__status")).to_have_text("已导出路线 · 有获取说明 1")
     p.viewport()
 
     p.step = "saved_reading.return"
@@ -706,10 +725,11 @@ def named_variants(p: Probe) -> None:
         )
     p.step = "named_variants.unknown_number"
     p.open(search + urlencode({"q": "红琥珀链坠＋１２怎么获得"}))
-    expect(page.get_by_text("请核对加号后的数字", exact=False).first).to_be_visible()
+    expect(page.get_by_text("当前库没找到这枚护符的 +12 版本。请核对编号。", exact=True)).to_be_visible()
     expect(results).to_have_count(0)
     p.language("en")
-    expect(page.get_by_text("No talisman with this number", exact=False).first).to_be_visible()
+    expect(page.get_by_text("No +12 version of this talisman was found in this library. Check or remove the number.",
+                            exact=True)).to_be_visible()
     expect(results).to_have_count(0)
     p.viewport()
 
@@ -789,15 +809,15 @@ def limits(p: Probe) -> None:
         p.step = f"limits.{size}"
         p.open(entry(code))
         p.check_detail(code)
-        workshop = p.workshop() if size > 1 else None
-        selector = MATRIX if workshop is not None else "#section-weapon > details.weapon-matrix"
-        panel = p.page.locator(selector)
-        p.expand(selector)
+        p.expand(WORKSHOP)
+        workshop = p.page.locator(WORKSHOP)
+        panel = p.page.locator(MATRIX)
+        p.expand(MATRIX)
         expect(panel.locator("tbody tr")).to_have_count(size)
         p.check(panel.locator(".matrix-select").evaluate_all("items => items.map(b => Number(b.dataset.key))")
                 == list(range(size)), "invented_level")
         p.check(panel.locator('button[data-axis="affinity"]').count() == 0, "unexpected_affinity")
-        if workshop is None:
+        if size == 1:
             expect(p.page.locator("#section-weapon " + UPGRADE)).to_have_count(0)
             p.check(panel.locator(".matrix-views").count() == 0, "unexpected_curve")
             expect(panel.locator(".matrix-note").last).to_contain_text("仅部分数据")
@@ -836,7 +856,9 @@ def places(p: Probe) -> None:
     region, method = methods.first, methods.last
     open_map_filters(page)
     region.select_option("Weeping")
-    page.locator('.map-clue a[href*="region=Weeping"]').first.wait_for()
+    expect(page).to_have_url(re.compile(r"#/map\?region=Weeping$"))
+    expect(page.locator(".map-clue__where").first).to_contain_text("啜泣半岛")
+    expect(page.locator('.map-clue a[href="#/map?region=Weeping"]')).to_have_count(0)
     p.viewport()
     p.step = "places.merchant"
     query = page.locator(".map-filter input")
@@ -848,6 +870,9 @@ def places(p: Probe) -> None:
     links.first.wait_for()
     expect(region).to_have_value("Weeping")
     expect(method).to_have_value("merchant")
+    region_link = group.locator('.map-clue a[href="#/map?region=Weeping"]').first
+    expect(region_link).to_be_visible()
+    expect(region_link).to_have_attribute("href", "#/map?region=Weeping")
     open_map_filters(page)
     read_map(p, lambda: region.select_option(""), 1, 1)
     expect(region).to_have_value("")
@@ -1306,7 +1331,8 @@ def map_loot(p: Probe) -> None:
     expect(page.locator(".map-clues__item")).to_have_attribute("data-route-key", "er:goods:15340")
     p.viewport()
     p.step = "map_loot.common"
-    p.open("#/map")
+    read_map(p, lambda: p.open("#/map"), 2279, 7329, layers=[822, 89, 158])
+    expect(types).to_have_value("loot:compact")
     open_map_filters(page)
     read_map(p, lambda: types.select_option("loot:common"), 15, 378)
     expect(page.locator(".map-clues__item")).to_have_count(15)
@@ -1374,7 +1400,7 @@ def map_wording(p: Probe) -> None:
     card = page.locator(".acquisition-card:focus")
     expect(card).to_contain_text("（第 1 处）")
     p.check(seed in card.evaluate("el => JSON.parse(el.dataset.acquisitionIds)"), "wrong_translated_source")
-    card.locator(".acquisition-original summary").click()
+    card.locator(".acquisition-details > summary").click()
     expect(page.locator(".acquisition-card:focus-within .acquisition-original p")).to_contain_text("Outer Wall Phantom Tree")
     p.viewport()
     p.step = "map_wording.english"
@@ -1724,7 +1750,8 @@ def original_atlas(p: Probe) -> None:
     p.check(bool(card_box and tools_box and card_box["y"] + card_box["height"] <= tools_box["y"]), "covered_controls")
     panel.locator(".world-card a").first.click()
     p.check_detail("er:place:10000")
-    placement = page.get_by_role("link", name="在地图上查看", exact=True)
+    placement = page.get_by_role("link", name="地图定位", exact=True)
+    expect(placement).to_have_attribute("title", "在地图上查看")
     expect(placement).to_have_attribute("href", "#/map?place_id=er%3Aplace%3A10000")
     placement.click()
     expect(panel).to_contain_text("史东薇尔城")
@@ -1853,7 +1880,11 @@ def grant_methods(p: Probe) -> None:
             expect(page.locator(".world-panel")).to_contain_text("未核实距离")
         row.locator(".map-route-detail > summary").click()
         detail = row.locator(".map-route-detail__body .acquisition-card")
-        expect(detail.locator("strong").first).to_have_text(zh)
+        expect(detail).to_be_visible()
+        expect(row.locator(":scope > strong")).to_be_visible()
+        expect(row.locator(":scope > strong")).to_have_text(zh)
+        expect(row.get_by_text(zh, exact=True)).to_have_count(1)
+        p.check(key in detail.evaluate("el => JSON.parse(el.dataset.acquisitionIds)"), "wrong_map_grant_record")
         if item == "er:accessory:1032":
             expect(detail).to_contain_text("区域待确认")
         p.viewport()
@@ -2385,9 +2416,14 @@ def quest(p: Probe) -> None:
     p.expand("#section-questline")
     decision = page.locator('.questline-stage:has(.quest-branch[data-kind="exclusive"])').first
     source = decision.get_attribute("id")
-    decision.locator(".questline-stage__heading").click()
-    decision.locator(".quest-step__risk").wait_for()
-    decision.locator(".quest-branches__notice").wait_for()
+    p.check(source == MILLICENT_CHOICE, "wrong_decision")
+    page.locator(f'.quest-decisions-nav [data-quest-anchor="{source}"]').click()
+    expect(decision).to_be_focused()
+    expect(decision.locator(".quest-step__risk .entry-topic-link")).to_have_text("分支对照")
+    choices = decision.locator(".questline-list--exclusive")
+    expect(choices).to_have_attribute("aria-label", re.compile("二选一"))
+    expect(choices.locator(".quest-branch__kind").first).to_have_text("二选一")
+    expect(choices.locator(".quest-consequence")).to_have_count(2)
     branches = decision.locator('.quest-branch[data-kind="exclusive"] a[data-quest-anchor]')
     targets = branches.evaluate_all("links => links.map(a => a.dataset.questAnchor)")
     p.check(len(set(targets)) >= 2, "no_distinct_choices")
@@ -2397,9 +2433,9 @@ def quest(p: Probe) -> None:
         current = page.locator(".questline-stage--current")
         expect(current).to_have_attribute("id", target)
         expect(current).to_be_focused()
-        current.locator(".quest-step[open]").wait_for()
+        current.locator(".quest-step__body").wait_for()
         p.viewport()
-        current.locator(f'.quest-step__choices a[data-quest-anchor="{source}"]').click()
+        current.locator(f'a.quest-origin[data-quest-anchor="{source}"]').click()
         expect(current).to_have_attribute("id", source)
         expect(current).to_be_focused()
 
@@ -2415,7 +2451,7 @@ def quest(p: Probe) -> None:
     reward = block.locator('a.questline-link[href*="accessory"]').first
     reward.wait_for(state="attached")
     stage = reward.evaluate('a => a.closest(".questline-stage").id')
-    p.expand(f'.questline-stage[id="{stage}"] > details')
+    expect(reward).to_be_visible()
     item = unquote(reward.evaluate("a => a.hash")).removeprefix("#/entry/")
     reward.click()
     p.check_detail(item)
@@ -2444,6 +2480,24 @@ def quest_reward(p: Probe) -> None:
         if language == "en":
             p.language("en")
         expect(source).to_contain_text(caption)
+        guide = page.locator(".acquisition-card--guide")
+        expect(guide.locator("#section-quest-rewards h2")).to_be_visible()
+        expect(guide.locator(f'a[href="{expected}"]')).to_have_count(1)
+        route = guide.locator(".quest-rewards__directions")
+        expect(route).to_be_visible()
+        for action in (("熔岩池", "拱门", "决斗", "拾取") if language == "zh" else ("lava", "arch", "duel", "collect")):
+            expect(route).to_contain_text(action)
+        expect(guide.locator("a:visible")).to_have_count(1)
+        details = guide.locator(".acquisition-details")
+        checks = details.locator(".quest-rewards__checks a")
+        expect(checks).to_have_count(4)
+        expect(checks.first).to_be_hidden()
+        details.locator("summary").click()
+        expect(checks.last).to_be_visible()
+        expect(details.locator(".acquisition-caveat")).to_be_visible()
+        details.locator("summary").click()
+        expect(checks.first).to_be_hidden()
+        expect(guide).not_to_contain_text("实际地点请核对步骤说明")
         source.scroll_into_view_if_needed()
         y = page.evaluate("scrollY")
         source.click()
@@ -2452,7 +2506,7 @@ def quest_reward(p: Probe) -> None:
         expect(stage).to_be_focused()
         expect(stage).to_have_attribute("id", ALEXANDER_STAGE)
         expect(stage.locator(".quest-step__index")).to_have_text("8")
-        stage.locator(f'.quest-step[open] a[href="{entry(ALEXANDER_REWARD)}"]').first.wait_for()
+        stage.locator(f'.quest-step__body a[href="{entry(ALEXANDER_REWARD)}"]').first.wait_for()
         p.step = f"quest_reward.{language}.return"
         page.go_back()
         p.check_detail(ALEXANDER_REWARD)
@@ -2476,6 +2530,9 @@ def late_reward(p: Probe) -> None:
         };""")
     for move in (False, True):
         p.step = "late_reward.interrupted" if move else "late_reward.direct"
+        if move:
+            # A short talisman article can fit entirely within a tall desktop viewport.
+            page.set_viewport_size({"width": p.width, "height": 640})
         source = "?dataset=eldenring" if move else ""
         p.open(source + entry(ALEXANDER_REWARD) + "?anchor=section-quest-rewards")
         p.check_detail(ALEXANDER_REWARD)
@@ -2495,15 +2552,17 @@ def late_reward(p: Probe) -> None:
         p.viewport()
 
 
-def mention_anchor(data: dict, order: int, languages: list[str]) -> str:
-    stage = f"er:quest:millicent:stage:s{order}"
+def mention_anchor(
+    data: dict, order: int, languages: list[str], actor: str = MILLICENT, quest: str = "millicent",
+) -> str:
+    stage = f"er:quest:{quest}:stage:s{order}"
     if any(item.get("stage_id") == stage for item in data.get("items", [])):
         raise CheckFailed("mention_promoted_to_reward")
     for row in data.get("mentions", []):
         if (row.get("stage_id") == stage and row.get("display_order") == order
                 and row.get("relation") == "text_mention" and row.get("evidence_level") == "guide"
                 and row.get("mention_fields") == ["next"] and row.get("mention_languages") == languages
-                and any(actor.get("member_id") == MILLICENT for actor in row.get("characters", []))):
+                and any(character.get("member_id") == actor for character in row.get("characters", []))):
             return "quest-stage-" + stage
     raise CheckFailed("wrong_item_mention")
 
@@ -2514,36 +2573,42 @@ def quest_mentions(p: Probe) -> None:
     page = p.page
     mentions = page.locator(".quest-item-mentions")
     rewards = page.locator(".quest-rewards__step")
-    for item, order, languages in (("er:accessory:1250", 7, ["zh"]), ("er:goods:10168", 8, ["zh", "en"])):
+    for item, order, languages, actor, quest in (
+        ("er:accessory:1250", 7, ["zh", "en"], MILLICENT, "millicent"),
+        ("er:goods:10168", 8, ["zh", "en"], MILLICENT, "millicent"),
+        ("er:goods:8176", 1, ["zh"], LATENNA, "latenna"),
+    ):
         p.step = f"quest_mentions.source_{order}"
         path = f"/v1/entries/{item}/quest-rewards"
         with page.expect_response(lambda r: unquote(urlsplit(r.url).path) == path) as response:
             p.open(entry(item))
         p.check_detail(item)
         data = response.value.json()
-        anchor = mention_anchor(data, order, languages)
-        href = entry(MILLICENT) + "?anchor=" + quote(anchor, safe="")
+        anchor = mention_anchor(data, order, languages, actor, quest)
+        href = entry(actor) + "?anchor=" + quote(anchor, safe="")
         link = mentions.locator(f'a.quest-places__step[href="{href}"]')
         link.wait_for()
         label = "中文" if len(languages) == 1 else "中英文"
         expect(mentions.locator(".quest-places__basis")).to_contain_text(f"下一步 · {label} · 攻略提及")
-        if order == 7:
+        if item != "er:goods:10168":
             p.check(data.get("total") == 0 and data.get("items") == [], "unexpected_item_reward")
             expect(rewards).to_have_count(0)
         else:
             reward = "quest-stage-er:quest:latenna:stage:s4"
+            page.locator(".acquisition-filter select").select_option("quest_reward")
             expect(rewards).to_have_attribute("href", entry(LATENNA) + "?anchor=" + quote(reward, safe=""))
-            expect(page.locator(".quest-rewards__basis")).to_contain_text("审核推断")
+            expect(page.locator(".acquisition-card--quest .quest-rewards__directions")).to_be_visible()
+            expect(page.locator(".quest-rewards__basis")).to_contain_text("据线索推测")
         p.viewport()
         p.step = f"quest_mentions.step_{order}"
         link.click()
-        p.check_detail(MILLICENT)
+        p.check_detail(actor)
         stage = page.locator(".questline-stage--current")
         expect(stage).to_have_attribute("id", anchor)
         expect(stage).to_be_focused()
-        block = stage.locator(".quest-step[open] .questline-block")
+        block = stage.locator(".quest-step__body .questline-block")
         reverse = f'a[href="{entry(item)}"]'
-        block.filter(has=page.get_by_role("heading", name="步骤", exact=True)).locator(reverse).first.wait_for()
+        stage.locator(f'[data-quest-field="next_zh"] {reverse}[data-quest-item-mention="{item}"]').first.wait_for()
         expect(block.filter(has=page.get_by_role("heading", name=re.compile("^(奖励|关联物品)$"))).locator(reverse)).to_have_count(0)
         page.go_back()
         p.check_detail(item)
@@ -2731,10 +2796,23 @@ def enchantment(p: Probe) -> None:
     expect(options).to_have_count(64)
     ashes.locator("summary").click()
     query = ashes.locator('input[type="search"]')
-    query.fill("狮子斩")
+    query.fill("子斩")
     expect(ashes.locator(".ash-option:visible")).to_have_count(2)
     query.press("Enter")
     expect(ashes).to_have_js_property("open", True)
+    expect(query).to_be_focused()
+    query.fill("狮子斩")
+    expect(ashes.locator(".ash-option:visible")).to_have_count(2)
+    query.press("Enter")
+    expect(ashes).to_have_js_property("open", False)
+    expect(ashes.locator("summary")).to_be_focused()
+    expect(heading.locator(".workshop-ash")).to_have_text("狮子斩")
+    ashes.locator("summary").click()
+    expect(query).to_have_value("")
+    ashes.get_by_role("button", name="勇猛狮子斩", exact=True).click()
+    expect(heading.locator(".workshop-ash")).to_have_text("勇猛狮子斩")
+    ashes.locator("summary").click()
+    query.fill("狮子斩")
     ashes.get_by_role("button", name="狮子斩", exact=True).click()
     expect(heading.locator(".workshop-ash")).to_have_text("狮子斩")
     expect(panel.locator(".ash-note a")).to_have_attribute("href", entry("er:gem:10000") + "?anchor=section-overview")
@@ -2818,7 +2896,7 @@ def quest_places(p: Probe) -> None:
             expect(group.locator(".quest-places__note")).to_contain_text("cannot locate a character")
             expect(page.locator('[data-relation="stage_location"]').locator(selector)).to_have_count(0)
         else:
-            expect(card.locator(".quest-places__basis")).to_contain_text("地点依据")
+            expect(group).to_contain_text(re.compile("推测地点|攻略只标出大致区域"))
         p.viewport()
         p.step = f"quest_places.{relation}.open"
         link.click()
@@ -2827,13 +2905,13 @@ def quest_places(p: Probe) -> None:
         expect(stage).to_have_attribute("id", anchor)
         expect(stage).to_be_focused()
         expect(stage.locator(".quest-step__index")).to_have_text(str(order))
-        blocks = stage.locator(".quest-step[open] .questline-block")
+        blocks = stage.locator(".quest-step__body .questline-block")
         locations = blocks.filter(has=page.get_by_role(
             "heading", name=re.compile("^(Locations at this step|Guide region)$") if mention else "攻略关联地区", exact=True,
         ))
         reverse = f'a[href="{entry(place)}"]'
         if mention:
-            blocks.filter(has=page.get_by_role("heading", name="Step", exact=True)).locator(reverse).first.wait_for()
+            stage.locator(f'[data-quest-field="next_en"] {reverse}').first.wait_for()
             expect(locations.locator(reverse)).to_have_count(0)
         else:
             locations.locator(reverse).first.wait_for()
@@ -2953,12 +3031,16 @@ def collections(p: Probe) -> None:
     expect(shared).to_contain_text("古兰桑克斯的雷电")
     shared.click()
     p.check_detail(bolt)
-    links = page.locator('[data-section-kind="overview"] .entry-topic-link')
-    expect(links).to_have_count(2)
+    links = page.locator('[data-section-kind="overview"] .entry-topic-link[href^="#/topic/collections?"]')
     pick = "&" + urlencode({"pick": bolt})
-    targets = {base + slug + pick for slug in (armaments, lightning)}
+    targets = {base + slug + pick for slug, members in groups.items() if bolt in members}
+    p.check({base + slug + pick for slug in (armaments, lightning)} <= targets, "missing_shared_topics")
+    expect(links).to_have_count(len(targets))
     p.check(set(links.evaluate_all("anchors => anchors.map(a => a.hash)")) == targets, "wrong_shared_topics")
-    page.locator(f'.entry-topic-link[href="{base + lightning + pick}"]').click()
+    target = page.locator(f'.entry-topic-link[href="{base + lightning + pick}"]')
+    if not target.is_visible():
+        p.expand('[data-section-kind="overview"] .more-topics')
+    target.click()
     expect(articles).to_have_count(len(groups[lightning]))
     expect(shared).to_have_attribute("aria-current", "true")
     expect(page.locator(".collection-item .topic-article[aria-current]")).to_have_count(1)
@@ -2972,11 +3054,15 @@ def open_topic(p: Probe, slug: str) -> list[dict]:
     p.open()
     tile = page.locator(f'a.home-topic[href*="topic/{slug}"]')
     tile.wait_for()
-    caption = "追忆兑换表" if slug == "remembrances" else "支线分歧与错过"
+    caption = "追忆兑换表" if slug == "remembrances" else "人物支线"
     p.check(tile.locator("h3").inner_text() == caption and tile.evaluate("a => a.hash") == "#/topic/" + slug,
             "wrong_topic_tile")
     p.check(not tile.locator("small").count(), "redundant_topic_counts")
     p.viewport()
+    if slug == "quest-choices":
+        tile.click()
+        page.locator(".quest-directory-stages a").first.wait_for()
+        tile = page.locator('.quest-tabs a[href*="view=choices"]')
     with page.expect_response(lambda r: urlsplit(r.url).path == f"/v1/topics/{slug}") as response:
         tile.click()
     data = response.value.json()
@@ -2984,7 +3070,7 @@ def open_topic(p: Probe, slug: str) -> list[dict]:
     p.topic_build = data["build_id"]
     groups = p.topic_counts[0]
     p.check(urlsplit(page.url).fragment.split("?")[0] == "/topic/" + slug, "wrong_topic")
-    page.locator(".topic-detail").first.wait_for()
+    page.locator(".topic-branches" if slug == "quest-choices" else ".topic-detail").first.wait_for()
     p.check(page.locator(".topic-picker option").count() == page.locator(".topic-list .topic-row").count() == groups,
             "topic_index_incomplete")
     p.viewport()
@@ -3087,7 +3173,7 @@ def quest_choices(p: Probe) -> None:
     expect(current).to_have_attribute("id", anchor)
     expect(current).to_be_focused()
     expect(current.locator(".quest-step__index")).to_have_text(str(target["display_order"]))
-    current.locator(".quest-step[open]").wait_for()
+    current.locator(".quest-step__body").wait_for()
     p.viewport()
     p.step = "quest_choices.return"
     back = page.locator(".entry-back")
@@ -3096,6 +3182,37 @@ def quest_choices(p: Probe) -> None:
     expect(control).to_have_value(kind)
     expect(step).to_be_focused()
     p.viewport()
+    p.step = "quest_choices.items"
+    tab = page.locator('.quest-tabs a[href*="items=all"]')
+    with page.expect_response(lambda r: urlsplit(r.url).path == "/v1/topics/quest-choices/items") as response:
+        tab.click()
+    records = response.value.json()["items"]
+    names = page.locator(".quest-items__names a")
+    sources = page.locator(".quest-items__kind")
+    page.locator(".quest-items:not([aria-busy]) .quest-items__row").first.wait_for()
+    for relation in ("reward", "guide_item"):
+        sources.select_option(relation)
+        matches = [row for row in records if row["relation"] == relation]
+        p.check(bool(matches), "missing_quest_item_relation")
+        expect(names).to_have_count(len(matches))
+        for row in matches:
+            href = entry(row["entity_id"]) + "?anchor=section-quest-rewards"
+            expect(names.locator("span").filter(has_text=row["name"]).first).to_be_visible()
+            page.locator(f'.quest-items__names a[href="{href}"]').first.wait_for()
+    search = page.locator(".quest-items__search")
+    search.fill("亚历山大")
+    reward = page.locator(f'.quest-items__names a[href="{entry(ALEXANDER_REWARD)}?anchor=section-quest-rewards"]')
+    reward.click()
+    p.check_detail(ALEXANDER_REWARD)
+    expect(page.locator("#section-quest-rewards")).to_be_focused()
+    page.go_back()
+    expect(reward).to_be_focused()
+    expect(search).to_have_value("亚历山大")
+    expect(sources).to_have_value("guide_item")
+    p.viewport()
+    page.go_back()
+    expect(tab).to_be_focused()
+    expect(control).to_have_value(kind)
     p.step = "quest_choices.language"
     p.language("en")
     expect(control).to_have_value(kind)
@@ -3133,6 +3250,7 @@ def lookup_pairs(p: Probe) -> None:
         heading = "两种战技均适用的武器" if pair == "skills" else "共同配方"
         expect(group.locator(":scope > strong")).to_have_text(heading)
         links = group.locator("li > a.icon-lookup__entry")
+        expect(links).to_have_count(min(count, 4))
         if pair == "skills":
             group.get_by_role("button", name="查看更多", exact=True).click()
             expect(links).to_have_count(16)
@@ -3159,7 +3277,19 @@ def lookup_pairs(p: Probe) -> None:
         else:
             expect(section).not_to_contain_text(re.compile("审核制作链接|next_cursor|实体 er:"))
         for item in ids:
-            section.locator(f'a[href="{entry(item)}"]').first.wait_for()
+            destination = entry(item)
+            if pair == "materials":
+                destination += "?anchor=section-crafting&crafting_direction=outputs"
+            section.locator(f'a[href="{destination}"]').first.wait_for()
+        if pair == "materials":
+            p.step = "lookup_pairs.materials.outputs"
+            mushroom = section.locator(f'a.recipe-material[href^="{entry(ids[0])}?"]').first
+            mushroom.click()
+            p.check_detail(ids[0])
+            page.locator(f'#section-crafting a[href^="{entry(member)}?"]').first.wait_for()
+            page.go_back()
+            p.check_detail(member)
+            expect(mushroom).to_be_focused()
         p.step = f"lookup_pairs.{pair}.return"
         page.go_back()
         expect(choice).to_be_focused()
@@ -3172,6 +3302,8 @@ def lookup_pairs(p: Probe) -> None:
             more.click()
             expect(links).to_have_count(min(count, size + 12))
         expect(more).to_have_count(0)
+        expect(group.locator(":scope > strong")).to_have_text(heading)
+        expect(links).to_have_count(count)
         found = links.evaluate_all("items => items.map(a => a.hash.split('?')[0])")
         p.check(len(found) == len(set(found)) == count, "wrong_shared_entries")
         page.keyboard.press("Escape")
@@ -3184,12 +3316,17 @@ def mechanic_items(p: Probe) -> None:
     page = p.page
     for source, target in MECHANIC_ITEMS.items():
         p.step = f"mechanic_items.{source}.open"
-        p.open(entry(source))
+        with page.expect_response(lambda r: unquote(urlsplit(r.url).path) == f"/v1/entries/{source}/detail") as response:
+            p.open(entry(source))
         p.check_detail(source)
+        edition = response.value.json()["build_id"]
+        p.check(isinstance(edition, str) and bool(edition.strip()), "missing_mechanic_build")
         links = page.locator(".entry-heading .mechanic-reading")
         expect(links).to_contain_text("用途与规则")
-        links.locator(f'a[href="{entry(target)}"]').click()
+        params = urlencode({"anchor": "section-mechanic", "from_entry": source, "from_build": edition})
+        links.locator(f'a[href="{entry(target)}?{params}"]').click()
         p.check_detail(target)
+        expect(page.locator("#section-mechanic")).to_be_visible()
         p.step = f"mechanic_items.{source}.return"
         expect(links).to_contain_text("相关物品")
         links.locator(f'a[href="{entry(source)}"]').click()
@@ -3244,7 +3381,10 @@ def quest_region(p: Probe) -> None:
         p.check_detail(npc)
         current = page.locator(".questline-stage--current")
         expect(current).to_have_attribute("id", anchor)
-        expect(current.get_by_role("heading", name="攻略关联地区", exact=True)).to_be_visible()
+        # The old tracker region points to an earlier stop, not this action.
+        expect(current.get_by_role("heading", name="攻略关联地区", exact=True)).to_have_count(0)
+        expect(current.locator(f'.quest-step__content a[href="{entry("er:place:62000")}"]')).to_have_count(0)
+        expect(current.locator(".quest-step__next")).to_contain_text("罗德尔外护城河" if item == "er:goods:820" else "离教废屋")
         block = current.locator(".questline-block").filter(
             has=page.get_by_role("heading", name="关联物品", exact=True),
         )
@@ -3349,7 +3489,7 @@ def search_intents(p: Probe) -> None:
                 }""")
                 check_late_effects(p)
         elif anchor == "section-questline":
-            section.locator(".quest-flow__inspector").wait_for()
+            section.locator(".questline-stages .quest-step__next").first.wait_for()
         else:
             section.locator(".relation-type").select_option("serves")
             person = section.locator(f'[data-graph-kind="node"][data-graph-id="{RANNI}"]')
@@ -3459,7 +3599,7 @@ def quest_steps(p: Probe) -> None:
         expect(current).to_have_attribute("id", anchor)
         expect(current).to_be_focused()
         expect(current.locator(".quest-step__index")).to_have_text(str(order))
-        current.locator(".quest-step[open]").wait_for()
+        current.locator(".quest-step__body").wait_for()
         p.viewport()
         p.step = f"quest_steps.return_{order}"
         page.locator(".entry-back").click()
@@ -3555,73 +3695,95 @@ def quest_flow(p: Probe) -> None:
     from playwright.sync_api import expect
 
     page = p.page
+
+    def timeline(actor: str) -> list[dict]:
+        path = f"/v1/entries/{actor}/detail"
+        with page.expect_response(lambda r: unquote(urlsplit(r.url).path) == path) as response:
+            p.open(entry(actor))
+        p.check_detail(actor)
+        p.expand("#section-questline")
+        rows = [s["data"] for s in response.value.json()["sections"] if s["kind"] == "questline"]
+        p.check(len(rows) == 1 and bool(rows[0]["stages"]), "missing_steps")
+        expected = sorted("quest-stage-" + step["stage_id"] for step in rows[0]["stages"])
+        visible = page.locator(".questline-stages > .questline-stage")
+        p.check(visible.evaluate_all("nodes => nodes.map(n => n.id).sort()") == expected, "missing_stops")
+        expect(page.locator(".quest-flow, .questline-directory")).to_have_count(0)
+        return rows[0]["stages"]
+
     p.step = "flow.millicent"
-    p.open(entry(MILLICENT))
-    p.check_detail(MILLICENT)
-    p.expand("#section-questline")
-    flow = page.locator(".quest-flow")
-    inspector = flow.locator(".quest-flow__inspector")
-    decision = flow.locator(f'.quest-flow__route [data-flow-step="{MILLICENT_CHOICE}"]')
+    stages = timeline(MILLICENT)
+    source = [step for step in stages if "quest-stage-" + step["stage_id"] == MILLICENT_CHOICE]
+    p.check(len(source) == 1, "wrong_decision")
+    targets = ["quest-stage-" + e["to_stage_id"] for e in source[0]["transitions"] if e["transition_type"] == "exclusive"]
+    decision = page.locator(f'.quest-decisions-nav [data-quest-anchor="{MILLICENT_CHOICE}"]')
     decision.click()
-    expect(decision).to_have_attribute("aria-current", "step")
-    expect(inspector).to_have_attribute("data-flow-origin", MILLICENT_CHOICE)
-    inspector.locator(".quest-flow__outcomes .quest-flow__danger").wait_for()
-    routes = inspector.locator('.quest-flow__option[data-flow-kind="exclusive"] [data-flow-target]')
-    targets = routes.evaluate_all("items => items.map(b => b.dataset.flowTarget)")
-    text_targets = page.locator('.questline-stage--current .quest-branch[data-kind="exclusive"] a[data-quest-anchor]')
-    actual = text_targets.evaluate_all("items => items.map(a => a.dataset.questAnchor)")
+    current = page.locator(".questline-stage--current[aria-current=step]")
+    expect(current).to_have_attribute("id", MILLICENT_CHOICE)
+    expect(current).to_be_focused()
+    expect(current.locator(".quest-step__risk .entry-topic-link")).to_have_text("分支对照")
+    routes = current.locator('.quest-branch[data-kind="exclusive"] > a[data-quest-anchor]')
+    actual = routes.evaluate_all("items => items.map(a => a.dataset.questAnchor)")
     p.check(len(set(targets)) >= 2 and sorted(targets) == sorted(actual), "choice_mismatch")
     for target in dict.fromkeys(targets):
         p.step = "flow.follow_choice"
-        inspector.locator(f'[data-flow-target="{target}"]').first.click()
-        expect(inspector).to_have_attribute("data-flow-origin", target)
-        expect(page.locator(".questline-stage--current")).to_have_attribute("id", target)
-        expect(inspector.locator(".quest-flow__jump")).to_have_attribute("data-quest-anchor", target)
+        option = current.locator(f'.quest-branch:has(> a[data-quest-anchor="{target}"])')
+        pick = option.locator(".quest-route-pick")
+        pick.click()
+        expect(pick).to_have_attribute("aria-pressed", "true")
+        expect(current.locator('.quest-route-pick[aria-pressed="true"]')).to_have_count(1)
+        expect(page.locator(".quest-resume")).to_have_attribute("data-quest-anchor", target)
+        option.locator("a[data-quest-anchor]").click()
+        expect(current).to_have_attribute("id", target)
+        expect(current).to_have_attribute("data-quest-route", "chosen")
+        expect(current).to_be_focused()
+        expect(current.locator(".quest-step__body")).to_be_visible()
+        p.check(parse_qs(urlsplit(page.url).fragment.split("?")[-1]).get("anchor") == [target], "wrong_jump")
         decision.click()
-        expect(inspector).to_have_attribute("data-flow-origin", MILLICENT_CHOICE)
+        expect(current).to_have_attribute("id", MILLICENT_CHOICE)
     p.viewport()
 
     p.step = "flow.alexander"
-    p.open(entry(ALEXANDER))
-    p.check_detail(ALEXANDER)
-    p.expand("#section-questline")
-    itinerary = flow.locator('[data-flow-view="stops"]')
-    itinerary.click()
-    expect(itinerary).to_have_attribute("aria-pressed", "true")
-    stops = flow.locator(".quest-flow__stops [data-flow-step]")
-    steps = "nodes => nodes.map(n => n.dataset.flowStep).sort()"
-    route = flow.locator(".quest-flow__route [data-flow-step]").evaluate_all(steps)
-    p.check(bool(route) and stops.evaluate_all(steps) == route, "missing_stops")
-    destination = flow.locator(f'.quest-flow__stops [data-flow-step="{ALEXANDER_STAGE}"]')
-    destination.click()
-    expect(inspector).to_have_attribute("data-flow-origin", ALEXANDER_STAGE)
-    inspector.locator(f'a[data-flow-key^="reward-"][href="{entry(ALEXANDER_REWARD)}"]').wait_for()
+    timeline(ALEXANDER)
+    destination = page.locator(f'.questline-stage[id="{ALEXANDER_STAGE}"]')
+    itinerary = destination.locator(".quest-itinerary")
+    itinerary.locator("summary").click()
+    expect(itinerary).to_have_js_property("open", True)
+    expect(destination.locator(f'.quest-step__content a[href="{entry(ALEXANDER_REWARD)}"]').first).to_be_visible()
     p.step = "flow.place_return"
-    place = inspector.locator('a[data-flow-key^="place-"]').first
+    place = itinerary.locator('.quest-itinerary__stop').filter(
+        has=page.get_by_text("本步", exact=True),
+    ).locator("a.questline-link").first
     location = place.evaluate("a => a.hash")
-    location_label = destination.locator(".quest-flow__badge:not([data-flow-kind])")
-    expect(location_label).to_contain_text(place.inner_text())
-    place.click()
-    p.check_detail(unquote(location).removeprefix("#/entry/"))
+    location_label = destination.locator(f'.quest-step__content a[href="{location}"]').first
+    expect(location_label).to_have_text(place.inner_text())
+    requested = unquote(location).removeprefix("#/entry/")
+    with page.expect_response(lambda r: unquote(urlsplit(r.url).path) == f"/v1/entries/{requested}/detail") as response:
+        place.click()
+    p.check_detail(response.value.json()["entry"]["entity_id"], requested=requested)
     page.go_back()
     p.check_detail(ALEXANDER)
-    expect(itinerary).to_have_attribute("aria-pressed", "true")
+    expect(itinerary).to_have_js_property("open", True)
     expect(place).to_be_focused()
-    expect(inspector).to_have_attribute("data-flow-origin", ALEXANDER_STAGE)
-    inspector.locator(".quest-flow__jump").click()
-    expect(page.locator(".questline-stage--current")).to_have_attribute("id", ALEXANDER_STAGE)
-    page.locator(".questline-stage--current .quest-flow__return").click()
-    expect(flow.locator('[data-flow-view="route"]')).to_have_attribute("aria-pressed", "true")
-    expect(flow.locator(f'.quest-flow__route [data-flow-step="{ALEXANDER_STAGE}"]')).to_be_focused()
+    expect(current).to_have_attribute("id", ALEXANDER_STAGE)
+    jump = itinerary.locator("a[data-quest-anchor]").first
+    target = jump.get_attribute("data-quest-anchor")
+    jump.click()
+    expect(current).to_have_attribute("id", target)
+    expect(current).to_be_focused()
+    destination.locator(".quest-resume-here").click()
+    page.locator(".quest-resume").click()
+    expect(current).to_have_attribute("id", ALEXANDER_STAGE)
+    expect(current).to_be_focused()
     p.viewport()
     p.step = "flow.language"
     p.language("en")
     p.expand("#section-questline")
-    expect(itinerary).to_have_text("Regions & items")
-    itinerary.click()
-    destination.click()
-    expect(place).to_have_attribute("href", location)
-    expect(location_label).to_contain_text(place.inner_text())
+    expect(destination.locator(".quest-step__index")).to_have_text("8")
+    expect(destination.get_by_role("heading", name="Guide region", exact=True)).to_be_visible()
+    expect(destination.get_by_role("heading", name="Related items", exact=True)).to_be_visible()
+    expect(location_label).to_be_visible()
+    expect(location_label).to_have_attribute("href", location)
+    expect(page.locator(".quest-resume")).to_have_attribute("data-quest-anchor", ALEXANDER_STAGE)
     p.viewport()
 
 
@@ -3633,21 +3795,23 @@ def quest_reading(p: Probe) -> None:
     p.open(entry(ALEXANDER))
     p.check_detail(ALEXANDER)
     p.expand("#section-questline")
-    flow = page.locator(".quest-flow")
-    flow.locator(f'.quest-flow__route [data-flow-step="{ALEXANDER_STAGE}"]').click()
-    stops = flow.locator('[data-flow-view="stops"]')
+    stage = page.locator(f'.questline-stage[id="{ALEXANDER_STAGE}"]')
+    stage.locator(".quest-resume-here").click()
+    page.locator(".quest-resume").click()
+    expect(stage).to_be_focused()
+    panel = stage.locator(".quest-itinerary")
+    stops = panel.locator("summary")
     stops.click()
-    expect(stops).to_have_attribute("aria-pressed", "true")
+    expect(panel).to_have_js_property("open", True)
     page.locator('.site-nav a[href$="#/saved"]').first.click()
     page.locator(".saved-library").wait_for()
     page.go_back()
     p.check_detail(ALEXANDER)
     expect(stops).to_be_focused()
-    expect(stops).to_have_attribute("aria-pressed", "true")
-    expect(flow.locator(".quest-flow__inspector")).to_have_attribute("data-flow-origin", ALEXANDER_STAGE)
+    expect(panel).to_have_js_property("open", True)
+    expect(page.locator(".questline-stage--current")).to_have_attribute("id", ALEXANDER_STAGE)
     p.step = "quest_reading.body"
-    p.expand(".questline-directory details")
-    page.locator(f'.questline-directory [data-quest-anchor="{ALEXANDER_STAGE}"]').click()
+    page.locator(".quest-resume").click()
     body = page.locator(".questline-stage--current .quest-step__content a.questline-link").first
     body.evaluate('a => a.scrollIntoView({block:"center", behavior:"instant"})')
     link_id = body.get_attribute("id")
@@ -3671,7 +3835,8 @@ def check_article_tools(p: Probe, count: int) -> None:
     heading = p.page.locator(".entry-heading .entry-actions")
     more = heading.locator("button.entry-more")
     tools = heading.locator(".entry-tools")
-    trigger = tools.locator(".same-name-trigger")
+    trigger = heading.locator(":scope > .same-name-trigger")
+    expect(trigger).to_be_visible()
     expect(more).to_have_text("更多")
     expect(more).to_have_attribute("aria-expanded", "false")
     expect(tools).to_have_js_property("hidden", True)
@@ -3681,15 +3846,15 @@ def check_article_tools(p: Probe, count: int) -> None:
     expect(tools.locator(".compare-toggle")).to_be_visible()
     expect(tools.locator(".entry-share button")).to_be_visible()
     expect(trigger).to_be_visible()
-    if count == 4:
+    if count == 3:
         expect(tools.locator(".icon-trigger")).to_be_visible()
     p.check(tools.evaluate("""(node, count) => {
         const items = [...node.querySelectorAll(':scope > button, :scope > .save-control > button')];
         const boxes = items.map(item => item.getBoundingClientRect());
         const first = boxes[0];
-        const narrow = node.clientWidth <= 19 * parseFloat(getComputedStyle(document.documentElement).fontSize);
-        const columns = narrow && count === 4 ? 2 : count;
+        const columns = count;
         return items.length === count && first.width > 0 && first.height >= 36 &&
+            Math.abs(first.width * count - node.getBoundingClientRect().width) < 1 &&
             Math.abs(first.left - node.parentElement.getBoundingClientRect().left) < 1 &&
             boxes.every((box, i) => Math.abs(box.width - first.width) < 1 &&
                 Math.abs(box.height - first.height) < 1 &&
@@ -3698,7 +3863,7 @@ def check_article_tools(p: Probe, count: int) -> None:
                 !parseFloat(getComputedStyle(items[i]).borderTopWidth));
     }""", count), "misaligned_article_tools")
     p.viewport()
-    trigger.press("Escape")
+    tools.locator(".entry-share button").press("Escape")
     expect(more).to_have_attribute("aria-expanded", "false")
     expect(tools).to_have_js_property("hidden", True)
     expect(more).to_be_focused()
@@ -3708,15 +3873,27 @@ def world_reading(p: Probe) -> None:
     from playwright.sync_api import expect
 
     page = p.page
+    page.add_init_script("""{
+        const read = window.fetch;
+        window.fetch = async (...args) => {
+            const reply = await read(...args);
+            const path = decodeURIComponent(new URL(args[0]?.url || args[0], location.href).pathname);
+            if (path === window.holdReadingPath) {
+                delete window.holdReadingPath;
+                await new Promise(resolve => window.resumeReading = resolve);
+            }
+            return reply;
+        };
+    }""")
     p.step = "world.more"
     p.open(entry(MOON))
     p.check_detail(MOON)
     origin = page.url
-    check_article_tools(p, 4)
+    check_article_tools(p, 3)
     heading = page.locator(".entry-heading .entry-actions")
     more = heading.locator("button.entry-more")
     tools = heading.locator(".entry-tools")
-    trigger = tools.locator(".same-name-trigger")
+    trigger = heading.locator(":scope > .same-name-trigger")
     p.step = "world.replacement"
     more.click()
     trigger.click()
@@ -3756,13 +3933,33 @@ def world_reading(p: Probe) -> None:
     target.locator(".world-reading__open").click()
     titles.nth(1).click()
     p.check_detail(REPLACEMENT, GUIDE)
+    expect(page.locator(".entry-back")).to_contain_text("返回并读")
+    page.evaluate("path => window.holdReadingPath = path", f"/datasets/{GUIDE}/v1/entries/{REPLACEMENT}/detail")
     page.go_back()
     p.check_detail(MOON)
+    page.wait_for_function("!!window.resumeReading")
     expect(more).to_have_attribute("aria-expanded", "true")
     expect(tools).to_be_visible()
     expect(trigger).to_be_focused()
     expect(dialog).to_have_count(0)
     p.check(page.url == origin, "reading_header_origin_lost")
+    p.step = "world.reverified"
+    page.evaluate("window.resumeReading()")
+    expect(dialog).to_be_visible()
+    expect(titles.nth(1)).to_be_focused()
+    expect(titles.nth(1)).to_be_in_viewport()
+    page.go_forward()
+    p.check_detail(REPLACEMENT, GUIDE)
+    expect(page.locator(".entry-back")).to_contain_text("返回并读")
+    page.go_back()
+    p.check_detail(MOON)
+    expect(titles.nth(1)).to_be_focused()
+    expect(titles.nth(1)).to_be_in_viewport()
+    dialog.locator(".same-name-lookup__heading button").click()
+    expect(dialog).to_have_count(0)
+    page.wait_for_function("!history.state?.lookupFor")
+    expect(trigger).to_be_focused()
+    p.check(page.url == origin, "reading_second_return_lost")
 
 
 def switch_changes(p: Probe) -> None:
@@ -3858,6 +4055,9 @@ def replacement_comparison(p: Probe) -> None:
     expect(upgrade).to_have_value("9")
     expect(link).to_have_attribute("href", re.compile(r"[?&]l_upgrade=9(?:&|$)"))
     expect(workshop.locator(":scope > summary strong")).to_have_text("普通 +9")
+    expect(link).to_be_hidden()
+    page.locator(".entry-actions .entry-more").click()
+    expect(link).to_be_visible()
     link.click()
     p.step = "replacement.comparison"
     left = page.locator('.compare-slot-card[data-compare-side="left"]')
@@ -3926,7 +4126,7 @@ def boss(p: Probe) -> None:
     page = p.page
     p.open(entry(MALENIA))
     p.check_detail(MALENIA)
-    check_article_tools(p, 3)
+    check_article_tools(p, 2)
     p.step = "boss.phases"
     control = page.locator(".enemy-control select").first
     current = page.locator(".enemy-current-phase")

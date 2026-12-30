@@ -1,12 +1,12 @@
-import type { DetailSection, DetailSourceReference, DetailStat, EntryDetailResponse, WeaponDetailData } from "./api/types";
+import type { DetailSection, DetailStat, EntryDetailResponse, WeaponDetailData } from "./api/types";
 import { attributes, type Attribute } from "./api/weapon-matrix";
-import { element, textLink } from "./dom";
+import { element, statusElement, textLink } from "./dom";
 import { mechanicLabel } from "./entry-detail/entry-summary";
 import { configLabel, currentConfig, sharedEquipmentContext, weaponHref, type Config } from "./entry-detail/mechanic-configuration";
-import { planQuery } from "./entry-detail/workshop-plans";
 import { attributeValue, equippedAttribute, loadoutAttributes, trialPoints, type AttributeEffects } from "./loadout-attributes";
+import { equipmentSection, matchingSources } from "./loadout-source";
 import type { PlayerStats } from "./player-stats";
-import { datasetHref, entryHash } from "./router";
+import { datasetHref } from "./router";
 import type { HandPlan } from "./saved-loadout-plans";
 
 export interface HandRequirements {
@@ -31,13 +31,17 @@ export interface EquippedHand {
   pending?: boolean;
 }
 
-function parameter(ref: DetailSourceReference) {
-  return ref?.source_id === "local_regulation" && (ref.kind == null || ref.kind === "fact")
-    && ref.game_version === "1.17.1" && typeof ref.revision === "string" && /^sha256:[0-9a-f]{64}$/.test(ref.revision);
+export function confirmedHand(detail: EntryDetailResponse, kind?: "weapon" | "shield", owner?: EntryDetailResponse) {
+  const section = equipmentSection(detail, "weapon");
+  if (!section || (kind && detail.entry.entity_type !== kind)
+    || (owner && (owner.entry.entity_id !== detail.entry.entity_id || owner.build_id !== detail.build_id
+      || owner.data_version !== detail.data_version))) return;
+  return handRequirements(detail, section);
 }
 
 // The loadout's existing detail request has already checked the owner, item and unique section.
-export function handRequirements(detail: EntryDetailResponse, section: DetailSection): HandRequirements | undefined {
+export function handRequirements(detail: EntryDetailResponse, section: DetailSection):
+  (HandRequirements & { stat: DetailStat; section: DetailSection }) | undefined {
   const data = section.data as WeaponDetailData | undefined;
   const type = detail.entry.entity_type;
   if (detail.mod_item || typeof detail.data_version !== "string" || !detail.data_version.trim()
@@ -46,12 +50,10 @@ export function handRequirements(detail: EntryDetailResponse, section: DetailSec
     || !Array.isArray(data.stats) || data.stats.length !== 1) return;
   const stat = data.stats[0];
   const context = section.context;
-  if (stat?.projection_version !== "p10-equipment-v1" || typeof stat.affinity !== "string" || !Array.isArray(stat.source_refs)
-    || !stat.source_refs.every(ref => !!ref) || !Array.isArray(section.source_refs)
+  if (stat?.projection_version !== "p10-equipment-v1" || typeof stat.affinity !== "string"
+    || !matchingSources(section, stat).length || !stat.source_refs?.every(ref => !!ref)
     || !context || !sharedEquipmentContext(context.context, data.available_contexts) || context.game_version !== stat.game_version
     || context.affinity !== stat.affinity || context.upgrade_level !== stat.upgrade_level) return;
-  const revisions = new Set(stat.source_refs.filter(parameter).map(ref => ref.revision));
-  if (!section.source_refs.some(ref => parameter(ref) && revisions.has(ref.revision))) return;
   const config = currentConfig(detail.entry.entity_id, stat);
   if (!config || (data.supports_affinity === false && config.affinity !== "standard")
     || (data.available_contexts != null && (!Array.isArray(data.available_contexts)
@@ -72,21 +74,17 @@ export function handRequirements(detail: EntryDetailResponse, section: DetailSec
         && Number.isSafeInteger(value) && value >= 0 && value <= 99) needs[key] = value;
     }
   }
-  const hand = { config, needs, stat, shield: type === "shield" };
+  const hand = { config, needs, stat, section, shield: type === "shield" };
   if (type === "weapon") weapons.set(hand, detail);
   return hand;
 }
 
-export function handLink(hand: HandRequirements, name: string) {
-  let target = weaponHref(hand.config);
-  if (hand.plan) {
-    const query = planQuery(hand.plan, hand.plan.build);
-    query.set("context", "shared");
-    query.set("anchor", "section-weapon");
-    target = entryHash(hand.config.id) + "?" + query;
-  }
+export function handLink(hand: HandRequirements, name: string, source = "preview") {
+  const target = weaponHref(hand.config, hand.plan?.build, hand.plan);
   const link = textLink(datasetHref("eldenring", target), name);
-  link.title = name + " · " + configLabel(hand.config);
+  link.dataset.saved = "gear:" + source + ":" + hand.config.id;
+  const label = configLabel(hand.config);
+  if (!name.includes(label)) link.title = name + " · " + label;
   return link;
 }
 
@@ -102,7 +100,7 @@ function threshold(key: Attribute, hands: EquippedHand[], player: PlayerStats | 
   const gap = need === 0 && !partial ? 0 : need != null && attribute.score != null && !attribute.uncertain
     ? Math.max(0, need - attribute.score) : undefined;
   const leaders = need ? hands.filter(item => item.hand?.needs[key] === need) : [];
-  return { label: mechanicLabel(key) ?? key, need, partial, ...attribute, gap, leaders };
+  return { key, label: mechanicLabel(key) ?? key, need, partial, ...attribute, gap, leaders };
 }
 
 export function handSummary(hands: EquippedHand[], player: PlayerStats | null, effects?: AttributeEffects) {
@@ -124,7 +122,7 @@ function detailsTable(rows: ReturnType<typeof threshold>[]) {
     header.append(cell);
   }
   const body = table.createTBody();
-  for (const { label, need, partial, score, over, uncertain, gap, leaders } of rows) {
+  for (const { key, label, need, partial, score, over, uncertain, gap, leaders } of rows) {
     const row = body.insertRow();
     const title = element("th", undefined, label);
     title.scope = "row";
@@ -137,7 +135,7 @@ function detailsTable(rows: ReturnType<typeof threshold>[]) {
     const sources = row.insertCell();
     for (const { hand, name, slot } of leaders) {
       if (!hand) continue;
-      const link = handLink(hand, name);
+      const link = handLink(hand, name, key);
       link.append(element("small", "muted", slot + " · " + configLabel(hand.config)));
       sources.append(link);
     }
@@ -151,8 +149,7 @@ export function loadoutRequirements(signal: AbortSignal, permitted: () => boolea
   const summary = element("summary");
   const heading = "角色属性与装备需求";
   const title = document.createTextNode(heading);
-  const status = element("span");
-  status.setAttribute("role", "status");
+  const status = statusElement("span");
   summary.append(title, status);
   const body = element("div");
   const results = element("div");
@@ -161,11 +158,13 @@ export function loadoutRequirements(signal: AbortSignal, permitted: () => boolea
   let hands: EquippedHand[] = [];
   let effects: AttributeEffects | undefined;
   let fields: ReturnType<typeof loadoutAttributes> | undefined;
+  let draft: ReturnType<typeof loadoutAttributes>["draft"];
   let pendingStats: PlayerStats | undefined;
   let canPreview = true;
   let trialEditor = false;
 
   function discard() {
+    draft = undefined;
     if (fields || pendingStats) canPreview = false;
     pendingStats = undefined;
     trialEditor = false;
@@ -201,7 +200,8 @@ export function loadoutRequirements(signal: AbortSignal, permitted: () => boolea
       pendingStats = undefined;
       render();
       if (active()) changed?.();
-    }, active);
+    }, active, draft);
+    draft = undefined;
     if (pendingStats) {
       fields.previewStats(pendingStats);
       pendingStats = undefined;
@@ -257,6 +257,8 @@ export function loadoutRequirements(signal: AbortSignal, permitted: () => boolea
   }, { signal });
   return {
     panel,
+    get draft() { return fields?.draft ?? draft; },
+    set draft(value) { draft = value; },
     read: () => active() && !panel.hidden && !pendingStats ? fields?.read() ?? null : null,
     previewStats(points: PlayerStats): void {
       if (!active() || !canPreview) return;

@@ -19,11 +19,11 @@ export interface AttackEstimate {
   nextIncrease: PlayerStats;
 }
 
-function amount(value: unknown): value is number {
+export function amount(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER;
 }
 
-function validCurve(values: unknown, length: number, previous = 0): values is number[] {
+export function validCurve(values: unknown, length = 99, previous = 0): values is number[] {
   if (!Array.isArray(values) || values.length !== length) return false;
   for (const ratio of values) {
     if (!amount(ratio) || ratio < previous) return false;
@@ -32,19 +32,45 @@ function validCurve(values: unknown, length: number, previous = 0): values is nu
   return true;
 }
 
-export function attackAttributes(stat: DetailStat, scaling?: AttackScaling | null): Attribute[] | undefined {
-  const needs = stat.requirements;
-  if (!scaling || !Array.isArray(scaling.curves) || !scaling.channels
-    || typeof scaling.channels !== "object" || Array.isArray(scaling.channels)
-    || stat.game_version !== "1.17.1" || stat.context !== "shared" || stat.projection_version !== "p10-equipment-v1"
-    || !needs || Array.isArray(needs) || (stat.not_applicable_fields != null && !Array.isArray(stat.not_applicable_fields))) return;
-  const omitted = (group: string, field: string) => stat.not_applicable_fields?.some(
-    key => key === group || key === group + "." + field);
-  const participating = new Set<Attribute>();
+export function validScore(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 99;
+}
+
+export function weaponRequirements(stat: DetailStat) {
+  const { requirements, not_applicable_fields: skipped } = stat;
+  if (stat.game_version !== "1.17.1" || stat.context !== "shared" || stat.projection_version !== "p10-equipment-v1"
+    || !requirements || Array.isArray(requirements)
+    || (skipped != null && (!Array.isArray(skipped) || skipped.some(key => typeof key !== "string")))) return;
+  const omitted = (group: string, key: string) => skipped?.includes(group) || skipped?.includes(group + "." + key);
+  const needs: PlayerStats = {};
   for (const key of attributes) {
-    const need = needs[key];
-    if (omitted("requirements", key) || !amount(need) || !Number.isInteger(need) || need > 99) return;
+    const need = requirements[key];
+    if (omitted("requirements", key) || (need !== 0 && !validScore(need))) return;
+    if (need) needs[key] = need;
   }
+  return { needs, omitted };
+}
+
+export function meetsRequirements(needs: PlayerStats, points: PlayerStats, twoHanded = false, strengthCap = 99) {
+  return attributes.every(key => {
+    const score = points[key], need = needs[key] ?? 0;
+    if (score === undefined) return !need;
+    return validScore(score) && (key === "strength"
+      ? score <= strengthCap && score >= strengthRequirement(need, twoHanded)
+      : score >= need);
+  });
+}
+
+export function validScaling(data: { curves: unknown; channels: unknown }) {
+  return Array.isArray(data.curves) && !!data.channels && typeof data.channels === "object" && !Array.isArray(data.channels);
+}
+
+function attackData(stat: DetailStat, scaling?: AttackScaling | null) {
+  if (!scaling || !validScaling(scaling)) return;
+  const checked = weaponRequirements(stat);
+  if (!checked) return;
+  const { needs, omitted } = checked;
+  const participating = new Set<Attribute>();
   for (const field of matrixFields.attack_power) {
     const base = stat.attack_power?.[field];
     if (!amount(base) || omitted("attack_power", field)) return;
@@ -55,12 +81,16 @@ export function attackAttributes(stat: DetailStat, scaling?: AttackScaling | nul
       const key = attributes.find(attr => attr === name);
       if (!key || !amount(index) || !Number.isInteger(index) || index >= scaling.curves.length) return;
       const curve = scaling.curves[index], coefficient = stat.scaling_coefficients?.[key];
-      if (!validCurve(curve, 99) || !amount(coefficient)
+      if (!validCurve(curve) || !amount(coefficient)
         || omitted("scaling_coefficients", key)) return;
       if (coefficient) participating.add(key);
     }
   }
-  return attributes.filter(key => participating.has(key));
+  return { needs, fields: attributes.filter(key => participating.has(key)) };
+}
+
+export function attackAttributes(stat: DetailStat, scaling?: AttackScaling | null): Attribute[] | undefined {
+  return attackData(stat, scaling)?.fields;
 }
 
 // Without a verified extension, effective strength 99 corresponds to 66 actual points.
@@ -105,17 +135,12 @@ export function singleHandAttack(
 export function attackEstimate(
   stat: DetailStat, scaling: AttackScaling | null | undefined, points: PlayerStats | null, twoHanded: boolean,
 ): AttackEstimate | undefined {
-  const needs = stat.requirements;
-  if (!points || !scaling || !needs || Array.isArray(needs) || !attackAttributes(stat, scaling)) return;
+  if (!points || !scaling || typeof twoHanded !== "boolean") return;
+  const data = attackData(stat, scaling);
+  if (!data) return;
   const strengthCurves = extendedStrengthCurves(stat, scaling, twoHanded);
   const strengthCap = strengthCurves ? 99 : twoHandedStrengthLimit;
-  for (const key of attributes) {
-    const need = needs[key], value = points[key];
-    const limit = key === "strength" ? strengthCap : 99;
-    if (!amount(need) || (value !== undefined && (!Number.isInteger(value) || value < 1 || value > limit))) return;
-    const minimum = key === "strength" ? strengthRequirement(need, twoHanded) : need;
-    if (minimum > 0 && (value == null || value < minimum)) return;
-  }
+  if (!meetsRequirements(data.needs, points, twoHanded, strengthCap)) return;
   const curveIndex = (key: Attribute, level: number) =>
     (twoHanded && key === "strength" ? Math.floor(level * 1.5) : level) - 1;
   const attack = {} as Record<Damage, number>;

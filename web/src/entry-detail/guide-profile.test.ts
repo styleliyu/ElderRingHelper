@@ -284,7 +284,8 @@ it("keeps the player instructions separate from the generated retrieval text", a
     mod_collection: { items: 3, with_facts: 2, illustrated: 1 },
   });
   expect(root.querySelector(".detail-tag--dataset")?.textContent).toBe("秋色");
-  expect(root.querySelector(".entry-edition")?.textContent).toBe("v26.2 · 资料 2026-12-26");
+  expect(root.querySelector(".entry-edition")?.textContent).toBe("v26.2");
+  expect(root.querySelector(".entry-heading")?.textContent).not.toContain("2026-12-26");
   expect(root.querySelector(".entry-heading .detail-description")?.textContent).toBe(item.summary_zh);
   expect(root.querySelector("#guide-excerpt .detail-description")?.textContent).toBe(quote);
   expect(root.textContent).not.toContain("战技 秋风. 消耗 0.");
@@ -305,9 +306,18 @@ it("omits the archive and ambiguous fact links when no unique reference can be c
   expect(root.textContent).not.toContain("战技 秋风. 消耗 0.");
 });
 
+it.each(["zh", "en"] as const)("leaves date-only revisions out of the entry heading (%s)", async locale => {
+  setLocale(locale, false);
+  const guide = { ...dataset, version: "guide-2026-12-26.3" };
+  const root = await mount(entry(), guide);
+  expect(root.querySelector(".entry-edition")).toBeNull();
+  expect(root.querySelector(".entry-heading")?.textContent).not.toContain("2026-12-26");
+  expect(guide.version).toBe("guide-2026-12-26.3");
+});
+
 it("distinguishes data editions, game releases, and unbound versions", () => {
-  expect(entryEdition({ ...dataset, version: "alpha-guide-2026-12-26.3" })).toBe("Alpha · 资料 2026-12-26");
-  expect(entryEdition({ ...dataset, version: "guide-2026-12-26" })).toBe("资料 2026-12-26");
+  expect(entryEdition({ ...dataset, version: "alpha-guide-2026-12-26.3" })).toBe("Alpha");
+  expect(entryEdition({ ...dataset, version: "guide-2026-12-26" })).toBeNull();
   expect(entryEdition({ ...dataset, id: "eldenring", version: "1.17.1" })).toBe("v1.17.1");
   expect(entryEdition({ ...dataset, id: "convergence", version: "convergence-3.0.2.0/regulation-11711000" })).toBe("v3.0.2.0");
   expect(entryEdition({ ...dataset, release: { game: "eldenring", dataset: "other", release: "1.2" } })).toBeNull();
@@ -429,6 +439,97 @@ function sample(guide: string, facts: ModItemFact[], kind: EntryDetailResponse["
 function texts(root: ParentNode, selector: string) {
   return [...root.querySelectorAll(selector)].map(el => el.textContent);
 }
+
+it.each(["zh", "en"] as const)("keeps ERTE reply dates in the source and the applicable patch in the article (%s)", locale => {
+  setLocale(locale, false);
+  const dataset = "erte-guide";
+  const reply = fact("版本", "Version", "2026-12-13 作者回复 · 未标版号", "Author reply 2026-12-13 · patch unspecified");
+  const detail = sample(dataset, [reply]);
+  const source = detail.mod_item!.sources[0]!;
+  source.revision = "BelgerMod · 13 Dec 2026 · no patch number in reply";
+  const show = () => guideProfile(detail, dataset).overview;
+  const first = show();
+  expect(texts(first, ".mod-facts dd")).toEqual([locale === "zh" ? "未注明版本" : "Version not specified"]);
+  expect(first.querySelector(".guide-sources")?.textContent).toContain(source.revision);
+  expect(first.querySelector<HTMLDetailsElement>(".guide-sources")?.open).toBe(false);
+  const patch = fact("版本", "Version", "31.2 · 日志记录，后续未核", "31.2 · Changelog, later patches not checked");
+  const location = fact("地点", "Location", "波尼监牢", "Bonny Gaol");
+  for (const note of [
+    fact("路线依据", "Route note", "地点见作者 2026-12-13 回复，未注明游戏补丁。", "Location from the author’s 2026-12-13 reply. Patch unspecified."),
+    fact("地点依据", "Location note", "地点见作者 2026-12-13 的答复，未标版号。", "Location from the author’s 2026-12-13 reply. Patch unspecified."),
+  ]) {
+    detail.mod_item!.facts = [patch, location, note];
+    const overview = show();
+    expect(texts(overview, ".mod-facts dd")).toEqual(locale === "zh"
+      ? [location.value_zh, patch.value_zh] : [location.value_en, patch.value_en]);
+    expect(overview.querySelector(".guide-sources")?.textContent).toContain(source.revision);
+    note.value_zh += "夜间无法进入。";
+    note.value_en += " Closed at night.";
+    expect(show().querySelector(".mod-facts")?.textContent).toContain(locale === "zh" ? note.value_zh : note.value_en);
+  }
+  detail.mod_item!.facts = [reply];
+  source.revision = "BelgerMod · 12 Dec 2026 · no patch number in reply";
+  expect(show().querySelector(".mod-facts")?.textContent).toContain("2026-12-13");
+  source.revision = "BelgerMod · 13 Dec 2026 · no patch number in reply";
+  source.url = "file:///inventory";
+  expect(show().querySelector(".mod-facts")?.textContent).toContain("2026-12-13");
+});
+
+it("pairs each verified shop's location with its own price and keeps the seller links in both languages", () => {
+  const facts = [
+    fact("商店货源 1", "Shop 1", "晨星出售，限购 2，单价 30 卢恩。", "Sold by Dawn, stock 2 at 30 runes each."),
+    fact("商人位置 1", "Merchant location 1", "在桥头。", "By the bridge."),
+    fact("商店货源 2", "Shop 2", "晚星出售，不限量，单价 50 卢恩。", "Sold by Eve, unlimited at 50 runes each."),
+    fact("商人位置 2", "Merchant location 2", "向东入山。", "East in the hills."),
+    fact("商店版本", "Inventory version", "重铸 7.1 商店清单。", "Reforged 7.1 shop inventory."),
+  ];
+  const data = sample("reforged-guide", facts, "item");
+  Object.assign(data, { profile: "local-full", data_version: "1", schema_version: "entry-detail-v1", build_id: "b" });
+  Object.assign(data.entry, { subcategory: "mod_guide", availability: "available" });
+  const shops = ["Dawn", "Eve"];
+  data.mod_item!.sources = shops.map(name => ({ url: "https://err.fandom.com/wiki/Merchants#" + name,
+    locator: "ERR Wiki · Merchants · " + name + " · inventory 7.1", revision: "2026-01-01 · r1" }));
+  data.guide_links = shops.map((name, index) => ({
+    kind: "related", direction: "outgoing", entity_id: "er:npc:reforged-guide-merchant-" + name.toLowerCase(),
+    entity_type: "npc", name_zh: index ? "晚星" : "晨星", name_en: name, source_type: "mod_guide",
+    evidence_id: data.entry.entity_id, evidence_zh: facts[2 * index]!.value_zh, evidence_en: facts[2 * index]!.value_en,
+    qualifier_zh: null, qualifier_en: null,
+  }));
+  const render = () => {
+    const profile = guideProfile(data, "reforged-guide");
+    expect([...profile.shownSellers]).toEqual(data.guide_links);
+    expect(profile.overview.querySelector("dt#section-guide-links + dd .mod-fact__target")).not.toBeNull();
+    return profile.overview;
+  };
+  for (const lang of ["zh", "en"] as const) {
+    setLocale(lang, false);
+    const view = render();
+    expect(texts(view, "dt")).toEqual(lang === "zh" ? ["商店货源", "商店版本"] : ["Shop", "Inventory version"]);
+    const key = lang === "zh" ? "value_zh" : "value_en";
+    expect(texts(view, ".mod-fact--series dd")).toEqual([facts[0]![key] + facts[1]![key], facts[2]![key] + facts[3]![key]]);
+    expect([...view.querySelectorAll("dd a")].map(a => a.getAttribute("href")))
+      .toEqual(data.guide_links.map(link => entryHash(link.entity_id)));
+  }
+  facts[1]!.label_zh = "商人位置 3";
+  expect(texts(render(), ".mod-fact__place")).toEqual(["East in the hills."]);
+  expect(render().textContent).toContain("By the bridge.");
+});
+
+it("reads alternative recipes one per line without removing quantities or ordered step labels", () => {
+  const data = sample("reforged-guide", [
+    fact("可选原料 1", "Alternative inputs 1", "露珠 ×1 → 水 ×2 · 花 ×3 → 水 ×4"),
+    fact("可选原料 2", "Alternative inputs 2", "冰 ×2 → 水 ×5"),
+    fact("单独分解 1", "Breakdown option 1", "水 ×1 → 露珠 ×1"),
+    fact("单独分解 2", "Breakdown option 2", "水 ×2 → 霜 ×3"),
+    fact("第 1 个死根", "First root", "第一步"), fact("第 2 个死根", "Second root", "第二步"),
+    fact("2 星效果", "2 stars", "倒地时触发"),
+  ], "material");
+  const { overview } = guideProfile(data, "reforged-guide");
+  expect(texts(overview, "dt")).toEqual(["可选原料", "单独分解", "第 1 个死根", "第 2 个死根", "2 星效果"]);
+  expect(texts(overview, ".mod-fact--series dd")).toEqual([
+    "露珠 ×1 → 水 ×2", "花 ×3 → 水 ×4", "冰 ×2 → 水 ×5", "水 ×1 → 露珠 ×1", "水 ×2 → 霜 ×3",
+  ]);
+});
 
 it("presents Raizan MAX attack values in upgrade order, separately from guard and skill costs", () => {
   const facts = [

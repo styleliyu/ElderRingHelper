@@ -1,18 +1,18 @@
 import type { EntrySummaryItem } from "../api/types";
 import { hasItemRoutes } from "../api/wiki-topics";
 import type { Collection, CollectionAcquisitions, CollectionRecord, TopicCollections, TopicDirectory, WikiTopics } from "../api/wiki-topics";
-import { button } from "../dom";
+import { button, deferWhilePressed } from "../dom";
 import { methodLabel, regionName } from "../entry-detail/acquisition-view";
 import { aliasKey, entryTypeLabel } from "../entry-detail/entry-controls";
 import { collectionTile, indexTile, loadCovers } from "../home/topics";
 import { displayEntryNames, t } from "../i18n";
 import { acquisitionHash, entryHash } from "../router";
-import { control, icon, node, paintIcons, preview } from "./details";
+import { control, icon, node, paintIcons, preview, watchSearch } from "./details";
 import { collectionProgress } from "./collection-progress";
 import { directoryEntries } from "./directory-entries";
 import type { TopicOptions, TopicView } from "./page";
 import { playstyle, playstyles, topicTerms } from "./playstyles";
-import { revealStart, topicActive, topicPosition } from "./position";
+import { revealStart, topicActive, topicOffset, topicPosition } from "./position";
 
 function directory(host: HTMLElement, library: TopicCollections | TopicDirectory, options: TopicOptions, indexes?: WikiTopics) {
   const live = library.build_id === indexes?.build_id
@@ -97,8 +97,7 @@ function directory(host: HTMLElement, library: TopicCollections | TopicDirectory
     bar.append(find, picker, choices);
     host.append(bar, results);
     picker.onchange = () => choose(picker.value);
-    find.oninput = event => { if (!(event instanceof InputEvent && event.isComposing)) filter(); };
-    find.addEventListener("compositionend", () => filter());
+    watchSearch(find, filter);
     filter();
     return () => ({ term: find.value, group: selected });
   }
@@ -108,7 +107,7 @@ function articleKind({ subcategory, entity_type }: EntrySummaryItem) {
   return subcategory === "arrow" || subcategory === "bolt" ? "ammo" : entity_type;
 }
 
-function article(item: EntrySummaryItem | undefined, selected: boolean, build: string, records?: CollectionRecord[]) {
+function article(item: EntrySummaryItem | undefined, selected: boolean, build: string) {
   if (!item?.name_zh && !item?.name_en) throw new Error("Missing topic entry");
   const { entity_id: id } = item;
   const kind = articleKind(item);
@@ -123,34 +122,44 @@ function article(item: EntrySummaryItem | undefined, selected: boolean, build: s
   label.append(subtitle);
   detail.append(icon(id, name, kind), label);
   row.append(detail);
+  const button = preview(id, name);
+  button.dataset.topicKey = id + "/preview";
+  row.append(button);
   const route = node("a", "text-link");
-  if (records?.length) {
-    route.dataset.topicKey = id + "/get";
-    route.dataset.build = build;
-    row.append(route);
-  }
-  function select(first?: CollectionRecord) {
+  function select(first?: CollectionRecord, unknown = false) {
     const summary = first ? [regionName(first), methodLabel(first.acquisition_type)].filter(Boolean).join(" · ")
-      : records ? t("获取方式未知", "Acquisition unknown") : entryTypeLabel(kind);
+      : unknown ? t("获取方式未知", "Acquisition unknown") : entryTypeLabel(kind);
     subtitle.textContent = item!.is_dlc ? "DLC · " + summary : summary;
     if (!first) return;
+    if (!route.parentNode) {
+      route.dataset.topicKey = id + "/get";
+      route.dataset.build = build;
+      button.before(route);
+    }
     const recipe = first.acquisition_type === "crafting";
     route.textContent = recipe ? t("制作", "Craft") : t("获取", "Obtain");
     route.href = acquisitionHash(id, first.acquisition_id, build);
     route.dataset.acquisitionId = first.acquisition_id;
     route.ariaLabel = recipe ? t(`制作${name}`, `Craft ${name}`) : t(`获取${name}`, `How to obtain ${name}`);
   }
-  select(records?.[0]);
-  const button = preview(id, name);
-  button.dataset.topicKey = id + "/preview";
-  row.append(button);
   return { row, select };
 }
 
-function chapterList(
-  host: HTMLElement, item: Collection, entries: Map<string, EntrySummaryItem>, pick: string | null,
-  build: string, acquisitions?: CollectionAcquisitions, prior?: TopicView["filter"], local?: AbortSignal,
+async function chapterList(
+  host: HTMLElement, item: Collection, options: TopicOptions, build: string,
+  signal: AbortSignal, prior?: TopicView["filter"], focus?: string,
 ) {
+  const { api, query, readingOnly } = options;
+  const local = readingOnly ? undefined : signal;
+  const pick = query.get("pick");
+  const read = () => api.collectionAcquisitions(item, build, signal).catch(() => undefined);
+  const request = local && hasItemRoutes(item) ? read() : undefined;
+  // A saved source filter requires the actual routes. Other chapters can be read while they load.
+  const [entries, initial] = await Promise.all([
+    api.entrySummaries(item.chapters.flatMap(ch => ch.entries), signal, build),
+    request && !prior?.method ? Promise.race([request, new Promise<null>(resolve => setTimeout(resolve, 600, null))]) : request,
+  ]);
+  if (!topicActive(api, signal)) return;
   const bar = node("div", "chapter-filter");
   const search = node("input");
   search.type = "search";
@@ -158,7 +167,7 @@ function chapterList(
   search.maxLength = 96;
   search.value = prior?.term ?? "";
   const group = control("topic-chapters", t("全部章节", "All chapters"), [], String, null);
-  const scope = control("topic-scope", t("本篇与 DLC", "Base game & DLC"), ["base", "dlc"],
+  const scope = control("topic-scope", t("全部范围", "Base game & DLC"), ["base", "dlc"],
     key => key === "base" ? t("本篇", "Base game") : "DLC", prior?.scope ?? null);
   const items = [...entries.values()];
   const kind = control("topic-type", t("全部类别", "All types"), items.map(articleKind), entryTypeLabel, prior?.kind ?? null);
@@ -170,17 +179,13 @@ function chapterList(
   else scope.value = "";
   if (kind.length > 2) bar.append(kind);
   else kind.value = "";
-  const methods = acquisitions?.items.flatMap(row => row.records.map(record => record.acquisition_type)) ?? [];
-  const method = control("topic-method", "全部获取方式", methods.filter(key => key !== "unknown"),
-    key => methodLabel(key), prior?.method ?? null);
-  if (method.length > 1 && new Set(methods).size + Number(acquisitions?.items.some(row => !row.records.length)) > 1) {
-    bar.append(method);
-  } else method.value = "";
+  const method = control("topic-method", t("全部途径", "All sources"), [], String, null);
+  const routes = new Map<string, CollectionRecord[]>();
   if (item.chapters.length > 1) host.append(bar);
   const checklist = node("div");
   if (local) host.append(checklist);
   if (bar.parentNode || local) host.append(empty);
-  const routes = new Map(acquisitions?.items.map(row => [row.entity_id, row.records]));
+  const completeSet = !!item.target;
   const chapters = item.chapters.map(chapter => {
     const section = node("section", "collection-chapter");
     const intro = node("div", "");
@@ -189,11 +194,10 @@ function chapterList(
     const key = chapter.entries[0]!;
     group.add(new Option(t(chapter.label, chapter.label_en), key, false, prior?.group === key));
     const rows = chapter.entries.map(id => {
-      const records = routes.get(id);
       const entry = entries.get(id)!;
-      const { row, select } = article(entry, id === pick, build, item.target || records?.length ? records : undefined);
+      const { row, select } = article(entry, id === pick, build);
       list.append(row);
-      return { id, row, select, records, dlc: entry.is_dlc, type: articleKind(entry), name: aliasKey([entry.name_zh, entry.name_en].join(" ")) };
+      return { id, row, select, dlc: entry.is_dlc, type: articleKind(entry), name: aliasKey([entry.name_zh, entry.name_en].join(" ")) };
     });
     const words = aliasKey([chapter.label, chapter.label_en, chapter.blurb, chapter.blurb_en].join(" "));
     section.append(intro, list);
@@ -201,14 +205,12 @@ function chapterList(
     return { section, key, rows, words };
   });
   paintIcons(host, entries);
-  if (!bar.parentNode && !local) return;
   let progress: ReturnType<typeof collectionProgress> | undefined;
   const filter = () => {
     const term = aliasKey(search.value);
     const matches = (record: CollectionRecord) => !method.value || record.acquisition_type === method.value;
-    const eligible = ({ id, type, dlc, records }: typeof chapters[number]["rows"][number]) =>
-      (!progress || progress.includes(id)) && (!kind.value || type === kind.value) && (!scope.value || dlc === (scope.value === "dlc"))
-      && (!method.value || records?.some(matches));
+    const eligible = ({ id, type, dlc }: typeof chapters[number]["rows"][number]) =>
+      (!progress || progress.includes(id)) && (!kind.value || type === kind.value) && (!scope.value || dlc === (scope.value === "dlc"));
     // Narrowing a name match must not turn a mention in another chapter into a result.
     const byName = chapters.some(ch => ch.rows.some(row => row.name.includes(term)));
     let found = false;
@@ -216,32 +218,86 @@ function chapterList(
       const context = !byName && words.includes(term);
       let visible = false;
       for (const item of rows) {
-        const route = item.records?.find(record => matches(record) && (!term || byName || context
+        const records = routes.get(item.id);
+        const route = records?.find(record => matches(record) && (!term || byName || context
           || aliasKey([regionName(record), methodLabel(record.acquisition_type)].join(" ")).includes(term)));
-        item.row.hidden = !eligible(item) || !context && !item.name.includes(term) && (byName || !route);
+        item.row.hidden = !eligible(item) || !!method.value && !route || !context && !item.name.includes(term) && (byName || !route);
         if (!item.row.hidden) {
-          item.select(route);
+          item.select(route, completeSet && !!records);
           visible = true;
         }
       }
       section.hidden = !visible || !!group.value && key !== group.value;
       if (!section.hidden) found = true;
     }
-    empty.textContent = found ? "" : t("没有匹配的词条。", "No matches. Try another term or filter.");
+    empty.textContent = found || pending.ariaDisabled === "true" ? "" : t("没有匹配的词条。", "No matches. Try another term or filter.");
   };
   if (local) {
     const rows = new Map(chapters.flatMap(chapter => chapter.rows.map(item => [item.id, item.row] as const)));
-    progress = collectionProgress(checklist, item.slug, build, rows, local, filter);
+    progress = collectionProgress(checklist, item.slug, build, rows, local, filter, prior?.uncheckedOnly);
   }
-  search.oninput = group.onchange = scope.onchange = kind.onchange = method.onchange = filter;
-  bar.append(button(t("重置", "Reset"), () => {
+  watchSearch(search, filter, local);
+  group.onchange = scope.onchange = kind.onchange = method.onchange = filter;
+  let savedMethod = prior?.method;
+  const reset = button(t("重置", "Reset"), () => {
+    savedMethod = undefined;
     search.value = group.value = scope.value = kind.value = method.value = "";
     progress?.reset();
     filter();
     search.focus({ preventScroll: true });
-  }));
+  });
+  bar.append(reset);
+  const pending = button("", () => {
+    if (pending.ariaDisabled !== "true") wait(read());
+  }, "button button--quiet topic-retry");
+  const guard = request && !initial ? deferWhilePressed(host, signal) : undefined;
+  function addRoutes(data: CollectionAcquisitions) {
+    const methods = new Set(data.items.flatMap(row => row.records.map(record => record.acquisition_type)));
+    for (const row of data.items) routes.set(row.entity_id, row.records);
+    if (methods.size > 1 || data.items.some(row => !row.records.length)) {
+      for (const key of methods) {
+        if (key !== "unknown") method.add(new Option(methodLabel(key), key, false, savedMethod === key));
+      }
+      if (method.length > 1) reset.before(method);
+    }
+    if (document.activeElement === pending) {
+      const next = method.isConnected ? method : bar.isConnected ? search : host.querySelector<HTMLElement>(".topic-article");
+      next?.focus({ preventScroll: true });
+    }
+    pending.remove();
+  }
+  function wait(loading: Promise<CollectionAcquisitions | undefined>) {
+    pending.ariaDisabled = "true";
+    pending.textContent = t("查找途径…", "Loading sources…");
+    void loading.then(data => guard?.run(() => {
+      if (!topicActive(api, signal)) return;
+      const anchor = document.activeElement?.closest<HTMLElement>(".collection-item");
+      const top = anchor?.getBoundingClientRect().top;
+      pending.ariaDisabled = "false";
+      if (data) addRoutes(data);
+      else pending.textContent = t("重试获取方式", "Retry sources");
+      filter();
+      const route = anchor?.querySelector<HTMLElement>("[data-acquisition-id]");
+      if (route && route.dataset.topicKey === focus && document.activeElement?.matches(".topic-article")) {
+        route.focus({ preventScroll: true });
+      }
+      const offset = topicOffset(anchor ?? undefined, top);
+      if (offset && top !== undefined && top >= 0 && top < innerHeight) scrollBy({ top: offset, behavior: "instant" });
+    }));
+  }
+  if (initial) addRoutes(initial);
+  else if (request) {
+    (bar.parentNode ? reset : empty).before(pending);
+    if (focus?.endsWith("/get")) {
+      for (const event of ["pointerdown", "keydown"]) host.addEventListener(event, () => { focus = undefined; }, { once: true, signal });
+    }
+    wait(request);
+  }
   filter();
-  return () => ({ term: search.value, group: group.value, scope: scope.value, kind: kind.value, method: method.value });
+  return () => ({
+    term: search.value, group: group.value, scope: scope.value, kind: kind.value,
+    method: method.value, uncheckedOnly: progress?.uncheckedOnly(),
+  });
 }
 
 export async function renderCollections(
@@ -272,19 +328,16 @@ export async function renderCollections(
     }
     title.textContent = t(item.title, item.title_en);
     const lead = node("p", "collection-lead", t(item.lead, item.lead_en));
-    root.append(lead);
-    const ids = item.chapters.flatMap(ch => ch.entries);
+    root.append(lead, status);
     const style = playstyle(slug);
-    const [entries, acquisitions] = await Promise.all([
-      api.entrySummaries(ids, signal, build),
-      hasItemRoutes(item) && !readingOnly ? api.collectionAcquisitions(item, build, signal).catch(() => undefined) : undefined,
-    ]);
-    if (!topicActive(api, signal)) return;
-    host.append(lead);
     const prior = options.read();
-    filters = chapterList(host, item, entries, query.get("pick"), build, acquisitions,
-      prior?.id === "collections" && prior.selected === slug && prior.build === build ? prior.filter : undefined,
-      readingOnly ? undefined : signal);
+    const resume = options.from && (/^#\/saved(?:\?|$)/.test(options.from)
+      || query.has("pick") && /^#\/home(?:\?|$)/.test(options.from));
+    const saved = prior?.id === "collections" && prior.selected === slug && prior.build === build ? prior : undefined;
+    filters = await chapterList(host, item, options, build, signal,
+      saved?.filter ?? (!prior && resume ? { group: "", term: "", uncheckedOnly: false } : undefined), saved?.focus);
+    if (!topicActive(api, signal)) return;
+    host.prepend(lead);
     if (style) {
       const next = library.items.filter(other => other !== item && playstyle(other.slug) === style);
       if (next.length) {
@@ -298,8 +351,10 @@ export async function renderCollections(
         host.append(section);
       }
     }
-    if (item.target) status.textContent = t("本篇", "Base game");
-    else status.remove();
+    if (item.target) {
+      status.textContent = t("本篇", "Base game");
+      title.after(status);
+    } else status.remove();
   }
   root.append(host);
   loadCovers(host, api, build, signal);

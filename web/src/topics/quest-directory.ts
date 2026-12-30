@@ -7,14 +7,20 @@ import { entryHash, topicHash } from "../router";
 import type { RecordGroup } from "./index";
 import "./quest-directory.css";
 
+const tabs = [["quests", "全部支线"], ["choices", "关键选择"], ["items", "相关物品"]] as const;
+
+export function questTab(query: URLSearchParams) {
+  if (query.has("items")) return tabs[2];
+  if (query.get("view") === "quests") return tabs[0];
+  const branch = query.get("view") === "choices" || ["q", "pick", "scope", "kind"].some(key => query.has(key));
+  return branch ? tabs[1] : tabs[0];
+}
+
 export function questTabs(header: HTMLElement, query: URLSearchParams, build: string) {
-  const legacy = ["q", "pick", "scope", "kind"].some(key => query.has(key));
-  const active = query.has("items") ? "items" : query.get("view") === "quests" ? "quests"
-    : query.get("view") === "choices" || legacy ? "choices" : "quests";
+  const [active] = questTab(query);
   if (!header.querySelector(".quest-tabs")) {
     const nav = element("nav", "quest-tabs");
     nav.ariaLabel = "支线查阅";
-    const tabs = [["quests", "全部支线"], ["choices", "关键选择"], ["items", "相关物品"]] as const;
     for (const [tab, title] of tabs) {
       if (active === tab) {
         const current = element("span", "", title);
@@ -22,7 +28,9 @@ export function questTabs(header: HTMLElement, query: URLSearchParams, build: st
         nav.append(current);
       } else {
         const params = tab === "items" ? new URLSearchParams({ items: "all", edition: build }) : new URLSearchParams({ view: tab });
-        nav.append(textLink(topicHash("quest-choices", params), title));
+        const link = textLink(topicHash("quest-choices", params), title);
+        link.dataset.topicKey = tab;
+        nav.append(link);
       }
     }
     header.querySelector(".topic-note")?.before(nav);

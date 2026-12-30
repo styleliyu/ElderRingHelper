@@ -1,5 +1,5 @@
 import { attributes, type Attribute } from "../api/weapon-matrix";
-import { button, element } from "../dom";
+import { button, element, statusElement } from "../dom";
 import { mechanicLabel } from "./entry-summary";
 
 export type Needs = Partial<Record<Attribute, number>>;
@@ -11,8 +11,7 @@ export function modPoints(scope: string, records: Needs[], change: () => void) {
   const points = { ...drafts.get(scope) };
   const root = element("details", "workshop-extra mod-points");
   const summary = element("summary");
-  const status = element("span", "muted");
-  status.setAttribute("role", "status");
+  const status = statusElement("span", "muted");
   summary.append("检查装备需求", status);
   const fields = element("div", "mod-points__fields");
   const controls = keys.map(key => {
@@ -28,6 +27,7 @@ export function modPoints(scope: string, records: Needs[], change: () => void) {
       else delete points[key];
       input.setAttribute("aria-invalid", String(!valid && !!text));
       drafts.set(scope, points);
+      if (drafts.size > 24) drafts.delete(drafts.keys().next().value!);
       change();
     };
     const note = element("small");
@@ -42,6 +42,7 @@ export function modPoints(scope: string, records: Needs[], change: () => void) {
       input.value = "";
       input.removeAttribute("aria-invalid");
     }
+    controls[0]?.input.focus({ preventScroll: true });
     change();
   }, "text-link");
   const hint = element("div", "mod-points__hint");

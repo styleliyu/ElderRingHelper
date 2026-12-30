@@ -2,6 +2,7 @@ import { element as makeElement, textLink } from "../dom";
 import type { EntryDetailResponse, GuideLink, ModItemFact } from "../api/types";
 import { isEn, t } from "../i18n";
 import { entryHash } from "../router";
+import { cardFactText } from "../search/player-display";
 import { GUIDE_EXCERPT_ANCHOR } from "./guide-links";
 import { checkedGuideRecipe, verifiedGuideLinks } from "./guide-link-data";
 import { guideUpgrades } from "./guide-upgrades";
@@ -37,7 +38,7 @@ const ROUTE_DETAILS = new Set([
 const REQUIREMENT = new Set(["能力需求", "需求", "要求", "使用条件", "装备要求", "记忆空格", "搭配限制", "起始能力值"]);
 const FP_COST = new Set(["战技消耗 FP", "消耗 FP", "召唤消耗 FP", "激怒消耗 FP"]);
 const COST = new Set([...FP_COST, "消耗专注值", "起手专注值", "消耗"]);
-const VERSION = new Set(["适用版本", "版本", "适配范围", "核对版本", "版本记录", "版本变动", "版本区别", "资料版本",
+const VERSION = new Set(["适用版本", "版本", "适配范围", "核对版本", "版本记录", "版本变动", "版本区别", "资料版本", "商店版本",
   "旧攻略辨认", "旧攻略分类", "早期日志称呼", "交易修复", "旧攻略地点", "强化沿革", "旧版区别", "单体刀鞘", "旧单体左手", "资料差异",
   "整包改动", "整包沿革", "重铸改动", "名称说明", "加入版本", "同版参数表"]);
 const EQUIPMENT = new Set(["武器类型", "装备部位", "部位", "防具部位", "法术流派", "招式类型", "形态", "对应武器", "装备位置"]);
@@ -51,6 +52,8 @@ interface FactRow {
   key: string;
   target: string | null;
   seller?: GuideLink;
+  location?: string;
+  series?: boolean;
   group: FactGroup;
   order: number;
 }
@@ -143,7 +146,7 @@ function statScope(fact: ModItemFact): string {
 }
 
 function collectRows(
-  facts: ModItemFact[], links: GuideLink[], summary: string, sellers?: ReadonlyMap<ModItemFact, GuideLink>,
+  facts: ModItemFact[], links: GuideLink[], summary: string, sources: string, sellers?: ReadonlyMap<ModItemFact, GuideLink>,
 ): FactRow[] {
   const seen = new Set<string>();
   const rows: FactRow[] = [];
@@ -152,13 +155,23 @@ function collectRows(
     const key = clean(fact?.label_zh);
     const version = key === "同版参数表";
     if (!version && (internalGuideText(key) || internalGuideText(clean(fact?.label_en)))) continue;
+    const date = sources && /\d{4}-\d\d-\d\d/.exec(fact?.value_zh)?.[0];
+    const reply = date && sources.includes(new Date(date).toUTCString().slice(5, 16) + " · no patch number in reply");
+    if (reply && /^地点见作者 \S+ (?:回复，未注明游戏补丁|的答复，未标版号)。$/.test(fact.value_zh)
+      && fact.value_en === "Location from the author’s " + date + " reply. Patch unspecified."
+      && facts.some(f => f?.label_zh === "版本" && f.value_zh?.endsWith("日志记录，后续未核"))) continue;
     const label = version ? t("装备数值", "Gear stats") : clean(t(fact?.label_zh, fact?.label_en));
-    const value = version ? statScope(fact) : clean(t(fact?.value_zh, fact?.value_en));
+    const value = version ? statScope(fact) : reply && key === "版本" ? cardFactText(fact) : clean(t(fact?.value_zh, fact?.value_en));
     if (internalGuideText(value)) continue;
     const pair = JSON.stringify([label, value]);
     if (!label || !value || seen.has(pair)) continue;
     seen.add(pair);
     const seller = sellers?.get(fact);
+    const previous = rows.at(-1);
+    if (previous?.seller && !previous.location && key === previous.key.replace("商店货源", "商人位置")) {
+      previous.location = value;
+      continue;
+    }
     const sale = sellers && /^商店货源(?: [1-9]\d*)?$/.test(key);
     const group = sale ? "route" : classify(key, clean(fact.value_zh));
     const candidates = new Set(links
@@ -167,7 +180,12 @@ function collectRows(
     const target = !sale && candidates.size === 1 ? [...candidates][0]! : null;
     if (!target && /^(?:说明|效果|用途|操作|获取方式|获取|玩法|描述)$/.test(key)
       && sentences.has(trimSentence(value))) continue;
-    rows.push({ label, value, key, target, seller, group, order: orderInGroup(key, group) });
+    const series = !!sellers && /^(?:商店货源|单独分解|可选原料) [1-9]\d*$/.test(key);
+    const title = series ? label.replace(/ \d+$/, "") : label;
+    const options = series && !target && key.startsWith("可选原料 ") ? value.split(" · ") : [value];
+    for (const option of options) {
+      rows.push({ label: title, value: option, key, target, seller, group, series, order: orderInGroup(key, group) });
+    }
   }
   return rows;
 }
@@ -202,8 +220,11 @@ function repeatsReforgedFacts(summary: string, facts: ModItemFact[]): boolean {
 
 function renderList(rows: FactRow[]): HTMLDListElement {
   const list = makeElement("dl", "mod-facts");
-  for (const { label, key, value, target, seller, group } of rows) {
-    const row = makeElement("div");
+  for (const { label, key, value, target, seller, location, series, group } of rows) {
+    const last = list.lastElementChild;
+    const repeat = series && last?.classList.contains("mod-fact--series") && last.firstChild?.textContent === label ? last : null;
+    const row = repeat ?? makeElement("div");
+    if (series) row.classList.add("mod-fact--series");
     if (value.length > (isEn() ? 30 : 16) || value.includes("\n")
       || label.length > (isEn() ? 18 : 8) || /攻击力|^基础|^防御强度/.test(key)) {
       row.classList.add("mod-fact--long");
@@ -211,7 +232,10 @@ function renderList(rows: FactRow[]): HTMLDListElement {
     if (group === "route") row.classList.add("mod-fact--route");
     if (REQUIREMENT.has(key) || COST.has(key)) row.classList.add("mod-fact--requirement");
     if (group === "version") row.classList.add("mod-fact--version");
-    const term = makeElement("dt", undefined, label);
+    if (!repeat) {
+      row.append(makeElement("dt", undefined, label));
+      list.append(row);
+    }
     const description = makeElement("dd");
     if (seller) {
       const name = t(seller.name_zh, seller.name_en);
@@ -222,8 +246,8 @@ function renderList(rows: FactRow[]): HTMLDListElement {
       const anchor = textLink(entryHash(target), value, "text-link mod-fact__target");
       description.append(anchor);
     } else description.textContent = value;
-    row.append(term, description);
-    list.append(row);
+    if (location) description.append(makeElement("p", "mod-fact__place", location));
+    row.append(description);
   }
   return list;
 }
@@ -252,12 +276,14 @@ function reforgedCostNote(links: GuideLink[], allowExternal = true): HTMLElement
 
 function factList(
   facts: ModItemFact[] | undefined, links: GuideLink[], summary: string, detail: EntryDetailResponse, dataset: string,
+  shownSellers: Set<GuideLink>, citations: HTMLElement,
 ): HTMLElement | null {
   if (!Array.isArray(facts)) return null;
   const kind = detail.entry.entity_type;
   const sellers = dataset === "reforged-guide" ? sellerLinks(detail, dataset, links) : undefined;
-  const rows = collectRows(facts, links, summary, sellers);
+  const rows = collectRows(facts, links, summary, dataset === "erte-guide" ? citations.textContent : "", sellers);
   if (!rows.length) return null;
+  for (const row of rows) if (row.seller) shownSellers.add(row.seller);
   const groups: { group: SectionGroup; members: FactRow[] }[] = [];
   for (const group of GROUPS) {
     const members = rows.filter(row => row.group === group).sort((a, b) => a.order - b.order);
@@ -315,6 +341,9 @@ function factList(
     panel.append(section);
   }
   if (total >= 7) panel.classList.add("mod-fact-book--wide");
+  if (links.length && links.length === shownSellers.size) {
+    (panel.querySelector(".mod-fact--route:has(.mod-fact__target) dt") ?? panel).id = "section-guide-links";
+  }
   return panel;
 }
 
@@ -379,6 +408,7 @@ export function guideProfile(detail: EntryDetailResponse, dataset: string, iconS
   intro: HTMLParagraphElement | null;
   overview: HTMLElement;
   excerpt: HTMLElement;
+  shownSellers: Set<GuideLink>;
 } {
   const overview = makeElement("section", "detail-section guide-profile");
   overview.dataset.sectionKind = "overview";
@@ -408,9 +438,6 @@ export function guideProfile(detail: EntryDetailResponse, dataset: string, iconS
   const visibleFacts = Array.isArray(item?.facts) ? item.facts.filter(row => !shown.has(clean(row?.label_zh))
     && !(recipe && row?.label_zh === "制作配方"
       && row.value_zh === recipe.evidence_zh && row.value_en === recipe.evidence_en)) : undefined;
-  const facts = factList(visibleFacts, links, summary, detail, dataset);
-  const fp = guideFp(detail, dataset);
-  if (fp) facts?.querySelector(".mod-fact__fp-note")?.after(fp);
   const sources = Array.isArray(item?.sources) ? item.sources.filter(keepReference) : [];
   // New collections concatenate the summary, link evidence and index terms for retrieval.
   // Expose only the verified quotes from that generated field.
@@ -425,6 +452,13 @@ export function guideProfile(detail: EntryDetailResponse, dataset: string, iconS
     original.lang = isEn() ? "en" : "zh-CN";
   }
   const separateExcerpt = summary && original && original.textContent && summary !== original.textContent;
+  const citations = makeElement("div");
+  appendGuideSources(citations, separateExcerpt ? sources : [...sources, ...references],
+    detail.image && !iconShown ? item?.image_url : null);
+  const shownSellers = new Set<GuideLink>();
+  const facts = factList(visibleFacts, links, summary, detail, dataset, shownSellers, citations);
+  const fp = guideFp(detail, dataset);
+  if (fp) facts?.querySelector(".mod-fact__fp-note")?.after(fp);
   let intro: HTMLParagraphElement | null = null;
   const tableOnly = dataset === "reforged-guide" && facts && item && repeatsReforgedFacts(summary, item.facts);
   if (summary && !tableOnly) {
@@ -443,8 +477,7 @@ export function guideProfile(detail: EntryDetailResponse, dataset: string, iconS
   if (outfit) overview.append(outfit);
   if (stock) overview.append(stock.element);
   if (facts) overview.append(facts);
-  appendGuideSources(overview, separateExcerpt ? sources : [...sources, ...references],
-    detail.image && !iconShown ? item?.image_url : null);
+  overview.append(...citations.children);
 
   // Existing links cite the exact guide excerpt, not the newer player summary.
   let excerpt: HTMLElement = overview;
@@ -459,5 +492,5 @@ export function guideProfile(detail: EntryDetailResponse, dataset: string, iconS
   excerpt.classList.add("guide-excerpt");
   excerpt.id = GUIDE_EXCERPT_ANCHOR;
   decorateGuideInputs(overview, intro, dataset);
-  return { intro, overview, excerpt };
+  return { intro, overview, excerpt, shownSellers };
 }

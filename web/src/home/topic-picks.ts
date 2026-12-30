@@ -1,5 +1,5 @@
 import type { Collection } from "../api/wiki-topics";
-import { button, element } from "../dom";
+import { button, element, statusElement } from "../dom";
 import { t } from "../i18n";
 import { playstyle, playstyles } from "../topics/playstyles";
 import "./topic-picks.css";
@@ -44,8 +44,7 @@ export function topicPicks(
   select.setAttribute("aria-label", t("按玩法浏览专题", "Browse topics by playstyle"));
   for (const item of groups) select.add(new Option(item.title, item.id, false, item === group));
   const pager = element("div", "topic-picks__pages");
-  const position = element("span");
-  position.setAttribute("role", "status");
+  const position = statusElement("span");
   function step(delta: number, label: string) {
     const control = button(delta < 0 ? "‹" : "›", () => {
       if (!active() || pages() <= 1) return;

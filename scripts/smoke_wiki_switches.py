@@ -11,6 +11,7 @@ from collections import Counter
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -75,6 +76,24 @@ def destination(books: dict[str, dict], source: str, target: str, detail: dict) 
             or links[0].get("version") != books[guide]["release"]["release"]):
         raise Unverified("ambiguous_or_stale_replacement")
     return links[0]["entity_id"]
+
+
+def base_citation(source: str, target: str, detail: dict) -> tuple[str, str] | None:
+    """A Mod can cite an original article without establishing a replacement."""
+    if source not in GAMES[1:] or target != BASE:
+        return None
+    sections = [row for row in detail.get("sections") or [] if row.get("kind") == "dataset_diff"]
+    if len(sections) != 1 or sections[0].get("availability") not in {"available", "partial"}:
+        return None
+    data = sections[0].get("data") or {}
+    article = data.get("paired_entity_id")
+    label = data.get("paired_name_zh")
+    if (data.get("dataset_id") != source or data.get("paired_dataset_id") != BASE
+            or data.get("status") not in {"modified", "unchanged", "partial"}
+            or not isinstance(article, str) or not re.fullmatch(r"er:[a-z_]+:[0-9]+", article)
+            or not all(isinstance(name, str) and name.strip() for name in (label, data.get("paired_name_en")))):
+        return None
+    return article, label
 
 
 def catalog(p: smoke.Probe, owner: str) -> Locator:
@@ -165,18 +184,32 @@ def switch(p: smoke.Probe, books: dict, detail: dict, source: str, target: str, 
     p.check(sum(n for path, n in p.requests.items() if path.endswith("/detail")) == before, "premature_detail")
     candidate = page.locator(".entry-switch__candidate")
     status = page.locator(".entry-switch__status")
+    citation = base_citation(source, target, detail)
     if match:
         p.step = "explicit_replacement"
         expect(status).to_contain_text("存在替换关系")
         expect(candidate).to_have_count(1)
+        replacement = next(row for row in detail["replacements"] if row["dataset"] == target)
+        direction = "替换为" if source == BASE else "原版物品"
+        expect(candidate).to_have_text(f"{direction} · {replacement['name']}")
+        expect(page.locator(".entry-switch__reading button")).to_have_text(f"并读「{replacement['name']}」")
         path = f"{prefix(target)}/v1/entries/{match}/detail"
         reads = p.requests[path]
         activate(p, candidate)
         p.check_detail(match, target)
         p.check(p.requests[path] == reads + 1, "replacement_detail_count")
     else:
-        expect(status).to_contain_text("暂无可靠的对应词条")
-        expect(candidate).to_have_count(0)
+        expect(page.locator(".entry-switch__reading button")).to_have_text("留在原文并排查阅")
+        if citation:
+            p.step = "citation_only"
+            expect(status).to_have_text("本篇引用了以下原版词条，尚未确认同物。")
+            expect(candidate).to_have_count(1)
+            expect(candidate).to_have_text(f"查看原版引用 · {citation[1]}")
+        else:
+            expect(status).to_have_text("图鉴暂无已核实的替换记录，已保留原文。" if target in GUIDES
+                                        else "暂无可靠的对应词条，已保留当前阅读位置。")
+            expect(candidate).to_have_count(0)
+        expect(page.locator(".entry-switch__candidate", has_text="替换为")).to_have_count(0)
         p.step = "browse_target"
         activate(p, browse)
         catalog(p, target)

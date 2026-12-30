@@ -1,6 +1,8 @@
 import { attributes, type Attribute } from "./api/weapon-matrix";
-import { button, element } from "./dom";
+import { button, element, statusElement } from "./dom";
 import { mechanicLabel } from "./entry-detail/entry-summary";
+import { validScore } from "./entry-detail/workshop-attack";
+import { validPlanPoints } from "./entry-detail/workshop-plans";
 import { readPlayerStats, type PlayerStats } from "./player-stats";
 import "./loadout-attributes.css";
 
@@ -10,26 +12,13 @@ export interface AttributeEffects {
   pending?: boolean;
 }
 
-function validBase(value?: number) {
-  return value !== undefined && Number.isSafeInteger(value) && value >= 1 && value <= 99;
-}
-
 export function trialPoints(points: PlayerStats): PlayerStats | undefined {
-  if (!points || typeof points !== "object" || Array.isArray(points)) return;
-  const copy: PlayerStats = {};
-  for (const key of attributes) {
-    if (!Object.hasOwn(points, key)) continue;
-    const value = points[key];
-    if (!validBase(value)) return;
-    copy[key] = value;
-  }
-  const count = Object.keys(copy).length;
-  if (count && count === Object.keys(points).length) return copy;
+  if (validPlanPoints(points)) return { ...points };
 }
 
 export function equippedAttribute(key: Attribute, player: PlayerStats | null, effects?: AttributeEffects) {
   const raw = player?.[key];
-  const base = validBase(raw) ? raw : undefined;
+  const base = validScore(raw) ? raw : undefined;
   const delta = effects?.attributes[key];
   const invalid = delta !== undefined && !Number.isSafeInteger(delta);
   const bonus = invalid || effects?.pending ? undefined : delta ?? 0;
@@ -49,7 +38,12 @@ export function signedBonus(bonus: number) {
   return (bonus > 0 ? "+" : "") + bonus;
 }
 
-export function loadoutAttributes(changed: () => void, active: () => boolean) {
+export interface AttributeDraft {
+  source: "trial" | "draft";
+  fields: string[];
+}
+
+export function loadoutAttributes(changed: () => void, active: () => boolean, initial?: AttributeDraft) {
   const editor = element("div", "loadout-attributes");
   const bar = element("div", "loadout-attributes__header");
   const fields = element("div", "loadout-attributes__fields");
@@ -61,19 +55,19 @@ export function loadoutAttributes(changed: () => void, active: () => boolean) {
   }, "text-link");
   const caption = element("span", "muted");
   bar.append(caption, reset);
-  const warning = element("p", "muted");
-  warning.setAttribute("role", "status");
+  const warning = statusElement("p", "muted");
   editor.append(bar, fields, warning);
 
-  let source: "workshop" | "trial" | "draft" = "workshop";
+  let source: "workshop" | "trial" | "draft" = initial?.source ?? "workshop";
   let hasStored = false;
-  const inputs = attributes.map(key => {
+  const inputs = attributes.map((key, index) => {
     const name = mechanicLabel(key) ?? key;
     const label = element("label", undefined, name);
     const input = element("input");
     input.autocomplete = "off";
     input.inputMode = "numeric";
     input.placeholder = "—";
+    input.value = initial?.fields[index] ?? "";
     input.setAttribute("aria-label", "基础" + name);
     input.oninput = () => {
       if (!active()) return;
@@ -90,7 +84,7 @@ export function loadoutAttributes(changed: () => void, active: () => boolean) {
     let updated = false;
     for (const { key, input } of inputs) {
       const value = points?.[key];
-      const text = validBase(value) ? String(value) : "";
+      const text = validScore(value) ? String(value) : "";
       if (input.value === text) continue;
       input.value = text;
       updated = true;
@@ -101,7 +95,7 @@ export function loadoutAttributes(changed: () => void, active: () => boolean) {
   function reload(force = false) {
     if (!active()) return false;
     const stored = readPlayerStats();
-    hasStored = attributes.some(key => validBase(stored?.[key]));
+    hasStored = attributes.some(key => validScore(stored?.[key]));
     if (source !== "workshop" && !force) return false;
     source = "workshop";
     return fill(stored);
@@ -127,7 +121,8 @@ export function loadoutAttributes(changed: () => void, active: () => boolean) {
     const points: PlayerStats = {};
     for (const { key, input } of inputs) {
       const text = input.value.trim();
-      if (/^\d+$/.test(text) && validBase(Number(text))) points[key] = Number(text);
+      const value = Number(text);
+      if (/^\d+$/.test(text) && validScore(value)) points[key] = value;
     }
     return Object.keys(points).length ? points : null;
   }
@@ -156,5 +151,13 @@ export function loadoutAttributes(changed: () => void, active: () => boolean) {
       : capped ? "各项属性最高按 99 点计算。" : "";
     warning.hidden = !warning.textContent;
   }
-  return { editor, read, reload, update, previewStats, dispose, get fromTrial() { return source === "trial"; } };
+  return {
+    editor, read, reload, update, previewStats, dispose,
+    get fromTrial() { return source === "trial"; },
+    get draft(): AttributeDraft | undefined {
+      if (source !== "workshop" && inputs.every(({ input }) => input.value.length < 256)) {
+        return { source, fields: inputs.map(({ input }) => input.value) };
+      }
+    },
+  };
 }

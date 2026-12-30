@@ -11,6 +11,7 @@ import { entryHash } from "../router";
 import { growthChart, matrixCells } from "./matrix-table";
 import { mountEntryDetailPage } from "./page";
 import { mountWeaponMatrix } from "./weapon-matrix";
+import { workshopAffinities } from "./workshop-affinities";
 
 const id = "er:weapon:1";
 function zeros(fields: readonly string[]) {
@@ -264,6 +265,98 @@ function chooseMeasure(root: Element, value: string) {
 }
 
 describe("single-stat affinity comparisons", () => {
+  it("同级质变换档时保留对照位置，核实前禁用旧选项，读取失败后能用键盘重试", async () => {
+    const previousVisit = { url: location.href, state: history.state };
+    onTestFinished(() => history.replaceState(previousVisit.state, "", previousVisit.url));
+    history.replaceState({}, "", entryHash(id));
+    const data = matrix();
+    data.equipment_type = "weapon";
+    data.upgrade_levels = [0];
+    data.rows = data.rows.filter(row => !row.upgrade_level);
+    const reply = {
+      matrix: data,
+      options: data.rows.map(({ affinity, fact_id }) => ({
+        affinity, fact_id, source_revision: "current", media: [], ashes: null, attack_scaling: null,
+      })),
+    };
+    const host = document.createElement("section");
+    document.body.append(host);
+    const api = new ApiClient();
+    const read = vi.spyOn(api, "affinityOptions").mockResolvedValue(reply);
+    const select = vi.fn();
+    const views = panelHistory(document.body, "eldenring", data.build_id, id, history, location);
+    const attach = () => workshopAffinities(host, api, data.build_id, data.affinities, controller.signal, select, undefined, views);
+    const update = attach();
+    const current = (index: number) => ({
+      config: { id, level: 0, affinity: data.rows[index]!.affinity },
+      stat: { ...stat, ...data.rows[index]! }, points: null, revision: "current",
+    });
+    update(current(0));
+    const panel = host.querySelector("details")!;
+    const summary = panel.querySelector("summary")!;
+    panel.open = true;
+    await vi.waitFor(() => expect(host.querySelector("button")?.textContent).toBe("厚重"));
+    const previous = host.querySelector("button")!;
+    previous.focus();
+    previous.click();
+    expect(select).toHaveBeenCalledWith("heavy");
+    update(null);
+    expect(panel.hidden).toBe(false);
+    expect(panel.open).toBe(true);
+    expect(document.activeElement).toBe(summary);
+    expect(previous.isConnected).toBe(true);
+    expect(panel.querySelector<HTMLElement>(":scope > div")!.inert).toBe(true);
+    previous.click();
+    expect(select).toHaveBeenCalledOnce();
+    read.mockRejectedValueOnce(new Error("offline"));
+    update(current(1));
+    expect(previous.isConnected).toBe(true);
+    await vi.waitFor(() => expect(host.querySelector("button")?.textContent).toBe("重试"));
+    const retry = host.querySelector("button")!;
+    retry.focus();
+    retry.click();
+    await vi.waitFor(() => expect(host.querySelector("button")?.textContent).toBe("普通"));
+    expect(document.activeElement).toBe(summary);
+    expect(panel.querySelector<HTMLElement>(":scope > div")!.inert).toBe(false);
+    expect(panel.querySelector("strong")?.textContent).toBe("厚重（当前）");
+    expect(views.read("workshopAffinities")).toBe(true);
+    const attempted = host.querySelector("button")!;
+    attempted.focus();
+    attempted.click();
+    expect(select).toHaveBeenLastCalledWith("standard");
+    update(null);
+    update(current(1));
+    await vi.waitFor(() => expect(host.querySelector("button")).not.toBe(attempted));
+    const restored = host.querySelector("button")!;
+    expect(restored.textContent).toBe("普通");
+    expect(document.activeElement).toBe(restored);
+    restored.click();
+    update(null);
+    update(current(0));
+    await vi.waitFor(() => expect(panel.querySelector("strong")?.textContent).toBe("普通（当前）"));
+    expect(document.activeElement).toBe(panel.querySelector("strong"));
+    expect(panel.querySelector("strong")!.tabIndex).toBe(-1);
+    const outside = document.createElement("button");
+    host.append(outside);
+    panel.querySelector("button")!.click();
+    update(null);
+    outside.focus();
+    update(current(1));
+    await vi.waitFor(() => expect(panel.querySelector("strong")?.textContent).toBe("厚重（当前）"));
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
+    update();
+    expect(panel.hidden).toBe(true);
+    expect(host.querySelector("button")).toBeNull();
+    panel.remove();
+    attach()(current(1));
+    const reopened = host.querySelector("details")!;
+    expect(reopened.open).toBe(true);
+    await vi.waitFor(() => expect(reopened.querySelector("strong")?.textContent).toBe("厚重（当前）"));
+    reopened.open = false;
+    await vi.waitFor(() => expect(views.read("workshopAffinities")).toBe(false));
+  });
+
   it("distinguishes fire affinities and omits a second copy of the value relative to zero", async () => {
     const data = matrix();
     for (const [key, fire, strength, faith] of [["fire", 163.856, .34, 0], ["flame_art", 186.466, .16, .34]] as const) {
@@ -826,7 +919,10 @@ describe("weapon matrices", () => {
     fetcher.mockRejectedValueOnce(new Error("offline"));
     section.querySelector("details")!.open = true;
     await vi.waitFor(() => expect(section.querySelector(".weapon-matrix__status button")).toBeTruthy());
-    section.querySelector<HTMLButtonElement>(".weapon-matrix__status button")!.click();
+    const retry = section.querySelector<HTMLButtonElement>(".weapon-matrix__status button")!;
+    retry.focus();
+    retry.click();
+    expect(document.activeElement).toBe(section.querySelector(".weapon-matrix > summary"));
     controller.abort();
     await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
     expect(section.querySelector("table")).toBeNull();

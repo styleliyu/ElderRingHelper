@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { ApiClient } from "../api/client";
+import { ApiClient, ApiClientError } from "../api/client";
 import type { GraceReference, MapRoutes, RouteClue } from "../api/map-routes";
 import { setLocale } from "../i18n";
 import { testMap } from "../map/atlas-fixture.test-support";
@@ -57,6 +57,131 @@ function acquisitionCards(records: unknown[]) {
 function routePage(...items: RouteClue[]): MapRoutes {
   return { ...empty, availability: "available", total: items.length, article_total: 1, items };
 }
+
+function mapHash(control?: HTMLElement) {
+  expect(control).toBeInstanceOf(HTMLAnchorElement);
+  return (control as HTMLAnchorElement).hash;
+}
+
+it.each([true, false])("retries the first map request in place without overriding the player's focus (%s)", async keepFocus => {
+  const { api, routes, controller } = setup();
+  const section = acquisitionCards([record]);
+  document.body.append(section);
+  const card = section.querySelector(".acquisition-card")!;
+  const clue = section.querySelector("details")!;
+  clue.open = true;
+  routes.mockRejectedValueOnce(new ApiClientError("offline", "network"))
+    .mockRejectedValueOnce(new ApiClientError("maintenance", "http", 503))
+    .mockResolvedValueOnce(routePage(pickup));
+  const retry = await acquisitionMapLink(api, build, item, false, section, controller.signal);
+  expect(retry).toBeInstanceOf(HTMLButtonElement);
+  section.prepend(retry!);
+  expect(retry!.textContent).toBe("重试地点");
+  expect(retry!.title).toBe("重试地点线索");
+  retry!.focus();
+  retry!.click();
+  retry!.click();
+  expect(routes).toHaveBeenCalledTimes(2);
+  expect(retry!.getAttribute("aria-busy")).toBe("true");
+  await vi.waitFor(() => expect(retry!.hasAttribute("aria-busy")).toBe(false));
+  expect(retry!.textContent).toBe("重试地点");
+  expect(retry!.title).toBe("重试地点线索");
+  expect(document.activeElement).toBe(retry);
+  retry!.click();
+  const summary = clue.querySelector("summary")!;
+  if (!keepFocus) summary.focus();
+  await vi.waitFor(() => expect(section.querySelector(".acquisition-map-link")).not.toBeNull());
+  const link = section.querySelector<HTMLAnchorElement>(".acquisition-map-link")!;
+  expect(mapHash(link)).toContain("entity_id=");
+  expect(link.textContent).toBe("地点线索");
+  expect(link.title).toBe("按地点查看线索");
+  expect(document.activeElement).toBe(keepFocus ? link : summary);
+  expect(retry!.isConnected).toBe(false);
+  expect(routes).toHaveBeenCalledTimes(3);
+  expect(section.querySelector(".acquisition-card")).toBe(card);
+  expect(clue.open).toBe(true);
+  expect(card.textContent).toContain("西门遗迹附近");
+  controller.abort();
+  section.remove();
+});
+
+it("preserves the retry destination in a narrow English toolbar", async () => {
+  setLocale("en", false);
+  const { api, routes, controller } = setup();
+  const section = acquisitionCards([record]);
+  document.body.append(section);
+  routes.mockRejectedValueOnce(new ApiClientError("offline", "network")).mockResolvedValueOnce(routePage(pickup));
+  const retry = await acquisitionMapLink(api, build, item, false, section, controller.signal);
+  expect(retry).toBeInstanceOf(HTMLButtonElement);
+  expect(retry?.textContent).toBe("Retry");
+  expect(retry?.title).toBe("Retry locations");
+  section.prepend(retry!);
+  retry!.focus();
+  retry!.click();
+  expect(retry?.textContent).toBe("Retrying");
+  expect(retry?.getAttribute("aria-busy")).toBe("true");
+  await vi.waitFor(() => expect(retry!.isConnected).toBe(false));
+  expect(document.activeElement?.textContent).toBe("Locations");
+  controller.abort();
+  section.remove();
+});
+
+it("offers no retry for a denied request, cancelled read or a new library", async () => {
+  for (const reason of ["denied", "cancel", "switch"]) {
+    const { api, open, routes, controller } = setup();
+    routes.mockImplementationOnce(async () => {
+      if (reason === "denied") throw new ApiClientError("denied", "http", 403);
+      if (reason === "cancel") controller.abort();
+      else api.setDataset("convergence");
+      throw new ApiClientError("cancelled", "timeout");
+    });
+    expect(await open()).toBeUndefined();
+    expect(routes).toHaveBeenCalledOnce();
+  }
+});
+
+it("removes the map retry action on an empty result without inventing a link", async () => {
+  const { api, routes, controller } = setup();
+  const section = acquisitionCards([record]);
+  document.body.append(section);
+  const card = section.querySelector(".acquisition-card");
+  routes.mockRejectedValueOnce(new ApiClientError("slow", "timeout"));
+  const retry = await acquisitionMapLink(api, build, item, false, section, controller.signal);
+  expect(retry).toBeInstanceOf(HTMLButtonElement);
+  section.prepend(retry!);
+  retry!.click();
+  await vi.waitFor(() => expect(retry!.isConnected).toBe(false));
+  expect(section.querySelector(".acquisition-map-link, .acquisition-map-retry")).toBeNull();
+  expect(section.querySelector(".acquisition-card")).toBe(card);
+  controller.abort();
+  section.remove();
+});
+
+it("stops paging when access changes while keeping the previously verified source", async () => {
+  const { api, routes, controller } = setup();
+  const section = acquisitionCards([record, { ...record, acquisition_id: "er-ap:13:25:" + item }]);
+  document.body.append(section);
+  const details = section.querySelectorAll("details")[1]!;
+  details.open = true;
+  routes.mockResolvedValueOnce({ ...routePage(pickup), total: 2, next_cursor: "next" })
+    .mockRejectedValueOnce(new ApiClientError("slow", "http", 429))
+    .mockRejectedValueOnce(new ApiClientError("denied", "http", 403));
+  const jump = await acquisitionMapLink(api, build, item, false, section, controller.signal);
+  section.prepend(jump!);
+  const action = () => section.querySelector<HTMLButtonElement>(".acquisition-map-retry");
+  await vi.waitFor(() => expect(action()).not.toBeNull());
+  action()!.focus();
+  action()!.click();
+  await vi.waitFor(() => expect(action()).toBeNull());
+  expect(document.activeElement).toBe(jump);
+  details.dispatchEvent(new Event("toggle"));
+  expect(routes).toHaveBeenCalledTimes(3);
+  expect(section.querySelector(".acquisition-location-links a")?.getAttribute("href")).toContain(pickup.route_id);
+  expect(details.open).toBe(true);
+  expect(details.querySelector(".acquisition-location-links")).toBeNull();
+  controller.abort();
+  section.remove();
+});
 
 const place: RouteClue = {
   ...pickup, acquisition_id: null, member_id: null, source_kind: "place_link", evidence_scope: "article",
@@ -118,14 +243,227 @@ it("uses the existing route translation on the matching card without replacing i
   const { api, routes, world, controller } = setup();
   const section = acquisitionCards([record]);
   const line = section.querySelector(".acquisition-card > p")!;
+  const details = section.querySelector<HTMLDetailsElement>(".acquisition-details")!;
+  details.open = true;
   expect(line.textContent).toBe("测试区 · Gate - West 附近");
   routes.mockResolvedValueOnce(routePage(pickup));
   await acquisitionMapLink(api, build, item, false, section, controller.signal);
   expect(line.textContent).toBe("测试区 · 西门遗迹附近");
   expect(section.querySelector(".acquisition-original p")?.textContent).toBe("Test · near Gate - West");
   expect(section.querySelector(".acquisition-location-links a")?.getAttribute("href")).toBe("#/map?grace_id=" + grace.id);
+  expect(section.querySelectorAll(".acquisition-card > details")).toHaveLength(1);
+  expect(details.querySelector(".acquisition-location-links")).toBeTruthy();
+  expect(details.open).toBe(true);
   expect(routes).toHaveBeenCalledTimes(1);
   expect(world).not.toHaveBeenCalled();
+  controller.abort();
+});
+
+it.each(["Gate - West (Gate - West)", "Gate - West (Other area)"])(
+  "uses a single place name only for the exact same area and grace (%s)", async name_en => {
+    const { api, routes, controller } = setup();
+    const section = acquisitionCards([{ ...record, region_zh: grace.name }]);
+    routes.mockResolvedValueOnce(routePage({ ...pickup, region_zh: grace.name, grace_refs: [{ ...grace, name_en }] }));
+    await acquisitionMapLink(api, build, item, false, section, controller.signal);
+    expect(section.querySelector(".acquisition-card > p")?.textContent).toBe(
+      name_en.includes("Other area") ? "西门遗迹 · Gate - West 附近" : "西门遗迹附近",
+    );
+    expect(section.querySelector(".acquisition-original p")?.textContent).toBe("Test · near Gate - West");
+    controller.abort();
+  },
+);
+
+it("retains the item's wider region when the landmark repeats its name in English", async () => {
+  const { api, routes, controller } = setup();
+  const section = acquisitionCards([record]);
+  routes.mockResolvedValueOnce(routePage({ ...pickup, grace_refs: [{ ...grace, name_en: "Gate - West (Gate - West)" }] }));
+  await acquisitionMapLink(api, build, item, false, section, controller.signal);
+  expect(section.querySelector(".acquisition-card > p")?.textContent).toBe("测试区 · 西门遗迹附近");
+  controller.abort();
+});
+
+it.each(["Test", "Test Peninsula", "Test, Royal Capital", "Capital, Test"])(
+  "uses a disambiguated Site of Grace only with matching names and area (%s)", async area => {
+    const { api, routes, controller } = setup();
+    const site = { ...grace, name: "西门遗迹（测试区）", name_en: `Gate - West (${area})` };
+    const row = { ...pickup, location: "near Gate - West (3)", location_zh: "西门遗迹附近（第 3 处）", grace_refs: [site] };
+    const section = acquisitionCards([{ ...record, location: record.location + " (3)" }]);
+    routes.mockResolvedValueOnce(routePage(row));
+    await acquisitionMapLink(api, build, item, false, section, controller.signal);
+    expect(section.querySelector(".acquisition-card > p")?.textContent).toBe("测试区 · 西门遗迹附近（第 3 处）");
+    expect(section.querySelector(".acquisition-original p")?.textContent).toBe("Test · near Gate - West (3)");
+    expect(section.querySelector(".acquisition-location-links a")?.textContent).toContain("西门遗迹（测试区）");
+    expect(routes).toHaveBeenCalledTimes(1);
+    controller.abort();
+  },
+);
+
+it.each(["derived", "unconfirmed", "missing"] as const)(
+  "requires a trustworthy matching area when the original has no Chinese region (%s)", async region_status => {
+    const { api, routes, controller } = setup();
+    const site = { ...grace, name: "西门遗迹（测试区）", name_en: "Gate - West (Capital, Test)" };
+    const section = acquisitionCards([{ ...record, region_zh: null }]);
+    routes.mockResolvedValueOnce(routePage({ ...pickup, region_status, grace_refs: [site] }));
+    await acquisitionMapLink(api, build, item, false, section, controller.signal);
+    expect(section.querySelector(".acquisition-card > p")?.textContent).toBe(
+      region_status === "derived" ? "测试区 · 西门遗迹附近" : "Test · Gate - West 附近",
+    );
+    expect(section.querySelector(".acquisition-original p")?.textContent).toBe("Test · near Gate - West");
+    controller.abort();
+  },
+);
+
+it("rejects qualifiers for a different area, marker, language or ordinal", async () => {
+  const { api, routes, controller } = setup();
+  const site = { ...grace, name: "西门遗迹（测试区）", name_en: "Gate - West (Test, Royal Capital)" };
+  const section = acquisitionCards([record]);
+  for (const change of [
+    { region: "Other" }, { region_zh: "另一区" }, { location_zh: "西门遗迹附近（第 1 处）" },
+    { grace_refs: [{ ...site, name: "西门遗迹（另一区）" }] },
+    { grace_refs: [{ ...site, name_en: "Gate - West (Other)" }] },
+    { grace_refs: [{ ...site, name_en: "Gate - West (Testing)" }] },
+    { grace_refs: [{ ...site, name_en: "Gate - North (Test)" }] },
+  ]) {
+    const card = acquisitionCards([record]);
+    routes.mockResolvedValueOnce(routePage({ ...pickup, grace_refs: [site], ...change }));
+    await acquisitionMapLink(api, build, item, false, card, controller.signal);
+    expect(card.querySelector(".acquisition-card > p")?.textContent).toBe(section.querySelector(".acquisition-card > p")?.textContent);
+  }
+  controller.abort();
+});
+
+it("keeps earlier clues interactive and resumes a failed map page once at the same cursor", async () => {
+  const { api, routes, controller } = setup();
+  const last = { ...pickup, route_id: "3".repeat(64), acquisition_id: "er-ap:13:25:" + item };
+  const section = acquisitionCards([record, { ...record, acquisition_id: last.acquisition_id }]);
+  section.querySelectorAll("details")[1]!.open = true;
+  document.body.append(section);
+  let finish!: (data: MapRoutes) => void;
+  routes.mockResolvedValueOnce({ ...routePage(pickup), total: 3, next_cursor: "page2" })
+    .mockResolvedValueOnce({ ...routePage(place), total: 3, next_cursor: "page3" })
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockImplementationOnce(() => new Promise<MapRoutes>(resolve => { finish = resolve; }));
+  const jump = await acquisitionMapLink(api, build, item, false, section, controller.signal);
+  section.prepend(jump!);
+  const first = section.querySelector(".acquisition-card")!;
+  const details = first.querySelector("details")!;
+  details.open = true;
+  const link = first.querySelector(".acquisition-location-links a");
+  expect(link?.getAttribute("href")).toContain(pickup.route_id);
+  const retry = () => section.querySelector<HTMLButtonElement>(".acquisition-map-retry");
+  await vi.waitFor(() => expect(retry()?.textContent).toContain("重试"));
+  retry()!.focus();
+  retry()!.click();
+  retry()!.click();
+  expect(retry()?.getAttribute("aria-busy")).toBe("true");
+  expect(routes.mock.calls.map(([, q]) => q.get("cursor"))).toEqual([null, "page2", "page3", "page3"]);
+  for (const [, query, signal] of routes.mock.calls) {
+    expect(query.get("entity_id")).toBe(item);
+    expect(query.get("limit")).toBe("50");
+    expect(signal).toBe(controller.signal);
+  }
+  finish({ ...routePage(last), total: 3 });
+  await vi.waitFor(() => expect(retry()).toBeNull());
+  expect(document.activeElement).toBe(jump);
+  expect(first.querySelector(".acquisition-location-links a")).toBe(link);
+  expect(details.open).toBe(true);
+  const links = [...section.querySelectorAll(".acquisition-location-links a")].map(a => a.getAttribute("href"));
+  expect(links).toEqual([pickup, last].flatMap(row => ["#/map?route_id=" + row.route_id, "#/map?grace_id=" + grace.id]));
+  expect(section.querySelectorAll(".acquisition-card > details")).toHaveLength(2);
+  controller.abort();
+  section.remove();
+});
+
+it.each(["build", "dataset", "cursor", "total", "abort"])("rejects a mismatched or interrupted map continuation (%s)", async reason => {
+  const { api, routes, controller } = setup();
+  const section = acquisitionCards([record]);
+  section.querySelector(".acquisition-card")!.classList.add("acquisition-card--target");
+  let finish!: (data: MapRoutes) => void;
+  routes.mockResolvedValueOnce({ ...routePage(place), total: 2, next_cursor: "later" })
+    .mockImplementationOnce(() => new Promise<MapRoutes>(resolve => { finish = resolve; }));
+  const jump = await acquisitionMapLink(api, build, item, false, section, controller.signal);
+  expect(mapHash(jump)).toContain("entity_id=");
+  const next = { ...routePage(pickup), total: 2 };
+  if (reason === "build") next.build_id = "other";
+  if (reason === "dataset") next.dataset_id = "convergence";
+  if (reason === "cursor") next.next_cursor = "later";
+  if (reason === "total") next.total = 1;
+  if (reason === "abort") controller.abort();
+  finish(next);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(section.querySelector(".acquisition-location-links")).toBeNull();
+  expect(section.querySelector(".acquisition-card > p")?.textContent).toBe("测试区 · Gate - West 附近");
+  if (reason === "abort") expect(section.querySelector(".acquisition-map-retry")).toBeNull();
+  else await vi.waitFor(() => expect(section.querySelector(".acquisition-map-retry")).toBeTruthy());
+  controller.abort();
+});
+
+it.each([false, true])("keeps a late-page retry reachable after filtering away its target (%s)", async filterAway => {
+  const { api, routes, controller } = setup();
+  const section = acquisitionCards([
+    ...Array.from({ length: 6 }, (_, i) => ({ acquisition_type: "chest", location: "Chest " + i })),
+    record,
+  ]);
+  document.body.append(section);
+  const card = revealAcquisition(section, record.acquisition_id)!;
+  card.classList.add("acquisition-card--target");
+  routes.mockResolvedValueOnce({ ...routePage(place), total: 2, next_cursor: "later" })
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce({ ...routePage(pickup), total: 2 });
+  const jump = await acquisitionMapLink(api, build, item, false, section, controller.signal);
+  section.prepend(jump!);
+  await vi.waitFor(() => expect(card.querySelector(".acquisition-map-retry")).toBeTruthy());
+  const retry = card.querySelector<HTMLButtonElement>(".acquisition-map-retry")!;
+  if (filterAway) {
+    const select = section.querySelector("select")!;
+    select.value = "chest";
+    select.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(retry.isConnected).toBe(true));
+    expect(card.isConnected).toBe(false);
+  }
+  retry.focus();
+  retry.click();
+  await vi.waitFor(() => expect(retry.isConnected).toBe(false));
+  expect(document.activeElement).toBe(filterAway ? jump : card.querySelector(".acquisition-details > summary"));
+  expect(revealAcquisition(section, record.acquisition_id)).toBe(card);
+  await vi.waitFor(() => expect(card.querySelector(".acquisition-location-links a")?.getAttribute("href")).toContain(pickup.route_id));
+  controller.abort();
+  section.remove();
+});
+
+it("withdraws an ambiguous location if a second page repeats the record with another route", async () => {
+  const { api, routes, controller } = setup();
+  const section = acquisitionCards([record, { ...record, acquisition_id: "er-ap:13:25:" + item }]);
+  section.querySelectorAll("details")[1]!.open = true;
+  routes.mockResolvedValueOnce({ ...routePage(pickup), total: 2, next_cursor: "later" })
+    .mockResolvedValueOnce({ ...routePage({ ...pickup, route_id: "4".repeat(64) }), total: 2 });
+  await acquisitionMapLink(api, build, item, false, section, controller.signal);
+  await vi.waitFor(() => expect(section.querySelector(".acquisition-location-links")).toBeNull());
+  expect(section.querySelector(".acquisition-card > p")?.textContent).toBe("测试区 · Gate - West 附近");
+  expect(section.querySelector(".acquisition-original p")?.textContent).toBe("Test · near Gate - West");
+  controller.abort();
+});
+
+it("requests later pages only for a revealed source and stops as soon as that record is present", async () => {
+  const { api, routes, controller } = setup();
+  const last = { ...pickup, route_id: "3".repeat(64), acquisition_id: "er-ap:13:25:" + item };
+  const section = acquisitionCards([record, { ...record, acquisition_id: last.acquisition_id }]);
+  const [first, second] = section.querySelectorAll("details");
+  routes.mockResolvedValueOnce({ ...routePage(place), total: 3, next_cursor: "second" })
+    .mockResolvedValueOnce({ ...routePage(pickup), total: 3, next_cursor: "third" })
+    .mockResolvedValueOnce({ ...routePage(last), total: 3 });
+  await acquisitionMapLink(api, build, item, false, section, controller.signal);
+  await Promise.resolve();
+  expect(routes).toHaveBeenCalledOnce();
+  first!.open = true;
+  await vi.waitFor(() => expect(first!.querySelector("a")?.getAttribute("href")).toContain(pickup.route_id));
+  expect(routes).toHaveBeenCalledTimes(2);
+  first!.open = false;
+  second!.open = true;
+  await vi.waitFor(() => expect(second!.querySelector("a")?.getAttribute("href")).toContain(last.route_id));
+  expect(routes.mock.calls.map(([, q]) => q.get("cursor"))).toEqual([null, "second", "third"]);
+  expect(section.querySelectorAll(".acquisition-location-links")).toHaveLength(2);
   controller.abort();
 });
 
@@ -208,18 +546,150 @@ it("does not inject a Chinese place after a switch to English", async () => {
   controller.abort();
 });
 
+it("uses a matching merchant translation and retains the uncertainty, ordinal and exact offer on a merged card", async () => {
+  const { api, routes, controller } = setup();
+  const offer = {
+    ...record, acquisition_type: "merchant", location: "Test :: Sword - from Nomadic Merchant (2)",
+    requirements: [{ currency: "runes", quantity: 200 }], game_version: "1.17",
+  };
+  const shop = {
+    ...offer, acquisition_id: "p10-shop:24:er:weapon:20", location: null, region: null, region_zh: null,
+  };
+  const merchant: RouteClue = {
+    ...pickup, method: "merchant", grace_refs: [], location: "from Nomadic Merchant (2)",
+    location_zh: "从流浪商人处获得（第 2 处）（具体商人待确认）",
+  };
+  for (const change of [
+    { region: "Elsewhere" }, { source_entity_id: "er:npc:1" }, { location: "from Isolated Merchant (2)" },
+    { location_zh: "从流浪商人处获得（第 1 处）（具体商人待确认）" }, { location_zh: "从流浪商人处获得（第 2 处）" },
+  ]) {
+    const section = acquisitionCards([offer, shop]);
+    const line = section.querySelector(".acquisition-card > p")!, before = line.textContent;
+    routes.mockResolvedValueOnce(routePage({ ...merchant, ...change }));
+    await acquisitionMapLink(api, build, item, false, section, controller.signal);
+    expect(line.textContent).toBe(before);
+  }
+  const section = acquisitionCards([offer, shop]);
+  const card = section.querySelector(".acquisition-card")!;
+  routes.mockResolvedValueOnce(routePage(merchant));
+  await acquisitionMapLink(api, build, item, false, section, controller.signal);
+  expect(section.querySelectorAll(".acquisition-card")).toHaveLength(1);
+  expect(card.querySelector(":scope > p")?.textContent).toBe("测试区 · " + merchant.location_zh);
+  expect(card.querySelector(".acquisition-price")?.textContent).toContain("200 卢恩");
+  expect(card.querySelector(".acquisition-original p")?.textContent).toBe("Test · from Nomadic Merchant (2)");
+  expect(revealAcquisition(section, shop.acquisition_id)).toBe(card);
+  controller.abort();
+});
+
+it.each([
+  ["from Moore or Thiollier", "从穆尔或休里耶处获得", true],
+  ["from Sorceress Sellen", "从魔法师瑟濂处获得", true],
+  ["from Sorcerer Rogier", "从魔法师罗杰尔处获得", false],
+] as const)("uses the corroborated seller wording for %s without granting a confirmed location", async (raw, zh, uncertain) => {
+  const { api, routes, controller } = setup();
+  const location = raw + (uncertain ? " (region unconfirmed)" : "");
+  const offer = { ...record, acquisition_type: "merchant", location: "Test :: Sword - " + location,
+    requirements: [{ currency: "runes", quantity: 500 }] };
+  const merchant: RouteClue = {
+    ...pickup, method: "merchant", grace_refs: [], location, region_status: uncertain ? "unconfirmed" : "derived",
+    location_zh: zh + (uncertain ? "（区域待确认）" : ""),
+  };
+  for (const change of [
+    { region: "Other" }, { source_entity_id: "er:npc:99" }, { location: "from Unrelated" },
+    { location_zh: "地点待确认" }, { location_zh: zh + "（第 2 处）" },
+  ]) {
+    const section = acquisitionCards([offer]);
+    const line = section.querySelector(".acquisition-card > p")!, before = line.textContent;
+    routes.mockResolvedValueOnce(routePage({ ...merchant, ...change }));
+    await acquisitionMapLink(api, build, item, false, section, controller.signal);
+    expect(line.textContent).toBe(before);
+  }
+  const section = acquisitionCards([offer]);
+  routes.mockResolvedValueOnce(routePage(merchant));
+  await acquisitionMapLink(api, build, item, false, section, controller.signal);
+  expect(section.querySelector(".acquisition-card > p")?.textContent).toBe((uncertain ? "测试区（区域待确认）" : "测试区") + " · " + zh);
+  expect(section.querySelector(".acquisition-price")?.textContent).toContain("500 卢恩");
+  expect(section.querySelector(".acquisition-original p")?.textContent).toBe("Test · " + raw);
+  controller.abort();
+});
+
+it("never attaches route or grace actions to ambiguous cards or a conflicting acquisition", async () => {
+  const { api, routes, controller } = setup();
+  const cases: [unknown[], MapRoutes][] = [
+    [[record, record], routePage(pickup, place)],
+    [[record], routePage(pickup, pickup)],
+    [[record], routePage({ ...pickup, method: "chest" }, place)],
+    [[record], routePage({ ...pickup, member_id: "er:weapon:21" }, place)],
+    [[record], routePage({ ...pickup, member_id: "er:weapon:21", entity_id: "er:weapon:21" }, place)],
+  ];
+  for (const [records, data] of cases) {
+    const section = acquisitionCards(records);
+    routes.mockResolvedValueOnce(data);
+    await acquisitionMapLink(api, build, item, false, section, controller.signal);
+    expect(section.querySelector(".acquisition-location-links")).toBeNull();
+  }
+  controller.abort();
+});
+
 it("links a same-edition landmark when the place has no structured items", async () => {
   const { open, world, routes, controller } = setup();
   const link = await open();
-  expect(link?.textContent).toBe("在地图上查看");
-  expect(link?.hash).toBe("#/map?place_id=er%3Aplace%3A10000");
+  expect(link?.textContent).toBe("地图定位");
+  expect(link?.title).toBe("在地图上查看");
+  expect(mapHash(link)).toBe("#/map?place_id=er%3Aplace%3A10000");
   expect(link?.classList.contains("acquisition-map-link")).toBe(true);
   expect(String(routes.mock.calls[0]![1])).toBe("place_id=er%3Aplace%3A10000&limit=1");
   expect(world.mock.calls.map(([endpoint, params, signal]) => [endpoint, Object.fromEntries(params), signal])).toEqual([
     ["basemap", {}, controller.signal], ["landmarks", { place_id: id, entity_type: "location" }, controller.signal],
   ]);
   setLocale("en", false);
-  expect((await open())?.textContent).toBe("View on map");
+  const translated = await open();
+  expect(translated?.textContent).toBe("View on map");
+  expect(translated?.title).toBe("View on map");
+});
+
+it.each(["basemap", "landmarks"])("retries a missing %s before linking an otherwise empty place", async endpoint => {
+  const { open, world, controller } = setup();
+  let attempts = 0;
+  world.mockImplementation(async key => {
+    if (key === endpoint && ++attempts < 3) throw new ApiClientError("unavailable", "http", 503);
+    return key === "basemap" ? testMap : sites(point);
+  });
+  const retry = await open();
+  expect(retry).toBeInstanceOf(HTMLButtonElement);
+  const nav = document.createElement("nav");
+  nav.append(retry!);
+  document.body.append(nav);
+  expect(retry!.textContent).toBe("重试地图");
+  retry!.focus();
+  retry!.click();
+  retry!.click();
+  expect(retry!.textContent).toBe("重试中…");
+  await vi.waitFor(() => expect(retry!.ariaBusy).toBeNull());
+  expect(attempts).toBe(2);
+  expect(retry!.textContent).toBe("重试地图");
+  expect(document.activeElement).toBe(retry);
+  retry!.click();
+  await vi.waitFor(() => expect(nav.querySelector("a")).not.toBeNull());
+  const link = nav.querySelector("a")!;
+  expect(link.hash).toBe("#/map?place_id=er%3Aplace%3A10000");
+  expect(link.textContent).toBe("地图定位");
+  expect(link.title).toBe("在地图上查看");
+  expect(document.activeElement).toBe(link);
+  expect(attempts).toBe(3);
+  controller.abort();
+  nav.remove();
+});
+
+it("hides denied landmarks and ignores delayed failures when the library changes", async () => {
+  const { api, open, world } = setup();
+  world.mockResolvedValueOnce(testMap).mockRejectedValueOnce(new ApiClientError("denied", "http", 403));
+  expect(await open()).toBeUndefined();
+  world.mockResolvedValueOnce(testMap).mockImplementationOnce(async () => {
+    api.setDataset("convergence");
+    throw new ApiClientError("offline", "network");
+  });
+  expect(await open()).toBeUndefined();
 });
 
 it("requires the requested place on an available sheet of the same library and edition", async () => {
@@ -277,9 +747,17 @@ it.each(["eldenring", "convergence", "the-hollow-throne"])("keeps %s item naviga
   };
   routes.mockResolvedValue({ ...empty, dataset_id: dataset, availability: "available", total: 1, article_total: 1,
     items: [row], methods: { [row.method]: 1 }, scopes: { unknown: 1 }, entity_types: { weapon: 1 } });
-  expect((await open())?.textContent).toBe(mod ? undefined : "此地的物品");
+  const location = await open();
+  expect(location?.textContent).toBe(mod ? undefined : "此地物品");
+  expect(location?.title).toBe(mod ? undefined : "此地的物品");
   const link = await open(item, false);
-  expect(link?.textContent).toBe(mod ? "查看获取指引" : "按地点查看线索");
-  expect(link?.hash).toBe("#/map?entity_id=er%3Aweapon%3A20");
+  expect(link?.textContent).toBe(mod ? "获取指引" : "地点线索");
+  expect(link?.title).toBe(mod ? "查看获取指引" : "按地点查看线索");
+  expect(mapHash(link)).toBe("#/map?entity_id=er%3Aweapon%3A20");
+  setLocale("en", false);
+  const translated = await open(item, false);
+  expect(translated?.textContent).toBe(mod ? "Guide" : "Locations");
+  expect(translated?.title).toBe(mod ? "Acquisition guide" : "Browse locations");
+  expect(mapHash(translated)).toBe(mapHash(link));
   expect(world).not.toHaveBeenCalled();
 });

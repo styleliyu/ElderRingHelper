@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from elden_rag.application.catalog import CatalogFilters, CatalogQuery, CatalogService
 from elden_rag.application.entry_chapters import displayable_record
 from elden_rag.application.search_facets import _shared_catalog, search_catalog_members, search_facets
+from elden_rag.domain.equipment import NumericPredicate
 from elden_rag.domain.scope import ScopeCapability, ScopeResolution
 from elden_rag.domain.search import API_SCHEMA_VERSION
 from elden_rag.retrieval.base import SearchRequest, content_scope_allows, normalize_query
@@ -21,6 +22,8 @@ from .public_read import GAME_DATASETS
 from .seo_urls import listed_article
 
 if TYPE_CHECKING:
+    from elden_rag.application.search_service import SearchService
+    from elden_rag.retrieval.base import StatContext
     from .search_routes import SearchBody
 
 
@@ -64,10 +67,32 @@ def title_terms_only(dataset_id: str, request: CatalogQuery | SearchBody) -> boo
     return dataset_id in GAME_DATASETS and request.require_all_terms and bool(request.query.strip())
 
 
-def _needs_private_index(request: CatalogFilters) -> bool:
-    # These readers have no subsequent SearchService pass to prove the
-    # conditions from a separate, authorized structured source.
-    return bool(request.weapon_types or request.armor_slots or request.effects or request.numeric_conditions)
+def _needs_private_index(request: CatalogFilters, *, numbers: bool = False) -> bool:
+    return bool(request.weapon_types or request.armor_slots or request.effects or request.numeric_conditions and not numbers)
+
+
+def _numeric_titles(
+    catalog: CatalogService, request: CatalogQuery, ids: frozenset[str],
+    service: SearchService | None, *, stat_context: StatContext = "any",
+) -> frozenset[str]:
+    """Apply the public search reader's stats to named main entries, never to a folded sibling."""
+    if not ids or not request.numeric_conditions:
+        return ids
+    if service is None or not request.query.strip():
+        return frozenset()
+    reader = service.repository
+    if (reader is None or reader is catalog.repository or not isinstance(getattr(catalog.repository, "manifest", None), Mapping)
+            or not _shared_catalog(catalog, public=True, repository=reader)):
+        return frozenset()
+    structured = service.retrievers.get("structured")
+    if getattr(structured, "repository", None) is not reader:
+        return frozenset()
+    query = SearchRequest(
+        request.query, allowed_entity_ids=ids, allow_local_descriptions=False, automatic_conditions=False,
+        content_scope=request.scope, stat_context=stat_context,
+        numeric_conditions=tuple(NumericPredicate(**row.model_dump()) for row in request.numeric_conditions),
+    )
+    return ids.intersection(structured.matching_configurations(query, ()))
 
 
 def public_game_members(catalog: CatalogService, request: CatalogQuery) -> frozenset[str]:
@@ -99,24 +124,27 @@ def _browse_names(
     return frozenset(eid for eid in ids if listed_article(catalog, eid) == eid), aliases
 
 
-def browse_game_titles(catalog: CatalogService, request: CatalogQuery) -> dict[str, Any]:
+def browse_game_titles(
+    catalog: CatalogService, request: CatalogQuery, *, service: SearchService | None = None,
+) -> dict[str, Any]:
     """Keep title selection, pagination and counts on the same public catalogue."""
     if not _shared_catalog(catalog, public=True, repository=None):
         ids = _browse_names(catalog, request)[0] if request.require_all_terms and request.query.strip() else None
         return catalog.browse(request, title_ids=ids, public_places=True)
-    if _needs_private_index(request):
+    if _needs_private_index(request, numbers=service is not None and bool(request.query.strip())):
         return {
             **public_catalog_counts({"total": 0}), "build_id": catalog.build_id,
             "offset": request.offset, "limit": request.limit, "type_unfiltered_total": None, "items": [],
         }
     base, aliases = _browse_names(catalog, request)
     selected = request.model_copy(update={"query": "", "require_all_terms": False})
-    ids = base
+    visible = selected.model_copy(update={"numeric_conditions": []})
+    ids = _numeric_titles(catalog, request, base, service)
     if request.subcategories:
-        ids = base & public_game_members(catalog, selected)
+        ids &= public_game_members(catalog, visible)
     # The original subcategory index also contains private description-derived
     # labels. The authorized subset has already been selected by title above.
-    visible = selected.model_copy(update={"subcategories": []})
+    visible = visible.model_copy(update={"subcategories": []})
     data = catalog.browse(visible, title_ids=ids, public_places=True)
     facets = search_facets(catalog, selected, base_entity_ids=base, strong_entity_ids=ids, public=True)
     rows = [
@@ -131,7 +159,7 @@ def browse_game_titles(catalog: CatalogService, request: CatalogQuery) -> dict[s
 
 def search_game_titles(
     catalog: CatalogService, body: SearchBody, *, build_id: str, dataset_id: str,
-    resolved: ScopeResolution, scope: ScopeCapability,
+    resolved: ScopeResolution, scope: ScopeCapability, service: SearchService | None = None,
 ) -> PlayerSearchResponse:
     """Match all words on visible names; constrain that set without joining private member text."""
     manifest = getattr(getattr(catalog, "repository", None), "manifest", None)
@@ -139,18 +167,23 @@ def search_game_titles(
         baseline = manifest.get("rag_baseline")
         if not isinstance(baseline, Mapping) or not build_id or baseline.get("build_id") != build_id:
             raise ValueError("目录与检索版本不一致，请刷新后重新搜索。")
-    selected = CatalogQuery(
+    requested = CatalogQuery(
         **body.catalog_filters.model_dump(), types=body.entity_types,
         scope=resolved.effective_scope, query=body.query,
-    ).model_copy(update={"query": ""})
+    )
+    selected = requested.model_copy(update={"query": ""})
     shared = _shared_catalog(catalog, public=True, repository=None)
-    unavailable = bool(body.filters.model_dump(exclude_defaults=True) or shared and _needs_private_index(selected))
+    unavailable = bool(body.filters.model_dump(exclude_defaults=True)
+                       or shared and _needs_private_index(selected, numbers=service is not None))
     rows = [] if unavailable else _titles(catalog, body.query, all_terms=True)
     base = frozenset(row["id"] for _, row in rows)
-    members = public_game_members(catalog, selected) if base else frozenset()
+    visible = selected.model_copy(update={"numeric_conditions": []}) if shared else selected
+    members = public_game_members(catalog, visible) if base else frozenset()
     eligible = base & members if shared else frozenset(
         article for member in members if (article := listed_article(catalog, member)) in base
     )
+    if shared:
+        eligible = _numeric_titles(catalog, requested, eligible, service, stat_context=body.stat_context)
     result = _title_page(
         catalog, body, [(rank, row) for rank, row in rows if row["id"] in eligible],
         build_id, dataset_id, resolved, scope,

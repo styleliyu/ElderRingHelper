@@ -12,7 +12,7 @@ from typing import Literal
 from elden_rag.application.catalog import CatalogService
 from elden_rag.application.facade import FacadeErrorCode, KnowledgeFacadeError
 from elden_rag.application.topic_quest_choices import QuestCharacter, _character, _label
-from elden_rag.domain.entry_detail import EntryDetail, EntryDetailRequest, QuestMention, QuestStageData
+from elden_rag.domain.entry_detail import EntryDetail, EntryDetailRequest, QuestMention, QuestStageData, QuestlineData
 from elden_rag.domain.p0 import StrictModel
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
 from elden_rag.storage.quest_places import BODY_FIELDS, QuestStageBinding, quest_place_bindings, quest_places_readable
@@ -81,6 +81,27 @@ def _visible_mentions(stage: QuestStageData) -> Iterable[QuestMention]:
         if (link.mapping_status == "mapped" and link.field_path in paths
                 and getattr(stage, link.field_path)[link.start:link.end] == link.label):
             yield link
+
+
+def quest_article(reader: QuestDetailReader, build: str, actor: str) -> QuestlineData | None:
+    try:
+        detail = reader(EntryDetailRequest(entity_id=actor, include=("questline",)))
+    except KnowledgeFacadeError as exc:
+        if exc.code == FacadeErrorCode.NOT_FOUND:
+            return None
+        raise
+    if (detail.profile != "local-full" or detail.build_id != build or detail.entry.entity_id != actor
+            or detail.entry.entity_type != "character"):
+        return None
+    sections = [s for s in detail.sections if s.kind == "questline"]
+    if len(sections) != 1 or sections[0].availability not in {"available", "partial"}:
+        return None
+    data = sections[0].data
+    if not isinstance(data, QuestlineData) or not any(
+        link.entity_id == actor and link.role == "character" for link in data.characters
+    ):
+        return None
+    return data
 
 
 def _forward(read_detail: QuestDetailReader, build: str, member: str) -> _ForwardLinks | None:

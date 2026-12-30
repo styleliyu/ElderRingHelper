@@ -2,10 +2,11 @@ import type { ApiClient } from "../api/client";
 import type { DatasetChoice, EntryDetailResponse, SkillData, WeaponDetailData } from "../api/types";
 import { datasetRelease, isGuideDataset, isNameOnlyCatalog } from "../dataset-selection";
 import { button, element, textLink } from "../dom";
+import type { PanelHistory } from "../entry-reading";
 import { isEn, localizeAffinity } from "../i18n";
 import { entryHash } from "../router";
 import { guideEquipment } from "./mod-equipment-guide";
-import { modTable, validRows, type Choose, type ModEquipmentData } from "./mod-equipment-table";
+import { modPanel, modTable, validRows, type Choose, type ModEquipmentData, type ModView } from "./mod-equipment-table";
 import "./mod-equipment.css";
 
 interface Options {
@@ -13,6 +14,7 @@ interface Options {
   detail: EntryDetailResponse;
   signal: AbortSignal;
   book?: DatasetChoice | Promise<DatasetChoice | undefined>;
+  views?: PanelHistory;
 }
 
 function weapon(detail: EntryDetailResponse, initial: EntryDetailResponse, release: string) {
@@ -41,7 +43,7 @@ function weapon(detail: EntryDetailResponse, initial: EntryDetailResponse, relea
 
 function gameEquipment(
   host: HTMLElement, options: Options, owner: string, release: string, scope: string,
-  alive: () => boolean, choose: Choose,
+  alive: () => boolean, choose: Choose, state: ModView, remember: () => void,
 ) {
   const { api, detail, signal } = options;
   const initial = weapon(detail, detail, release);
@@ -51,8 +53,8 @@ function gameEquipment(
   const { levels, affinities } = initial;
   const compare = element("details", "workshop-extra mod-equipment");
   const body = element("div");
-  const heading = element("summary", undefined, affinities.length > 1 ? "质变与强化对照" : "强化对照");
-  compare.append(heading, body);
+  compare.append(element("summary", undefined, affinities.length > 1 ? "质变与强化对照" : "强化对照"), body);
+  const heading = modPanel(compare, state, "open", remember);
   area.append(compare);
   const original = (detail.sections.find(s => s.kind === "skill")?.data as SkillData | undefined)
     ?.active_slot?.default_skill?.entity_id;
@@ -100,17 +102,20 @@ function gameEquipment(
       }
       paint = modTable(body, data, scope, (affinity, level) => {
         if (current() && compare.open && area?.open) choose(affinity, level);
-      });
+      }, state, remember);
       show();
     } catch {
-      if (current()) body.replaceChildren("暂时无法查看装备。", button("重试", () => void load(), "text-link"));
+      if (current()) body.replaceChildren("暂时无法查看装备。", button("重试", () => {
+        heading.focus({ preventScroll: true });
+        void load();
+      }, "text-link"));
     } finally {
       loading = false;
     }
   }
   compare.addEventListener("toggle", () => { if (compare.open) void load(); }, { signal });
   show();
-  if (variant()) void load();
+  if (variant() || compare.open) void load();
   return (updated: EntryDetailResponse) => {
     const next = weapon(updated, detail, release);
     if (!alive() || !next) {
@@ -149,12 +154,15 @@ export function mountModEquipment(host: HTMLElement, options: Options) {
       && (!game || choice.capabilities.entry_links === true);
     if (!alive()) return;
     const scope = JSON.stringify([owner, release, detail.build_id]);
+    const state = { ...options.views?.read("modEquipment") };
+    const remember = () => options.views?.write("modEquipment", state);
     if (game) {
-      update = gameEquipment(host, options, owner, release, scope, alive, (affinity, level) => select?.(affinity, level));
+      update = gameEquipment(host, options, owner, release, scope, alive,
+        (affinity, level) => select?.(affinity, level), state, remember);
       if (latest !== detail) update?.(latest);
     } else if (isGuideDataset(choice)) {
       const facts = host.querySelector<HTMLElement>(".guide-profile .mod-fact-book");
-      if (facts) guideEquipment(facts, detail, local, scope, signal, alive);
+      if (facts) guideEquipment(facts, detail, local, scope, signal, alive, state, remember);
     }
   }).catch(() => { /* Keep the original article and toolbar available. */ });
   return {

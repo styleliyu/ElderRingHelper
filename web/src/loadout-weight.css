@@ -46,3 +46,6 @@
 @container saved (max-width: 32rem) {
   .loadout-weight__comparison { column-gap: .5rem; }
 }
+@container saved (max-width: 19rem) {
+  .loadout-weight__controls label:first-child { flex-basis: 100%; }
+}

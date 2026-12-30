@@ -20,7 +20,7 @@
 .version-pair__actions [aria-pressed=true] { color: var(--color-accent-strong); box-shadow: inset 0 -2px var(--color-accent); }
 .version-pair__link { margin-inline-start: auto; }
 .version-pair__scope { flex-basis: 100%; line-height: 1.55; }
-.versions [hidden], :is(.versions, .versions-actions) [role=status]:empty { display: none; }
+:is(.versions, .versions-actions) [role=status]:empty { display: none; }
 
 /* 两种对照使用同一张表的列线与吸顶表头。 */
 :is(.comparison-table, .version-pair table) {
@@ -32,11 +32,13 @@
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
 }
-:is(.comparison-table, .version-pair) thead {
-  position: sticky;
-  top: var(--atlas-header-height, 0px);
-  z-index: 2;
-  background: var(--color-surface);
+:is(.comparison-table, .version-pair) thead { background: var(--color-surface); }
+@media (min-height: 32rem) {
+  :is(.comparison-table, .version-pair) thead {
+    position: sticky;
+    top: var(--atlas-header-height, 0px);
+    z-index: 2;
+  }
 }
 :is(.comparison-table, .version-pair) :where(th, td) {
   text-align: center;

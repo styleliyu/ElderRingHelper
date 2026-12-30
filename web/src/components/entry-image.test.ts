@@ -73,6 +73,43 @@ describe("entry images", () => {
     figure.remove();
   });
 
+  it("ignores a queued close after reopening and retries the currently selected appearance in both views", () => {
+    const figure = entryPicture({ ...image, alternatives: [
+      { ...image, label: "男式外观" },
+      { ...image, label: "女式外观", detail: { ...image.detail, url: image.detail.url.replace("10000", "10001") } },
+    ] }, "防具")!;
+    document.body.append(figure);
+    const dialog = figure.querySelector("dialog")!;
+    dialog.showModal = () => { dialog.open = true; };
+    const zoom = figure.querySelector<HTMLButtonElement>(".entry-picture__zoom")!;
+    const icon = zoom.querySelector("img")!;
+    zoom.click();
+    dialog.open = false;
+    zoom.click();
+    dialog.dispatchEvent(new Event("close"));
+    expect(document.activeElement).toBe(dialog.querySelector("button"));
+    const before = dialog.querySelector("img")!;
+    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    before.dispatchEvent(new Event("error"));
+    expect(dialog.querySelector("img")?.src).toContain("10001.webp");
+    icon.dispatchEvent(new Event("error"));
+    dialog.querySelector("img")!.dispatchEvent(new Event("error"));
+    expect(zoom.disabled).toBe(true);
+    const retry = dialog.querySelector<HTMLButtonElement>(".entry-image-dialog__display button")!;
+    expect(retry.textContent).toBe("重试");
+    retry.click();
+    expect(zoom.disabled).toBe(false);
+    expect(icon.hidden).toBe(false);
+    expect(dialog.querySelector("img")?.src).toBe(icon.src);
+    expect(icon.src).toContain("10001.webp");
+    expect(document.activeElement).toBe(dialog.querySelector("button"));
+    icon.dispatchEvent(new Event("error"));
+    dialog.open = false;
+    dialog.dispatchEvent(new Event("close"));
+    expect(document.activeElement).toBe(figure.querySelector('[aria-pressed="true"]'));
+    figure.remove();
+  });
+
   it("loads only the thumbnail in lists and keeps the text link after failure", () => {
     const host = document.createElement("div");
     renderCatalogResults(host, { total: 1, offset: 0, limit: 30, facets: {},

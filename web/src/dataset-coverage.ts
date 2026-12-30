@@ -45,7 +45,7 @@ function datasetRow(choice: DatasetChoice, owner: string, ids: string[], expande
   const heading = node("div", "heading");
   const name = datasetShortName(choice);
   const scope = datasetScopeLabel(choice);
-  const version = datasetVersion(choice) || t("版本未标注", "Version unspecified");
+  const edition = [datasetVersion(choice), choice.available && scope].filter(Boolean).join(" · ");
   const restricted = isNameOnlyCatalog(choice);
   const status = node("span", "status", !choice.available ? scope : !restricted && choice.capabilities?.icon_search === true
     ? t("可搜图", "Icon search") : t("可用", "Available"));
@@ -53,8 +53,9 @@ function datasetRow(choice: DatasetChoice, owner: string, ids: string[], expande
     status.classList.add("is-offline");
     status.title = t("请稍后重试，或取消勾选此资料库。", "Try again later or deselect this library.");
   }
-  heading.append(entrySigil(choice.id), node("h3", "name", datasetTitle(choice)),
-    node("span", "edition", choice.available ? `${version} · ${scope}` : version), status);
+  heading.append(entrySigil(choice.id), node("h3", "name", datasetTitle(choice)));
+  if (edition) heading.append(node("span", "edition", edition));
+  heading.append(status);
   row.append(heading);
   const summary = choice.catalog_summary;
   if (!choice.available || choice.capabilities?.catalog === false || !summary || !positive(summary.total)) return row;

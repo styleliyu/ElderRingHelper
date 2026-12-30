@@ -60,7 +60,14 @@ describe("unified browsing and search", () => {
     jump().value = '3'; go().click();
     await vi.waitFor(() => expect(view.root.querySelector('.catalog-page-status')?.textContent).toBe('第 3 页，共 3 页'));
     expect(view.api.catalog.mock.calls.at(-1)![0]).toMatchObject({ offset: 60, effects: ['bleed'], scope: 'base', types: ['weapon'] });
-    jump().value = '2'; jump().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    const input = jump();
+    input.value = '2';
+    input.scrollIntoView = vi.fn();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }));
+    expect(input.scrollIntoView).not.toHaveBeenCalled();
+    expect(view.api.catalog.mock.calls.at(-1)![0]).toMatchObject({ offset: 60 });
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(input.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", behavior: "instant" });
     await vi.waitFor(() => expect(view.api.catalog.mock.calls.at(-1)![0]).toMatchObject({ offset: 30 }));
     view.dispose();
   });
@@ -123,6 +130,171 @@ describe("unified browsing and search", () => {
     ] }));
     expect(view.api.search).not.toHaveBeenCalled();
     view.dispose();
+  });
+
+  it("lets the submitted catalog settle while an unfinished number is still a draft", async () => {
+    const data = { ...response, numeric_fields: { weapon: ["weight"] } };
+    const { root, api, dispose } = mount("category=weapons", data);
+    try {
+      const results = root.querySelector(".search-results")!;
+      await vi.waitFor(() => expect(results.querySelector(".result-link")).not.toBeNull());
+      let settle!: (response: CatalogResponse) => void;
+      api.catalog.mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }));
+      const scope = root.querySelector<HTMLSelectElement>("[name=content_scope]")!;
+      scope.value = "dlc";
+      scope.dispatchEvent(new Event("change", { bubbles: true }));
+      const signal = api.catalog.mock.calls.at(-1)![1] as AbortSignal;
+      expect(results.querySelector("[inert]")).not.toBeNull();
+      root.querySelector<HTMLButtonElement>(".numeric-shortcuts button")!.click();
+      expect(root.querySelector("form")!.dataset.numericComplete).toBe("false");
+      expect(signal.aborted).toBe(false);
+      settle({ ...data, items: [{ ...data.items[0]!, name: "仕女剑" }] });
+      await vi.waitFor(() => expect(results.querySelector(".result-link")?.textContent).toBe("仕女剑"));
+      expect(results.querySelector("[inert]")).toBeNull();
+      expect(root.querySelector<HTMLInputElement>("[name=numeric_value]")!.value).toBe("");
+      expect(api.catalog).toHaveBeenCalledTimes(2);
+    } finally { dispose(); root.remove(); }
+  });
+
+  it("searches the options by keyboard without jumping to a previous selection", async () => {
+    const choices = Array.from({ length: 22 }, (_, i) => ({ value: String(i + 1), count: 1 }));
+    const { root, dispose } = mount("category=weapons&weapon_types=1", {
+      ...response, facets: { weapon_types: choices },
+    });
+    try {
+      const field = await vi.waitFor(() => {
+        const input = root.querySelector<HTMLInputElement>(".facet-search-input");
+        expect(input).toBeTruthy();
+        return input!;
+      });
+      const type = (text: string) => {
+        field.focus();
+        field.value = text;
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      };
+      type("直剑");
+      expect(document.activeElement).toBe(field.closest("details")!.querySelector('[value="3"]'));
+      type("无此类型");
+      expect(document.activeElement).toBe(field);
+      expect(field.closest("details")!.querySelector<HTMLElement>("[role=status]")!.hidden).toBe(false);
+      expect(field.closest("details")!.querySelector<HTMLInputElement>('[value="1"]')!.checked).toBe(true);
+      type("");
+      expect(field.closest("details")!.querySelector<HTMLElement>("[role=status]")!.hidden).toBe(true);
+    } finally { dispose(); root.remove(); }
+  });
+
+  it("keeps the native composition alive when a new weapon type count arrives", async () => {
+    const data = (count: number) => ({
+      ...response, facets: { weapon_types: Array.from({ length: 23 }, (_, i) => ({ value: String(i + 1), count })) },
+    });
+    const { root, dispose, api } = mount("category=weapons&weapon_types=1", data(1));
+    try {
+      const field = () => root.querySelector<HTMLInputElement>(".facet-search-input")!;
+      const choice = () => root.querySelector<HTMLInputElement>('[name=weapon_types][value="3"]')!;
+      await vi.waitFor(() => expect(field()).toBeTruthy());
+      const original = field();
+      api.catalog.mockResolvedValueOnce(data(9));
+      choice().click();
+      original.focus();
+      original.dispatchEvent(new CompositionEvent("compositionstart"));
+      original.value = "jian";
+      original.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+      await vi.waitFor(() => expect(api.catalog).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(root.querySelector(".search-results")?.ariaBusy).toBe("false"));
+      expect(field()).toBe(original);
+      expect(document.activeElement).toBe(original);
+      expect(choice().closest("label")!.textContent).toContain("(1)");
+      original.value = "剑";
+      original.dispatchEvent(new CompositionEvent("compositionend"));
+      expect(field().value).toBe("剑");
+      expect(document.activeElement).toBe(field());
+      expect(choice().closest("label")!.textContent).toContain("(9)");
+      expect(choice().checked).toBe(true);
+    } finally { dispose(); }
+  });
+
+  it("preserves item-tree focus during metadata updates and removes only the deepest selected level", async () => {
+    const path = "items.crafting.animals.skin";
+    const data = { ...response, facets: { subcategories: [{ value: path, count: 4 }] },
+      category_labels: { "items.crafting": "制作材料", "items.crafting.animals": "动物素材", [path]: "兽皮" } };
+    const { root, api, dispose } = mount("category=items&subcategories=items.crafting.animals", data);
+    const leaf = () => root.querySelector<HTMLInputElement>('[value="items.crafting.animals.skin"]')!;
+    try {
+      await vi.waitFor(() => expect(leaf()).toBeTruthy());
+      const choose = async (count: number, selected: string) => {
+        api.catalog.mockResolvedValueOnce({ ...data, facets: { subcategories: [{ value: path, count }] } });
+        leaf().focus();
+        leaf().click();
+        await vi.waitFor(() => expect(root.querySelector(".search-results")?.getAttribute("aria-busy")).toBe("false"));
+        expect(document.activeElement).toBe(leaf());
+        expect(api.catalog.mock.calls.at(-1)![0].subcategories).toEqual([selected]);
+      };
+      await choose(2, path);
+      await choose(4, "items.crafting.animals");
+    } finally { dispose(); root.remove(); }
+  });
+
+  it("offers effect intersection only beside two or more selected effects", async () => {
+    const data = { ...response, facets: { effects: [{ value: "bleed", count: 40 }, { value: "frost", count: 6 }] } };
+    const { root, api, dispose } = mount("category=weapons&effect_match=all", data);
+    const match = () => root.querySelector<HTMLInputElement>("[data-facet-key=effects] [name=effect_match]")!;
+    const toggle = async (value: string) => {
+      root.querySelector<HTMLInputElement>('[name=effects][value=' + value + ']')!.click();
+      await vi.waitFor(() => expect(root.querySelector(".search-results")?.getAttribute("aria-busy")).toBe("false"));
+    };
+    try {
+      await vi.waitFor(() => expect(match()).toBeTruthy());
+      expect(api.catalog.mock.calls[0]![0].effect_match).toBeUndefined();
+      expect(match().closest("label")!.hidden).toBe(true);
+      await toggle("bleed");
+      expect(match().closest("label")!.hidden).toBe(true);
+      await toggle("frost");
+      expect(match().closest("label")!.hidden).toBe(false);
+      match().focus();
+      match().click();
+      expect(api.catalog.mock.calls.at(-1)![0]).toMatchObject({ effects: ["bleed", "frost"], effect_match: "all" });
+      await toggle("bleed");
+      expect(match().checked).toBe(false);
+      expect(api.catalog.mock.calls.at(-1)![0].effect_match).toBeUndefined();
+      expect(root.querySelector(".selected-filters")?.textContent).not.toContain("同时具备");
+    } finally { dispose(); root.remove(); }
+  });
+
+  it("blocks conflicting limits on a shared link until repaired in the filter panel", async () => {
+    const params = new URLSearchParams("category=weapons");
+    params.append("numeric", JSON.stringify({ field: "weight", operator: "gt", value: 6 }));
+    params.append("numeric", JSON.stringify({ field: "weight", operator: "lt", value: 3 }));
+    const { root, api, dispose } = mount(params.toString(), { ...response, numeric_fields: { weapon: ["weight"] } });
+    try {
+      const alert = root.querySelector<HTMLElement>(".search-primary .form-error")!;
+      expect(api.catalog).not.toHaveBeenCalled();
+      expect(alert.textContent).toContain("互相冲突");
+      expect(root.querySelectorAll(".numeric-row [aria-invalid=true]")).toHaveLength(2);
+      root.querySelector<HTMLButtonElement>(".numeric-remove")!.click();
+      await vi.waitFor(() => expect(root.querySelector(".result-link")).not.toBeNull());
+      expect(api.catalog.mock.calls.at(-1)![0].numeric_conditions).toEqual([{ field: "weight", operator: "lt", value: 3 }]);
+      expect(alert.hidden).toBe(true);
+    } finally { dispose(); root.remove(); }
+  });
+
+  it("lets the player correct an over-limit shared numeric search before requesting results", async () => {
+    const params = new URLSearchParams("category=weapons");
+    for (let n = 0; n < 21; n++) params.append("numeric", JSON.stringify({ field: "weight", operator: "gt", value: n }));
+    const { root, api, dispose } = mount(params.toString(), { ...response, numeric_fields: { weapon: ["weight"] } });
+    try {
+      expect(api.catalog).not.toHaveBeenCalled();
+      expect(root.querySelector(".search-primary .form-error")?.textContent).toContain("20");
+      expect(root.querySelector("form")!.dataset.numericComplete).toBe("false");
+      expect(root.querySelectorAll(".numeric-row [aria-invalid=true]")).toHaveLength(1);
+      root.querySelector<HTMLButtonElement>(".numeric-row:last-child .numeric-remove")!.click();
+      await vi.waitFor(() => expect(root.querySelector(".result-link")).not.toBeNull());
+      expect(api.catalog.mock.calls.at(-1)![0].numeric_conditions).toHaveLength(20);
+      expect(root.querySelector<HTMLElement>(".form-error")!.hidden).toBe(true);
+      expect(root.querySelector<HTMLButtonElement>(".numeric-shortcuts button")!.disabled).toBe(true);
+      root.querySelector<HTMLButtonElement>(".numeric-remove")!.click();
+      expect(root.querySelector<HTMLButtonElement>(".numeric-shortcuts button")!.disabled).toBe(false);
+    } finally { dispose(); root.remove(); }
   });
 
   it("opens only the next item category and filters a selected parent before the leaf", async () => {

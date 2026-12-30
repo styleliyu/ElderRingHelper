@@ -1,12 +1,14 @@
-import { element as node, button as makeButton } from "../dom";
+import { element as node, button as makeButton, statusElement } from "../dom";
 import { matrixFields } from "../api/weapon-matrix";
 import { entryHash } from "../router";
 import { GUIDE_TOPICS } from "../guide-topics";
 import type { EntryImage, EquipmentHint, ModItemPreview, ScopeCapability } from "../api/types";
 import { entryThumbnail } from "../components/entry-image";
 import { entrySigil } from "../components/sigil";
+import { onSearchInput } from "./interaction";
+import { catalogFacets } from "./categories";
 import { appendModPreview, catalogTextKey } from "./catalog-view";
-import { playerName, playerText, showCardFact } from "./player-display";
+import { cardFactText, playerName, playerText, showCardFact } from "./player-display";
 import { createStatePanel } from "../components/state-panel";
 import {
   ACQUISITION_LABELS_EN,
@@ -29,6 +31,7 @@ import { CATALOG_FILTER_KEYS, type SearchState } from "./state";
 interface Option { value: string; count: number; label?:string }
 export interface CatalogResponse {
   total: number; offset: number; limit: number;
+  showCounts?: boolean;
   dynamicCounts?: boolean;
   illustrated?: number;
   category_counts?: Record<string, number>;
@@ -134,23 +137,19 @@ export function syncCatalogFilterVisibility(host: HTMLElement, types: string[], 
   }
 }
 
-export function catalogFacets() {
-  return [
-    ["weapon_types", t("武器类型", "Weapon Type")],
-    ["effects", t("武器固有效果", "Passive Effects")],
-    ["factions", t("已知阵营", "Factions")],
-    ["armor_slots", t("防具部位", "Armor Slot")],
-    ["place_regions", t("所在区域", "Region")],
-    ["guide_roles", t("攻略内容与用途", "Guide topics and uses")],
-    ["acquisition_types", t("获取途径", "How to obtain")],
-    ["regions", t("获取地区", "Acquisition area")],
-  ] as const;
+// Replacing the composing input turns the provisional spelling into committed text.
+const composing = new WeakMap<HTMLInputElement, (() => void) | null>();
+export function deferFacetUpdate(form: HTMLFormElement, refresh: () => void) {
+  const field = document.activeElement;
+  if (!(field instanceof HTMLInputElement) || !composing.has(field) || !form.contains(field)) return false;
+  composing.set(field, refresh);
+  return true;
 }
 
 export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, state: SearchState): void {
   const previous = new Map([...host.querySelectorAll<HTMLDetailsElement>("details[data-facet-key]:not([hidden])")]
     .map(group => [group.dataset.facetKey, { group, scrollTop: group.querySelector(".catalog-options")?.scrollTop ?? 0 }]));
-  const focus = document.activeElement;
+  const focus = host.querySelector<HTMLElement>(":focus");
   const panel = host.closest<HTMLElement>(".search-filters");
   const scrollTop = panel && host.childElementCount ? panel.scrollTop : 0;
   host.replaceChildren();
@@ -182,7 +181,7 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
       check.checked = selected.includes(option.value);
       check.dataset.label = filterLabel(key, option)
         || t(`${title} · 未标明名称 ${rows.length + 1}`, `${title} · Unnamed option ${rows.length + 1}`);
-      const knownCount = !data.dynamicCounts || data.facets[key]?.some(row => row.value === option.value);
+      const knownCount = data.showCounts && (!data.dynamicCounts || data.facets[key]?.some(row => row.value === option.value));
       label.append(check, node("span", undefined, knownCount ? `${check.dataset.label} (${option.count})` : check.dataset.label));
       choices.append(label);
       rows.push({
@@ -207,13 +206,16 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
         toggleBtn.type = "button";
         toggleBtn.className = "facet-expand-toggle";
       }
+      const empty = statusElement("small", "muted", t("没有匹配的选项", "No matching options"));
+      let match: HTMLInputElement | undefined;
       const syncVisibility = (): void => {
         const needle = filterInput.value.trim().toLowerCase();
+        match = undefined;
         let visibleIdx = 0;
         let hiddenByCollapse = 0;
         for (const r of rows) {
-          const matchesQuery = !needle || r.searchText.includes(needle) || r.inputEl.checked;
-          if (!matchesQuery) {
+          if (!needle || r.searchText.includes(needle)) match ??= r.inputEl;
+          else if (!r.inputEl.checked) {
             r.labelEl.hidden = true;
             continue;
           }
@@ -225,6 +227,7 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
           }
           visibleIdx += 1;
         }
+        empty.hidden = !needle || !!match;
         if (toggleBtn) {
           group.dataset.expanded = String(expandedAll);
           toggleBtn.setAttribute("aria-expanded", String(expandedAll));
@@ -241,12 +244,19 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
           }
         }
       };
-      filterInput.addEventListener("input", syncVisibility);
+      onSearchInput(filterInput, syncVisibility);
+      filterInput.addEventListener("compositionstart", () => composing.set(filterInput, null));
+      filterInput.addEventListener("compositionend", () => {
+        const refresh = composing.get(filterInput);
+        composing.delete(filterInput);
+        if (filterInput.isConnected) refresh?.();
+      });
+      choices.addEventListener("change", syncVisibility);
       filterInput.addEventListener("keydown", event => {
         if (event.isComposing) return;
         if (event.key === "Enter") {
           event.preventDefault();
-          rows.find(row => !row.labelEl.hidden)?.inputEl.focus();
+          match?.focus();
         } else if (event.key === "Escape" && filterInput.value) {
           event.preventDefault();
           filterInput.value = "";
@@ -259,11 +269,26 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
           syncVisibility();
         });
       }
-      group.append(filterInput, choices);
+      group.append(filterInput, empty, choices);
       if (toggleBtn) group.append(toggleBtn);
       syncVisibility();
     } else {
       group.append(choices);
+    }
+    if (key === "effects") {
+      const label = node("label", undefined, t("同时具备所有已选效果", "Match all selected effects"));
+      const check = node("input");
+      check.type = "checkbox";
+      check.name = "effect_match";
+      check.checked = state.catalogFilters?.effect_match === "all";
+      const update = () => {
+        label.hidden = choices.querySelectorAll("input:checked").length < 2;
+        if (label.hidden) check.checked = false;
+      };
+      choices.addEventListener("change", update);
+      update();
+      label.prepend(check);
+      group.append(label);
     }
     host.append(group);
   }
@@ -300,7 +325,7 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
             if (ancestor !== input && path.startsWith(ancestor.value + ".")) ancestor.name = "subcategory_parent";
           }
           if (!input.checked) {
-            for (const ancestor of host.querySelectorAll<HTMLInputElement>("input[name=subcategory_parent]")) {
+            for (const ancestor of [...host.querySelectorAll<HTMLInputElement>("input[name=subcategory_parent]")].reverse()) {
               const nested = ancestor.closest("div")?.querySelector(".item-category-children");
               if (!nested?.querySelector("input[name=subcategories]:checked")) ancestor.name = "subcategories";
             }
@@ -318,17 +343,12 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
     };
     renderLevel("items", group); host.append(group);
   }
-  if (data.facets.effects?.length || state.catalogFilters?.effects?.length) {
-    const label = node("label", undefined, t("同时具备所有已选效果", "Match all selected effects"));
-    label.dataset.facetTypes = "weapon,shield,ammo";
-    const check = node("input");
-    check.type = "checkbox";
-    check.name = "effect_match";
-    check.checked = state.catalogFilters?.effect_match === "all";
-    label.prepend(check);
-    host.append(label);
-  }
   syncCatalogFilterVisibility(host, state.entityTypes);
+  if (focus instanceof HTMLInputElement && !focus.closest("details")) {
+    const replacement = [...host.querySelectorAll<HTMLInputElement>("input")].find(
+      input => input.name === focus.name && input.value === focus.value);
+    replacement?.focus({ preventScroll: true });
+  }
   for (const group of host.querySelectorAll<HTMLDetailsElement>("details[data-facet-key]:not([hidden])")) {
     const snapshot = previous.get(group.dataset.facetKey);
     if (!snapshot) continue;
@@ -338,9 +358,12 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
     if (list && snapshot.scrollTop) list.scrollTop = snapshot.scrollTop;
     if (focus && last.contains(focus)) {
       const field = focus instanceof HTMLInputElement && focus.type === "checkbox"
-        ? [...group.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].find(input => input.value === focus.value)
+        ? [...group.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].find(input => input.name === focus.name && input.value === focus.value)
         : group.querySelector<HTMLElement>(focus.matches("input") ? ".facet-search-input" : focus.tagName);
       (field && !field.closest("[hidden]") ? field : group.querySelector("summary"))?.focus({ preventScroll: true });
+      if (focus instanceof HTMLInputElement && focus.type === "search" && field instanceof HTMLInputElement) {
+        field.setSelectionRange(focus.selectionStart, focus.selectionEnd, focus.selectionDirection ?? undefined);
+      }
     }
   }
   if (panel && scrollTop) panel.scrollTop = scrollTop;
@@ -418,13 +441,13 @@ export function renderCatalogItem(
     names.append(match);
     seen.add(catalogTextKey(matchedName));
   }
-  const source = item.mod_item?.source_version;
+  const source = item.mod_item?.source_version ?? item.mod_item?.facts?.find(fact => fact.label_zh === "版本");
   if (source && datasetId?.endsWith("-guide") && showCardFact(source)) {
     const label = playerName(t(source.label_zh, source.label_en));
-    const value = playerText(t(source.value_zh, source.value_en));
+    const value = cardFactText(source);
     const match = item.mod_item?.matched_fact;
-    const matched = match && showCardFact(match) && t(match.value_zh, match.value_en);
-    if (value && label && value !== matched) {
+    const matched = match && showCardFact(match) && cardFactText(match);
+    if (value && label && (!matched || catalogTextKey(value) !== catalogTextKey(matched))) {
       const note = node("span", "catalog-source-version", value);
       note.title = label + " · " + value;
       note.setAttribute("aria-label", note.title);
@@ -481,9 +504,7 @@ export function renderCatalogResults(
       title: t("此页已超出收录范围", "This page is out of range"),
       message: t("返回后保留筛选条件。", "Return to the first page with your filters intact."),
     });
-    const first = makeButton(t("返回第一页", "First page"), undefined, "button button--secondary");
-    first.onclick = () => page(0);
-    panel.append(first);
+    panel.append(makeButton(t("返回第一页", "First page"), () => page(0), "button button--secondary"));
     host.append(panel);
     return;
   }
@@ -497,49 +518,30 @@ export function renderCatalogResults(
     const isContentGap =
       data.type_unfiltered_total === 0
       || (data.type_unfiltered_total == null && !emptyOptions?.hasActiveFilters && emptyOptions?.category === "mechanics");
-    if (isContentGap) {
-      const isMechanics = emptyOptions?.category === "mechanics";
-      const gapPanel = createStatePanel({
-        kind: "empty",
-        title: isMechanics
-          ? t("本资料库暂未收录机制", "No Mechanics Documented Yet")
-          : t("本资料库暂未收录该分类词条", "No Entries in This Category"),
-        message: t("", isMechanics
-          ? "No verified mechanic entries are available in this dataset yet."
-          : "There are no entries recorded in this category yet. Reset filters to browse all entries."),
-      });
-      if (emptyOptions?.onClearFilters) {
-        const browseAll = makeButton(t("浏览全部词条", "Browse all entries"), undefined, "button button--secondary");
-        browseAll.dataset.action = "browse-all-entries";
-        browseAll.onclick = () => emptyOptions.onClearFilters!();
-        gapPanel.append(browseAll);
-      }
-      host.append(gapPanel);
-    } else {
-      const panel = createStatePanel({
-        kind: "empty",
-        title: t("没有符合条件的词条", "No Matching Entries"),
-        message: emptyOptions?.hasActiveFilters
-          ? t("试试减少筛选条件。", "No entries match the active filters. Relax or clear filters to browse all entries.")
-          : t("", "No matching entries."),
-      });
-      if (emptyOptions?.hasActiveFilters && emptyOptions.onClearFilters) {
-        const clearBtn = makeButton(t("清除筛选", "Clear filters"), undefined, "button button--secondary");
-        clearBtn.dataset.action = "clear-empty-filters";
-        clearBtn.onclick = () => emptyOptions.onClearFilters!();
-        panel.append(clearBtn);
-      }
-      host.append(panel);
+    const filtered = !isContentGap && emptyOptions?.hasActiveFilters;
+    const title = !isContentGap ? t("没有符合条件的词条", "No Matching Entries")
+      : emptyOptions?.category === "mechanics"
+        ? t("本资料库暂未收录机制", "No Mechanics Documented Yet")
+        : t("本资料库暂未收录该分类词条", "No Entries in This Category");
+    const panel = createStatePanel({
+      kind: "empty", title, message: filtered ? t("试试减少筛选条件。", "Try fewer filters.") : "",
+    });
+    const reset = emptyOptions?.onClearFilters;
+    if (reset && (isContentGap || filtered)) {
+      const label = isContentGap ? t("浏览全部词条", "Browse all entries") : t("清除筛选", "Clear filters");
+      const action = makeButton(label, () => reset(), "button button--secondary");
+      action.dataset.action = isContentGap ? "browse-all-entries" : "clear-empty-filters";
+      panel.append(action);
     }
+    host.append(panel);
   }
   if (data.total <= data.limit && !data.offset) return;
   const pagination = node("nav", "catalog-pagination");
   pagination.setAttribute("aria-label", t("词条分页", "Pagination"));
   for (const [label, offset, disabled] of [[t("上一页", "Previous"), Math.max(0, data.offset - data.limit), data.offset === 0],
     [t("下一页", "Next"), data.offset + data.limit, data.offset + data.limit >= data.total]] as const) {
-    const button = makeButton(label);
+    const button = makeButton(label, () => page(offset));
     button.disabled = disabled;
-    button.onclick = () => page(offset);
     pagination.append(button);
   }
   const pageCount = Math.max(1, Math.ceil(data.total / data.limit));
@@ -558,10 +560,15 @@ export function renderCatalogResults(
   };
   go.onclick = goToPage;
   pageNumber.addEventListener("keydown", event => {
-    if (event.key === "Enter") { event.preventDefault(); goToPage(); }
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    pageNumber.scrollIntoView?.({ block: "nearest", behavior: "instant" });
+    goToPage();
   });
   pageNumber.disabled = go.disabled = data.total === 0;
   jump.append(pageNumber, ...(isEn() ? [] : [node("span", undefined, "页")]));
-  pagination.append(status, jump, go);
+  const target = node("div", "catalog-page-target");
+  target.append(jump, go);
+  pagination.append(status, target);
   host.append(pagination);
 }

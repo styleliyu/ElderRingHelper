@@ -26,7 +26,7 @@
   visibility: hidden;
 }
 .quest-branch[data-kind="failure"] .quest-branch__kind { color: var(--color-error); }
-.quest-branch > a { justify-self: start; line-height: 1.65; }
+.quest-branch > a { justify-self: start; line-height: 1.65; text-wrap: balance; }
 .quest-branch > a small { color: var(--color-muted); white-space: nowrap; font-size: .875rem; }
 .quest-branches > .quest-decisions {
   display: grid;

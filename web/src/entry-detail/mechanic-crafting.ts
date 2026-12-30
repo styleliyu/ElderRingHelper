@@ -2,6 +2,7 @@ import type { DetailSection, EntryDetailResponse } from "../api/types";
 import { t } from "../i18n";
 import { hasDetailContent, hasItemDescription } from "./registry";
 import { confirmsDescription } from "./mechanic-load";
+import type { Evidence } from "./mechanic-evidence";
 
 export const craftingExamples: readonly string[] = [
   "er:goods:300", "er:goods:8500", "er:goods:9300", "er:goods:9500", "er:goods:9510",
@@ -42,7 +43,7 @@ function recipeSize(section: DetailSection, product: string) {
   if (new Set(parts.map(part => part.entity_id)).size === parts.length) return parts.length;
 }
 
-export function craftingEvidence(detail: EntryDetailResponse): { anchor: string; note: string } | undefined {
+export function craftingEvidence(detail: EntryDetailResponse): Evidence | undefined {
   const { entry, sections } = detail;
   const { entity_id: id, entity_type: kind, subcategory } = entry;
   if (detail.schema_version !== "entry-detail-v1" || detail.status !== "found" || detail.profile !== "local-full"
@@ -78,6 +79,6 @@ export function craftingEvidence(detail: EntryDetailResponse): { anchor: string;
     return { anchor, note: t("调制香药需要空调香瓶，使用香药后可再用。", "A Perfume Bottle can be reused after its contents are consumed.") };
   }
   if ((kind === "material" || kind === "consumable") && ingredients.has(subcategory)) {
-    return { anchor, note: t("这是制作材料。不同配方需要的用量可能不同。", "This is a crafting ingredient. The quantity needed varies by recipe.") };
+    return { anchor, note: t("制作材料", "Ingredient"), label: t("制作与容器规则", "Crafting and containers") };
   }
 }

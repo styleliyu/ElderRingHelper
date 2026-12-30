@@ -27,9 +27,11 @@
   white-space: nowrap;
   font: 500 .875rem/1.5 var(--font-body);
 }
-.quest-route-pick[hidden] { display: none; }
 .quest-reading .quest-branches .quest-route-back { justify-self: start; font-size: .85rem; }
-.questline-stage[data-quest-route="other"] .quest-step__index { color: var(--color-muted); border-color: var(--color-line-strong); }
+.questline-stage[data-quest-route="other"] {
+  --quest-number: var(--color-muted);
+  --quest-branch-color: var(--color-line-strong);
+}
 .quest-route-pick::before {
   content: "";
   flex: none;

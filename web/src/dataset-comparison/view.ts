@@ -3,6 +3,7 @@ import type {
   DatasetChoice, DatasetComparisonField, DatasetComparisonItem,
 } from "../api/types";
 import { compareSlotsHash, type CompareSlot } from "../compare-state";
+import { datasetVersion } from "../dataset-selection";
 import { detailHash, type DetailPageState } from "../entry-detail/state";
 import { datasetDisplayLabel, displayEntryNames, localizeAffinity, t } from "../i18n";
 import { datasetHref, entryHash } from "../router";
@@ -81,8 +82,8 @@ function header(entry: DatasetComparisonItem["target"], datasets: Map<string, Da
     const removed = element("strong", undefined, t("已移除", "Removed"));
     cell.append(removed);
   }
-  const release = element("small", undefined, entry.release);
-  cell.append(release);
+  const version = choice && datasetVersion(choice);
+  if (version) cell.append(element("small", undefined, version));
   return cell;
 }
 

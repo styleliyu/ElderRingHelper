@@ -83,6 +83,23 @@ def test_summary_excludes_controls_failures_and_duplicates_from_pair_count() -> 
     assert "private" not in json.dumps(report)
 
 
+def test_base_citation_requires_one_explicit_diff_and_is_never_a_replacement(books: dict) -> None:
+    source = "convergence"
+    data = {"dataset_id": source, "paired_dataset_id": switches.BASE, "status": "modified",
+            "paired_entity_id": "er:weapon:1", "paired_name_zh": "引用", "paired_name_en": "Citation"}
+    section = {"kind": "dataset_diff", "availability": "partial", "data": data}
+    detail = {"sections": [section]}
+    assert switches.base_citation(source, switches.BASE, detail) == ("er:weapon:1", "引用")
+    assert switches.destination(books, source, switches.BASE, detail) is None
+    assert switches.base_citation(source, "the-hollow-throne", detail) is None
+    assert switches.base_citation("the-hollow-throne", switches.BASE, detail) is None
+    assert switches.base_citation(source, switches.BASE, {"sections": [section, section]}) is None
+    for patch in ({"paired_dataset_id": source}, {"status": "removed"}, {"paired_name_en": None},
+                  {"paired_entity_id": "er:weapon:wrong"}, {"paired_name_zh": "  "}):
+        invalid = {"sections": [{**section, "data": {**data, **patch}}]}
+        assert switches.base_citation(source, switches.BASE, invalid) is None
+
+
 @pytest.mark.parametrize("width", [390, 1440])
 def test_switch_activates_the_visible_button_without_scrolling_the_sticky_header(width: int) -> None:
     page, button = Mock(), Mock()

@@ -99,6 +99,8 @@ describe("v0.2.4 starting class detail and dataset diff UI", () => {
 
     await vi.waitFor(() => expect(container.querySelector(".starting-class-section")).not.toBeNull());
     expect(container.querySelector(".entry-badges")?.textContent).toContain("职业");
+    expect(container.querySelector(".entry-heading .class-summary")?.textContent).toBe("专精：智力 - 魔力属性伤害");
+    expect(container.querySelectorAll(".class-summary")).toHaveLength(1);
     expect(container.querySelector(".class-stat--primary")?.textContent).toContain("智力");
     expect(container.querySelectorAll(".class-gear-slot")[1]?.textContent).toBe("法术槽 1");
 
@@ -136,6 +138,41 @@ describe("v0.2.4 starting class detail and dataset diff UI", () => {
     expect(restored[0]!.open).toBe(true);
     expect(restored[1]!.open).toBe(false);
     dispose2();
+  });
+
+  it("keeps class progression usable when the browser blocks access to session storage", async () => {
+    const detail = baseDetail({
+      sections: [{
+        kind: "starting_class", availability: "available", context: {}, source_refs: [],
+        data: { dataset_id: "convergence", level: 9, spell_runes: [{ name: "闪光冰霜卢恩", entity_id: "er:goods:8381" }] },
+      }],
+    });
+    const storage = vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => {
+      throw new DOMException("Storage disabled", "SecurityError");
+    });
+    const container = document.createElement("main");
+    document.body.append(container);
+    const dispose = mountEntryDetailPage(container, {
+      api: { datasetId: "convergence", entryDetail: vi.fn().mockResolvedValue(detail) } as unknown as ApiClient,
+      entityId: "er:class:3007", query: new URLSearchParams(), navigate: vi.fn(),
+      currentUrl: () => "http://localhost/ui/?dataset=convergence#/entry/er%3Aclass%3A3007",
+    });
+    try {
+      const group = await vi.waitFor(() => {
+        const disclosure = container.querySelector<HTMLDetailsElement>(".class-guide-disclosure");
+        expect(disclosure).not.toBeNull();
+        return disclosure!;
+      });
+      group.querySelector("summary")!.click();
+      group.dispatchEvent(new Event("toggle"));
+      expect(group.open).toBe(true);
+      expect(group.querySelector("a")?.hash).toBe("#/entry/er%3Agoods%3A8381");
+      expect(storage.mock.calls.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      dispose();
+      storage.mockRestore();
+      container.remove();
+    }
   });
 
   it("renders bidirectional cross-dataset jump button and collapsible diff table", async () => {

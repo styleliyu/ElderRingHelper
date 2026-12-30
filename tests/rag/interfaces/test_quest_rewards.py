@@ -11,6 +11,8 @@ import pytest
 
 from elden_rag.application.catalog import CatalogService
 from elden_rag.application.facade import KnowledgeFacade
+from elden_rag.application.quest_items import QuestItem
+from elden_rag.application.quest_rewards import RewardDetail
 from elden_rag.config import Profile
 from elden_rag.interfaces.api import create_app
 from elden_rag.storage import DetailReadOnlyRepository
@@ -147,6 +149,20 @@ def _read(client, member=ITEM, **kwargs):
 
 def _capabilities(client, **kwargs):
     return [row["capabilities"]["quest_rewards"] for row in client.get(PICKER, **kwargs).json()["datasets"]]
+
+
+def test_directions_are_only_part_of_individual_reward_details(mounted):
+    client, _, _ = mounted
+    step, = _read(client)["items"]
+    assert "directions" not in step
+    route = {"zh": "交谈后拾取。", "en": "Talk first, then pick it up."}
+    detail = RewardDetail(**step, directions=route)
+    assert detail.model_dump()["directions"] == route
+    item = QuestItem(
+        **step, entity_id=ITEM, entity_type="weapon", scope="base_game", name="物品", name_en=None, warnings=(),
+    )
+    assert "directions" not in QuestItem.model_fields
+    assert set(item.model_dump()) == set(step) | {"entity_id", "entity_type", "scope", "name", "name_en", "warnings"}
 
 
 def test_exact_step_and_branch_sources_are_indexed_once_even_on_misses(mounted):

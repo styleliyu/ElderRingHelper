@@ -45,6 +45,40 @@ def test_public_and_local_description_permissions_have_separate_cursors():
     assert filter_hash(request) != filter_hash(replace(request, allow_local_descriptions=False))
 
 
+def test_public_numbers_require_the_search_reader_and_never_use_detail_rows(current_vanilla, monkeypatch):
+    client = current_vanilla
+    catalog = client.app.state.catalog_service
+    service = client.app.state.search_service
+    structured = service.retrievers["structured"]
+    original = structured.matching_configurations
+    matched = []
+
+    def check(request, branches):
+        assert request.allow_local_descriptions is False
+        assert request.allowed_entity_ids == {"er:weapon:9060000"}
+        matched.append(request.stat_context)
+        return original(request, branches)
+
+    monkeypatch.setattr(structured, "matching_configurations", check)
+    monkeypatch.setattr(catalog, "_numeric_ids", lambda *_: pytest.fail("private detail stats must not be queried"))
+    filters = {"numeric_conditions": [{"field": "weight", "operator": "lt", "value": 10}]}
+
+    def results(endpoint, constraints):
+        body = {"query": "名刀 月隐", "require_all_terms": True}
+        body.update({"catalog_filters": constraints, "stat_context": "shared"} if endpoint == "search" else constraints)
+        response = client.post("/v1/" + endpoint, headers=PROXY, json=body)
+        assert response.status_code == 200
+        return response.json()["total"]
+
+    for endpoint in ("search", "catalog"):
+        assert results(endpoint, filters) == 1
+        assert results(endpoint, {**filters, "weapon_types": ["1"]}) == 0
+        with monkeypatch.context() as changed:
+            changed.setattr(structured, "repository", catalog.repository)
+            assert results(endpoint, filters) == 0
+    assert matched == ["shared", "any"]
+
+
 @pytest.mark.private_current
 def test_public_game_name_intersection_scope_and_numeric_filters_are_consistent(current_vanilla):
     client = current_vanilla

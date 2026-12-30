@@ -52,6 +52,47 @@ afterEach(() => {
 });
 
 describe("catalog sort and layout", () => {
+  it("saves the last valid numeric edit immediately and never toggles the previous filter", async () => {
+    const library = new SavedLibrary();
+    const { root } = mount("category=weapons", { library });
+    await vi.waitFor(() => expect(root.querySelector(".numeric-shortcuts button")).not.toBeNull());
+    const save = root.querySelector<HTMLButtonElement>(".search-actions .save-toggle")!;
+    root.querySelector<HTMLButtonElement>(".numeric-shortcuts button")!.click();
+    expect(save.disabled).toBe(true);
+    save.click();
+    expect(library.list("eldenring")).toEqual([]);
+    const value = root.querySelector<HTMLInputElement>("[name=numeric_value]")!;
+    value.value = "6.5";
+    value.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(save.disabled).toBe(false);
+    save.click();
+    const item = library.list("eldenring")[0]!;
+    const query = new URLSearchParams(item.id.split("?")[1]);
+    expect(parseSearchState(query).catalogFilters?.numeric_conditions?.[0]).toMatchObject({ field: "weight", value: 6.5 });
+    expect(save.getAttribute("aria-pressed")).toBe("true");
+    save.click();
+    expect(library.list("eldenring")).toEqual([]);
+  });
+
+  it.each([true, false])("reserves the image action without an active target while checking availability (%s)", async available => {
+    let finish!: (answer: boolean) => void;
+    const iconAvailable = new Promise<boolean>(resolve => { finish = resolve; });
+    const iconSearch = vi.fn();
+    const { root } = mount("", { iconAvailable, api: { search: vi.fn(), catalog: vi.fn().mockResolvedValue(catalog), iconSearch } });
+    const submit = root.querySelector(".search-bar [type=submit]")!;
+    const reserved = submit.nextElementSibling as HTMLElement;
+    expect(reserved.matches(".icon-trigger")).toBe(true);
+    expect(reserved.style.visibility).toBe("hidden");
+    expect(reserved.tabIndex).toBe(-1);
+    reserved.click();
+    expect(iconSearch).not.toHaveBeenCalled();
+    finish(available);
+    await vi.waitFor(() => expect(reserved.isConnected).toBe(false));
+    expect(submit.isConnected).toBe(true);
+    if (available) expect(submit.nextElementSibling?.matches("button.icon-trigger")).toBe(true);
+    else expect(root.querySelector(".icon-trigger")).toBeNull();
+  });
+
   it("sorts the whole filtered catalog and returns to page one without submitting a pending draft", async () => {
     const { root, api, navigate } = mount("category=weapons&scope=base&acquisition_types=merchant&offset=30");
     await vi.waitFor(() => expect(root.querySelector(".catalog-sort")).not.toBeNull());
@@ -262,8 +303,12 @@ describe("catalog data and keyboard interaction", () => {
     finish(data);
     await vi.waitFor(() => expect(root.querySelector(".catalog-results .result-link")).not.toBeNull());
     if (!changed) expect(choice()).toBe(original);
-    expect(choice().closest("label")?.textContent).toContain(changed ? "(3)" : "(7)");
+    expect(choice().closest("label")?.textContent).toBe("购买");
     expect(document.activeElement).toBe(choice());
+    choice().click();
+    await vi.waitFor(() => expect(choice().closest("label")?.textContent).toContain(changed ? "(3)" : "(7)"));
+    choice().click();
+    await vi.waitFor(() => expect(choice().closest("label")?.textContent).toBe("购买"));
   });
 
   it("preserves dynamic keyword facets when delayed catalog metadata arrives and skips the extra catalog call", async () => {

@@ -1,42 +1,14 @@
 import type { ApiClient } from "./api/client";
-import type { DatasetChoice, EntrySummaryItem } from "./api/types";
-import { element, textLink } from "./dom";
-import { planProfile, planQuery, savedPlans, workshopPrefix, type SavedPlan } from "./entry-detail/workshop-plans";
-import { localizeAffinity } from "./i18n";
+import type { DatasetChoice } from "./api/types";
+import { button, element, statusElement, textLink } from "./dom";
+import { weaponHref } from "./entry-detail/mechanic-configuration";
+import { planProfile, workshopPrefix, type SavedPlan } from "./entry-detail/workshop-plans";
+import { workshopAvailable } from "./loadout-source";
 import { sendWorkshopStats } from "./player-stats";
-import { entryHash } from "./router";
+import { planLabels, workshopGroups } from "./saved-loadout-plans";
 
-function readPlans(build: string) {
-  const prefix = workshopPrefix(build);
-  const byWeapon = new Map<string, SavedPlan[]>();
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (!key?.startsWith(prefix)) continue;
-      const id = key.slice(prefix.length);
-      if (!/^er:weapon:[0-9]{1,10}$/.test(id)) continue;
-      try {
-        const plans = savedPlans(build, id);
-        if (plans.length) byWeapon.set(id, plans);
-      } catch { continue; }
-    }
-  } catch { byWeapon.clear(); }
-  return byWeapon;
-}
-
-function planLink(api: ApiClient, build: string, plan: SavedPlan, names: Map<string, EntrySummaryItem>, current: () => boolean) {
-  const parts = [localizeAffinity(plan.affinity) + " +" + plan.level];
-  for (const id of [plan.ash, plan.coating]) {
-    if (!id) continue;
-    const item = names.get(id);
-    const name = item?.name_zh?.trim() || item?.name_en?.trim();
-    if (item?.entity_id !== id || !name) return;
-    parts.push(name);
-  }
-  const query = planQuery(plan, build);
-  query.set("context", "shared");
-  query.set("anchor", "section-weapon");
-  const link = textLink(entryHash(plan.id) + "?" + query, parts.join(" · "));
+function planLink(api: ApiClient, build: string, plan: SavedPlan, setup: string, current: () => boolean) {
+  const link = textLink(weaponHref(plan, build, plan), setup);
   const stats = planProfile(plan.points);
   if (stats) link.append(element("small", "muted", stats));
   link.onclick = event => {
@@ -49,15 +21,13 @@ function planLink(api: ApiClient, build: string, plan: SavedPlan, names: Map<str
 }
 
 export function mountSavedWorkshops(host: HTMLElement, api: ApiClient, book: DatasetChoice, build: string, signal: AbortSignal) {
-  const available = () => !signal.aborted && api.datasetId === "eldenring" && book.id === api.datasetId
-    && book.available && book.capabilities?.weapon_matrix === true && book.capabilities.entry_links === true
-    && (book.release?.release ?? book.version) === "1.17.1";
-  if (!available() || !readPlans(build).size) return;
+  const available = () => !signal.aborted && api.datasetId === "eldenring" && workshopAvailable(book);
+  if (!available() || !workshopGroups(build).size) return;
   const panel = element("details", "saved-workshops");
   const list = element("ul");
-  const status = element("span", "muted");
-  status.setAttribute("role", "status");
-  panel.append(element("summary", "", "工坊记录"), status, list);
+  const status = statusElement("span", "muted");
+  const heading = element("summary", "", "工坊记录");
+  panel.append(heading, status, list);
   let pending: AbortController | undefined;
   async function load() {
     pending?.abort();
@@ -66,27 +36,30 @@ export function mountSavedWorkshops(host: HTMLElement, api: ApiClient, book: Dat
     if (!panel.open || !available()) return;
     const request = pending = new AbortController();
     const current = () => available() && panel.open && panel.isConnected && !request.signal.aborted;
-    const groups = readPlans(build);
+    const groups = workshopGroups(build);
     const ids = [...groups.values()].flatMap(plans => plans.flatMap(plan => [plan.id, plan.ash, plan.coating].filter(Boolean)));
     status.textContent = "正在读取工坊记录…";
     try {
       const names = await api.entrySummaries(ids, request.signal, build);
       if (!current()) return;
-      for (const [id, plans] of groups) {
-        const item = names.get(id);
-        const name = item?.name_zh?.trim() || item?.name_en?.trim();
-        if (item?.entity_id !== id || !name || !["weapon", "shield"].includes(item.entity_type)) continue;
+      for (const plans of groups.values()) {
         const row = element("li");
-        row.append(element("strong", "", name));
-        for (const plan of plans) {
-          const link = planLink(api, build, plan, names, current);
-          if (link) row.append(link);
+        for (const [index, plan] of plans.entries()) {
+          const title = planLabels(plan, names);
+          if (!title) continue;
+          if (!row.childElementCount) row.append(element("strong", "", title.label));
+          const link = planLink(api, build, plan, title.setup, current);
+          link.dataset.saved = "plan:" + link.hash + ":" + index;
+          row.append(link);
         }
         if (row.childElementCount > 1) list.append(row);
       }
       status.textContent = list.childElementCount ? "" : "当前版本没有可打开的记录";
     } catch {
-      if (current()) status.textContent = "读取失败，重新展开可重试";
+      if (current()) status.replaceChildren("读取失败。", button("重试", () => {
+        heading.focus({ preventScroll: true });
+        void load();
+      }, "text-link"));
     }
   }
   panel.ontoggle = () => void load();
@@ -95,4 +68,5 @@ export function mountSavedWorkshops(host: HTMLElement, api: ApiClient, book: Dat
   }, { signal });
   signal.addEventListener("abort", () => pending?.abort(), { once: true });
   host.append(panel);
+  panel.open = host.hasAttribute("data-restore");
 }

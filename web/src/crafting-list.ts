@@ -5,11 +5,11 @@ import { MARKET_OWNER } from "./components/merchant-button";
 import { renderCraftingGroup } from "./crafting-list-group";
 import { CRAFTING_CHANGE, CRAFTING_PREFIX, readList, validGuideId, type CheckedRecipe, type CraftingList } from "./crafting-list-store";
 import { datasetIds, datasetShortName } from "./dataset-selection";
+import { element, statusElement } from "./dom";
 import { checkedGuideRecipe } from "./entry-detail/guide-link-data";
 import { loadVanillaRecipe } from "./entry-detail/vanilla-recipe";
 import { datasetDisplayLabel, t } from "./i18n";
 import { resolveRoute } from "./router";
-import { element } from "./saved-row";
 import "./crafting-list.css";
 
 async function loadRecipes(api: ApiClient, list: CraftingList, signal: AbortSignal, vanillaBuild?: string) {
@@ -66,29 +66,33 @@ export function mountCraftingList(
   const route = resolveRoute(location.hash).route;
   let jump = route.kind === "saved" && route.query.get("section") === "crafting";
   const panel = element("details", "crafting-list-panel");
-  panel.open = jump || !!host.parentElement?.querySelector(".saved-empty--initial");
+  panel.open = jump || host.hasAttribute("data-restore");
   let controller: AbortController | undefined;
   const refresh = () => {
     controller?.abort();
     controller = new AbortController();
     const { signal } = controller;
     const lists = selected.map(readList).filter((list): list is CraftingList => Boolean(list?.products.length));
+    const focused = host.contains(document.activeElement);
     host.replaceChildren();
     host.hidden = !lists.length;
-    if (host.hidden) return;
+    if (host.hidden) {
+      if (focused) host.parentElement?.querySelector<HTMLElement>(".saved-backup__summary")?.focus();
+      return;
+    }
     const title = element("summary", "crafting-list__title", t("制作清单", "Crafting list"));
     host.append(panel);
     panel.replaceChildren(title, element("p", "crafting-list__hint", t(
       "仅保存在本机。各资料库分别合计材料，同一种库存只扣一次。",
       "Saved on this device. Ingredients are totaled per library before subtracting stock once.",
     )));
+    if (focused) title.focus();
     for (const list of lists) {
       const group = element("section", "crafting-list");
       group.dataset.dataset = list.dataset;
       const choice = choices?.find(option => option.id === list.dataset);
       const label = choice ? datasetShortName(choice) : datasetDisplayLabel(list.dataset);
-      const loading = element("p", "crafting-list__hint", t("正在核对配方…", "Checking recipes…"));
-      loading.setAttribute("role", "status");
+      const loading = statusElement("p", "crafting-list__hint", t("正在核对配方…", "Checking recipes…"));
       group.append(element("h3", "", label), loading);
       panel.append(group);
       void loadRecipes(api, list, signal, vanillaBuild).then(({ recipes, conflict, client }) => {
@@ -106,6 +110,7 @@ export function mountCraftingList(
     if (jump) queueMicrotask(() => {
       if (signal.aborted || !title.isConnected) return;
       jump = false;
+      if (history.state?.savedView?.key || !document.activeElement?.matches('body, a[href$="#/saved?section=crafting"]')) return;
       title.focus({ preventScroll: true });
       title.scrollIntoView?.({ block: "start" });
     });

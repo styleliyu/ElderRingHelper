@@ -64,13 +64,17 @@ describe("shopping across Reforged shops", () => {
     expect(body.hidden).toBe(true);
     expect(toggle.getAttribute("aria-controls")).toBe(body.id);
     expect(toggle.dataset.count).toBe("0");
+    expect(toggle.hidden).toBe(true);
     for (const bad of [0, -1, 2.3, 10_000, NaN]) {
       plan.update(stone, bad);
       expect(add.disabled).toBe(true);
     }
     plan.update(undefined, 3);
     expect(add.disabled).toBe(true);
+    expect(add.hidden).toBe(true);
     put(stone, 6);
+    expect(add.hidden).toBe(false);
+    expect(toggle.hidden).toBe(false);
     expect(toggle.dataset.count).toBe("1");
     expect(body.hidden).toBe(true);
     expect(add.dataset.mode).toBe("current");
@@ -202,6 +206,31 @@ describe("shopping across Reforged shops", () => {
     expect(close).not.toHaveBeenCalled();
     seller.click();
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("does not interrupt a later edit when clipboard permission is denied", async () => {
+    let deny!: () => void;
+    const writeText = () => new Promise<void>((_, reject) => { deny = () => reject(new Error("denied")); });
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const { put, toggle, copy, find } = setup();
+    put(stone, 2);
+    toggle.click();
+    const manual = find<HTMLTextAreaElement>("manual");
+    const scroll = manual.scrollIntoView = vi.fn();
+    const editor = find<HTMLInputElement>("quantity");
+    copy.focus();
+    copy.click();
+    editor.focus();
+    deny();
+    await vi.waitFor(() => expect(manual.hidden).toBe(false));
+    expect(manual.value).toContain("Alpha · 12 卢恩");
+    expect(document.activeElement).toBe(editor);
+    expect(scroll).not.toHaveBeenCalled();
+    copy.focus();
+    copy.click();
+    deny();
+    await vi.waitFor(() => expect(scroll).toHaveBeenCalledOnce());
+    expect(manual.selectionEnd).toBe(manual.value.length);
   });
 
   it("copies tiers, exclusions and shortages, ignores late completion and offers a manual fallback", async () => {

@@ -169,7 +169,7 @@
 
 .guide-recipe__list { display: contents; }
 .guide-recipe__footer small { order: 1; }
-.guide-recipe__list [hidden], .guide-recipe__footer small:empty { display: none; }
+.guide-recipe__footer small:empty { display: none; }
 .guide-recipe__list .guide-recipe__add:disabled { opacity: 0.8; }
 
 .guide-recipes .guide-recipes__products {
@@ -187,7 +187,6 @@
   border-block-start: 1px solid var(--color-line);
 }
 .guide-recipes__product .guide-link__evidence { flex-basis: 100%; min-width: 0; }
-.guide-recipes__product[hidden], .guide-recipes__more[hidden] { display: none; }
 .guide-recipes__more { justify-self: start; }
 
 @container (max-width: 20rem) {

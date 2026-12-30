@@ -79,7 +79,8 @@ describe("local catalog excerpts", () => {
     expect(sections[0]!.textContent).toContain("1.17.1");
     expect(sections[0]!.textContent).toContain("原版文段");
     expect(sections[1]!.textContent).toContain("示例");
-    expect(sections[1]!.textContent).toContain("1.5 · 资料 2026-12-26");
+    expect(sections[1]!.textContent).toContain("1.5");
+    expect(sections[1]!.outerHTML).not.toContain("2026-12-26");
     expect(sections[1]!.textContent).toContain("替换 · 月隐 <img>");
     expect(sources.querySelector("img")).toBeNull();
     expect(sources.textContent).not.toMatch(/普通简介|多余文段|弱匹配|变体|obsolete/);

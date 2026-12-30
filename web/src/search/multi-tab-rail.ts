@@ -1,5 +1,5 @@
-import { t } from "../i18n";
-import { button, node } from "./multi-results";
+import { railControls } from "./categories";
+import { node } from "./multi-results";
 
 export function mountTabRail(tabs: HTMLElement, compact: HTMLElement, signal: AbortSignal) {
   const rail = node("div", "multi-tab-rail");
@@ -9,41 +9,9 @@ export function mountTabRail(tabs: HTMLElement, compact: HTMLElement, signal: Ab
   const hint = tabs.querySelector<HTMLElement>(".multi-nav-hint");
   let selected: HTMLButtonElement | undefined;
   let manual = false;
-  let position = 0;
-
-  function arrow(step: -1 | 1): HTMLButtonElement {
-    const control = button("multi-tab-scroll", "", () => {
-      if (signal.aborted || control.getAttribute("aria-disabled") === "true") return;
-      manual = true;
-      move(tabs.scrollLeft + step * Math.floor(tabs.clientWidth * .8));
-    });
-    const direction = step < 0 ? "left" : "right";
-    control.id = "multi-tabs-" + direction;
-    control.dataset.direction = direction;
-    control.title = step < 0 ? t("查看左侧资料库", "Show datasets to the left")
-      : t("查看右侧资料库", "Show datasets to the right");
-    control.setAttribute("aria-label", control.title);
-    control.setAttribute("aria-controls", tabs.id);
-    control.hidden = true;
-    return control;
-  }
-  const left = arrow(-1), right = arrow(1);
+  const { left, right, syncEdges, move, reset } = railControls(tabs, { signal, manual: () => { manual = true; } });
   rail.append(left, tabs, right, compact);
 
-  const limit = () => Math.max(0, tabs.scrollWidth - tabs.clientWidth);
-  function edge(control: HTMLButtonElement, reached: boolean): void {
-    control.setAttribute("aria-disabled", String(reached));
-    control.tabIndex = reached ? -1 : 0;
-  }
-  function syncEdges(): void {
-    position = tabs.scrollLeft;
-    edge(left, position <= 1);
-    edge(right, limit() - position <= 1);
-  }
-  function move(next: number): void {
-    tabs.scrollLeft = Math.max(0, Math.min(limit(), next));
-    syncEdges();
-  }
   function reveal(tab: HTMLButtonElement): void {
     const width = tabs.clientWidth;
     if (!width) return;
@@ -55,28 +23,30 @@ export function mountTabRail(tabs: HTMLElement, compact: HTMLElement, signal: Ab
   function layout(changed = false): void {
     if (signal.aborted) return;
     const focused = document.activeElement;
-    // Compare the last tab with the full rail, never with the space left between arrows.
+    // Measure natural labels before making the scrolling tabs equal in width.
+    const previous = tabs.scrollLeft;
+    tabs.style.removeProperty("--tab-width");
     const desktop = tabs.clientWidth > 0;
     const overflow = desktop && last && last.offsetLeft + last.offsetWidth > rail.clientWidth;
     left.hidden = right.hidden = !overflow;
     if (hint) hint.style.visibility = overflow || hint.scrollWidth > hint.clientWidth ? "hidden" : "";
     if (!overflow) {
       manual = false;
-      position = 0;
+      reset();
       if (focused === left || focused === right) {
         (desktop ? selected : compact.querySelector("select"))?.focus({ preventScroll: true });
       }
       return;
     }
+    const widest = Math.max(...Array.from(choices, tab => tab.offsetWidth));
+    const slots = Math.max(1, Math.floor(tabs.clientWidth / widest));
+    tabs.style.setProperty("--tab-width", 100 / slots + "%");
+    if (manual) move(previous);
     const target = !changed && focused instanceof HTMLButtonElement && tabs.contains(focused) ? focused : selected;
     if (target && !manual) reveal(target);
     else syncEdges();
   }
 
-  tabs.addEventListener("scroll", () => {
-    if (Math.abs(tabs.scrollLeft - Math.min(position, limit())) > 1) manual = true;
-    syncEdges();
-  }, { passive: true, signal });
   tabs.addEventListener("focusin", event => {
     const target = event.target;
     if (target instanceof HTMLButtonElement && target.matches(".multi-tab:focus-visible")) {

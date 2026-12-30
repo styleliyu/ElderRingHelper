@@ -210,7 +210,7 @@ def test_topic_probe_checks_home_tile_and_reports_only_verified_totals(monkeypat
     page.locator.return_value.count.return_value = 1
     tile = page.locator.return_value
     label = tile.locator.return_value
-    label.inner_text.return_value = "支线分歧与错过"
+    label.inner_text.return_value = "人物支线"
     label.count.return_value = 0
     tile.evaluate.return_value = "#/topic/remembrances"
     response = Mock()
@@ -234,8 +234,11 @@ def test_topic_probe_checks_home_tile_and_reports_only_verified_totals(monkeypat
     stale = smoke.run_case(browser, 320, 5198, "test_topic", 1000)
     assert not stale["ok"] and "topic_groups" not in stale
     response.json.return_value["relation_total"] = 2
+    tile.click.reset_mock()
     result = smoke.run_case(browser, 320, 5198, "test_topic", 1000)
     assert result["ok"]
+    assert tile.click.call_count == 2
+    page.locator.assert_any_call('.quest-tabs a[href*="view=choices"]')
     assert (result["topic_groups"], result["topic_articles"], result["topic_relations"]) == (1, 1, 2)
     assert "private" not in json.dumps([wrong, extra, stale, result])
 

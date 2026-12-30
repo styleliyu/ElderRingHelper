@@ -63,7 +63,8 @@ it("offers to add a guide from a single-library base page without changing the c
   expect(compare.getAttribute("aria-label")).toContain("名刀月隐与舞雷刀");
   const link = nav.querySelector("a")!;
   expect(link.textContent).toContain("鬼武者 · 由 舞雷刀 替换");
-  expect(link.querySelector("small")?.textContent).toBe("v10 · 资料 2026-12-26");
+  expect(link.querySelector("small")?.textContent).toBe("v10");
+  expect(nav.outerHTML).not.toContain("2026-12-26");
   expect(link.querySelector(".entry-replacement__join")?.textContent).toBe("打开时加入「鬼武者」");
   expect(link.hash).toBe(entryHash(mod.entity_id));
   const params = new URL(link.href).searchParams;
@@ -134,7 +135,7 @@ it("attributes the version to the Mod while linking to the base game and preserv
   comparison(nav, mod, base, ids);
   const link = nav.querySelector("a")!;
   expect(link.textContent).toContain("替换原版 · 名刀月隐");
-  expect(link.querySelector("small")?.textContent).toBe("鬼武者 v10 · 资料 2026-12-26");
+  expect(link.querySelector("small")?.textContent).toBe("鬼武者 v10");
   expect(nav.querySelector(".entry-replacement__join")).toBeNull();
   expect(link.hash).toBe(entryHash(base.entity_id));
   const params = new URL(link.href).searchParams;
@@ -146,8 +147,18 @@ it("omits a repeated Mod edition only if the same release is already in the head
   const ids = [mod.dataset, base.dataset];
   const card = detail(mod, [base]);
   const stamp = ".entry-replacement__version";
-  expect(replacementLinks(card, mod.dataset, ids, "v10 · 资料 2026-12-26")?.querySelector(stamp)).toBeNull();
-  expect(replacementLinks(card, mod.dataset, ids, "v10 · 资料 2026-12-25")?.querySelector(stamp)).not.toBeNull();
+  expect(replacementLinks(card, mod.dataset, ids, "v10")?.querySelector(stamp)).toBeNull();
+  expect(replacementLinks(card, mod.dataset, ids, "v9")?.querySelector(stamp)?.textContent).toBe("鬼武者 v10");
+});
+
+it("keeps a verified date-only replacement without displaying a date or merging conflicting revisions", () => {
+  const item = { ...mod, version: "guide-2026-12-26.1" };
+  const ids = [base.dataset, mod.dataset];
+  const nav = replacementLinks(detail(base, [item]), base.dataset, ids)!;
+  expect(nav.querySelector("a")?.hash).toBe(entryHash(mod.entity_id));
+  expect(nav.querySelector(".entry-replacement__version")).toBeNull();
+  expect(nav.outerHTML).not.toContain("2026-12-26");
+  expect(replacementLinks(detail(base, [item, { ...item, version: "guide-2026-12-26.2" }]), base.dataset, ids)).toBeUndefined();
 });
 
 it("can add the base game when opening a Mod entry in English", () => {
@@ -159,7 +170,8 @@ it("can add the base game when opening a Mod entry in English", () => {
   expect(new URL(compare.href).searchParams.get("lang")).toBe("en");
   const link = nav.querySelector("a")!;
   expect(link.textContent).toContain("Replaces Moonveil in the base game");
-  expect(link.textContent).toContain("Onimusha v10 · Guide 2026-12-26");
+  expect(link.textContent).toContain("Onimusha v10");
+  expect(link.outerHTML).not.toContain("2026-12-26");
   expect(link.textContent).toContain("Opening adds Base Game");
   expect(link.textContent).not.toMatch(/[\u3400-\u9fff]/);
   const params = new URL(link.href).searchParams;
@@ -179,7 +191,8 @@ it("shows only selected Mods on a multi-library base page and keeps independent 
   expect(nav.querySelectorAll(".entry-replacement-row")).toHaveLength(1);
   comparison(nav, base, other, [base.dataset, other.dataset]);
   expect(nav.textContent).toContain("Graceborne · Replaced by Autumn Blade");
-  expect(nav.textContent).toContain("Alpha · Guide 2026-12-17");
+  expect(nav.textContent).toContain("Alpha");
+  expect(nav.outerHTML).not.toContain("2026-12-17");
   expect(nav.textContent).not.toMatch(/Onimusha|Buraitou|Opening adds|[\u3400-\u9fff]/);
   const expanded = replacementLinks(sample, base.dataset, [base.dataset])!;
   const selections = [...expanded.querySelectorAll<HTMLAnchorElement>(".entry-replacement")]

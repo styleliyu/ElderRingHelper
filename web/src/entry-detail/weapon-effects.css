@@ -12,6 +12,7 @@
 .weapon-actions a { white-space: normal; }
 .weapon-effects { font-size: .875rem; }
 .weapon-effects > .muted { line-height: 2.75rem; }
+.weapon-effects > .muted:only-child { grid-column: 1 / -1; }
 @container workshop (min-width: 31rem) {
   .weapon-workshop .weapon-effects:lang(zh):has(.ash-picker):not(:has(details[open], .ash-note:not(:empty), .coating-note:not(:empty))) {
     grid-template-columns: repeat(2, 2.5rem minmax(0, 1fr));
@@ -29,9 +30,10 @@
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
-.weapon-effects-notice button { min-height: 2.5rem; }
+.weapon-effects button.text-link, .weapon-effects-notice button { min-height: 2.75rem; }
 .weapon-effects .weapon-actions { grid-column: 1 / -1; }
 .weapon-effects summary {
+  scroll-margin-block-start: var(--entry-scroll-offset, .5rem);
   line-height: 2.75rem;
   cursor: pointer;
   color: var(--color-accent-strong);

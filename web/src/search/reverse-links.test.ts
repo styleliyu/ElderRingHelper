@@ -6,6 +6,7 @@ import { itemTypes, type MapRoutes, type RouteClue } from "../api/map-routes";
 import type { ProvidedItem, ProvidedItems } from "../api/provided-items";
 import type { CraftingResponse, DatasetCapabilities, DatasetChoice, EntryDetailResponse, QuestRewards } from "../api/types";
 import type { RemembranceTopic } from "../api/wiki-topics";
+import { rememberMention } from "../entry-detail/mounted-mentions";
 import { questStageAnchor } from "../entry-detail/quest-text";
 import { setLocale } from "../i18n";
 import { entryHash, topicHash } from "../router";
@@ -99,10 +100,10 @@ function hashes(root: HTMLElement) {
   return [...root.querySelectorAll<HTMLAnchorElement>("a")].map(a => a.hash);
 }
 
-function relatedRows(root: HTMLElement, title: string, count: number | string = 1) {
+function relatedRows(root: HTMLElement, title: string, coverage?: string) {
   const group = [...root.querySelectorAll<HTMLElement>(".icon-lookup__related")]
     .find(section => section.dataset.relation === title);
-  expect(group?.querySelector("strong")?.textContent).toBe(title + " · " + count);
+  expect(group?.querySelector("strong")?.textContent).toBe(coverage ? title + " · " + coverage : title);
   return group?.querySelectorAll("ul > li");
 }
 
@@ -114,6 +115,49 @@ afterEach(() => {
 });
 
 describe("reverse references across entry types", () => {
+  it.each(["mounted", "wrong build", "dismissed"])("waits for the actual article links without replaying their request (%s)", async state => {
+    const { api, book, controller } = setup({ detail: true, entry_links: true });
+    vi.spyOn(api, "localReader").mockReturnValue(api);
+    const outgoing = { id: product, text: "制作物", language: "zh", start: 0 } as const;
+    const read = vi.spyOn(api, "readingMentions").mockResolvedValue({
+      ...base, entity_id: material, outgoing: [outgoing], incoming: { items: [], next_cursor: null, total: 0 },
+    });
+    let release!: () => void;
+    const pending = new Promise<void>(done => { release = done; });
+    const article = document.createElement("article");
+    const open = entryLookupButton(api, book, detail(), controller.signal, article, pending)!;
+    const body = document.createElement("p");
+    article.append(open, body);
+    document.body.append(article);
+    open.click();
+    const result = document.querySelector<HTMLElement>(".icon-lookup__result")!;
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    expect(result.textContent).toContain("正在核对关联");
+    expect(result.querySelector(".icon-lookup__header a")).toBeNull();
+    if (state === "dismissed") document.querySelector("dialog")!.dispatchEvent(new Event("cancel"));
+    const pair = document.createElement("span");
+    const link = document.createElement("a");
+    link.textContent = outgoing.text;
+    link.className = "reading-mention";
+    link.href = entryHash(product);
+    pair.append(link);
+    body.append(pair);
+    rememberMention(link, pair, {
+      article, dataset: owner, build: state === "wrong build" ? "old" : build, entityId: material,
+      locale: "zh", signal: controller.signal,
+    }, body, outgoing.text, outgoing);
+    release();
+    if (state === "dismissed") {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(document.querySelector("dialog")).toBeNull();
+      expect(document.activeElement).toBe(open);
+    } else {
+      await vi.waitFor(() => expect(result.textContent).not.toContain("正在核对关联"));
+    }
+    expect(result.querySelector(".icon-lookup__group a")?.getAttribute("href")).toBe(state === "mounted" ? entryHash(product) : undefined);
+    expect(read).toHaveBeenCalledOnce();
+  });
+
   it.each(itemTypes)("allows a known %s and a confirmed screenshot without requiring skill links", type => {
     const { api, book, controller } = setup({ map_routes: true });
     expect(canLookupInLibrary(book)).toBe(true);
@@ -356,7 +400,7 @@ describe("reverse references across entry types", () => {
     const read = vi.spyOn(api, "providedItems").mockResolvedValueOnce(provided(0, 4))
       .mockResolvedValueOnce({ ...provided(4, 1), build_id: "stale" }).mockResolvedValueOnce(provided(4, 1));
     const result = open(detail(actor, "creature"));
-    await vi.waitFor(() => expect(relatedRows(result, "可获得的物品", 5)).toHaveLength(4));
+    await vi.waitFor(() => expect(relatedRows(result, "可获得的物品")).toHaveLength(4));
     expect(read).toHaveBeenCalledOnce();
     expect(result.querySelectorAll("li")).toHaveLength(4);
     const more = result.querySelector<HTMLButtonElement>(".icon-lookup__more button")!;
@@ -365,7 +409,8 @@ describe("reverse references across entry types", () => {
     expect(result.querySelectorAll("li")).toHaveLength(4);
     more.click();
     await vi.waitFor(() => expect(result.querySelectorAll("li")).toHaveLength(5));
-    expect(document.activeElement).toBe(relatedRows(result, "可获得的物品", 5)?.[4]?.querySelector("a"));
+    expect(relatedRows(result, "可获得的物品")).toHaveLength(5);
+    expect(document.activeElement).toBe(relatedRows(result, "可获得的物品")?.[4]?.querySelector("a"));
     expect(hashes(result)).toContain(entryHash("er:goods:14") + "?anchor=section-acquisition&record=lot%3A4&edition=detail-test");
     expect(read.mock.calls[2]?.[2]).toEqual({ limit: 4, cursor: "next" });
     expect(more.hidden).toBe(true);
@@ -424,6 +469,52 @@ describe("reverse references across entry types", () => {
     expect(hashes(fallback)).toContain(entryHash("er:goods:0"));
   });
 
+  it.each(["directions", "retry", "region"] as const)("shows one actionable quest route and keeps the fallback for %s", async mode => {
+    const { api, open } = setup({ detail: true, quest_rewards: true });
+    const data = detail();
+    const step = {
+      ...rewards().items[0]!, relation: "guide_item" as const, amount: null, stage_id: "er:quest:sample:stage:s8", display_order: 8,
+      directions: mode === "region" ? null : { zh: "在熔岩池交谈，决斗后拾取遗物。", en: "Talk at the lava pool. Win the duel." },
+      checks: [3, 4].map(order => ({
+        stage_id: "er:quest:sample:stage:s" + order, display_order: order, has_warning: true, alternatives: [],
+      })),
+    };
+    const row = {
+      acquisition_type: "quest_reward", acquisition_id: "er:quest-acquisition:sample.s8.a1",
+      source_entity_id: actor, earliest_stage: step.stage_id, region: "湖之利耶尼亚",
+      source_refs: [{ source_id: "er_quest_tracker", kind: "fact" }, { source_id: "p9_full_mapping", kind: "fact" }],
+    };
+    data.sections = [{ ...fixtureEntryDetail("er:weapon:dark-moon-greatsword").sections[0]!,
+      kind: "acquisition", availability: "available", data: { records: [row] } }];
+    vi.spyOn(api, "entrySummaries").mockResolvedValue(new Map([[actor,
+      { entity_id: actor, entity_type: "npc", name_zh: "药师", name_en: "Herbalist" }]]));
+    const load = vi.spyOn(api, "questRewards").mockResolvedValue({ ...rewards(), items: [step] });
+    if (mode === "retry") load.mockRejectedValueOnce(new Error());
+    const result = open(data);
+    const hash = entryHash(actor) + "?anchor=" + encodeURIComponent(questStageAnchor(step.stage_id));
+    if (mode === "retry") {
+      await vi.waitFor(() => expect(result.textContent).toContain("未能核对全部关联"));
+      expect(result.textContent).toContain("攻略关联地区 · 湖之利耶尼亚");
+      expect(hashes(result)).toContain(hash);
+      [...result.querySelectorAll("button")].find(btn => btn.textContent === "重试")!.click();
+    }
+    await vi.waitFor(() => expect(result.textContent).toContain("第 8 步"));
+    expect(result.textContent).not.toMatch(/请查看步骤说明|未能核对全部关联/);
+    if (mode === "region") {
+      expect(result.textContent).toContain("攻略关联地区 · 湖之利耶尼亚");
+      expect(result.textContent).not.toContain("线索详情");
+      return;
+    }
+    expect(hashes(result).filter(href => href === hash)).toHaveLength(1);
+    expect(result.textContent).not.toContain("攻略关联地区");
+    const fold = result.querySelector("li details")!;
+    expect(fold.hasAttribute("open")).toBe(false);
+    expect(fold.previousElementSibling?.textContent).toBe(step.directions?.zh);
+    expect(fold.textContent).toContain("资料有分歧");
+    expect(fold.textContent).toContain("互斥选择 · 帮助");
+    expect(fold.textContent).toContain("前序提醒 · 第 4 步");
+  });
+
   it.each([
     ["zh", true, true], ["en", false, true], ["zh", false, false], ["en", true, false],
   ] as const)("keeps quest direction caveats in %s with region=%s and actor lookup=%s", async (locale, region, known) => {
@@ -446,7 +537,8 @@ describe("reverse references across entry types", () => {
     await vi.waitFor(() => expect(result.textContent).toContain(zh ? "支线获取线索" : "Quest clues"));
     expect(result.textContent).toContain(region
       ? zh ? "攻略关联地区 · 湖之利耶尼亚" : "Guide region · Liurnia of the Lakes"
-      : zh ? "地点待核实，请查看步骤说明。" : "Location unconfirmed. Check the quest step.");
+      : zh ? "地点待核实" : "Location unconfirmed");
+    expect(result.textContent).not.toMatch(/请查看步骤说明|Check the quest step/i);
     expect(result.textContent).not.toMatch(/奖励|reward|99/i);
     expect(hashes(result)).toContain(known ? entryHash(actor) + "?anchor=" + encodeURIComponent(questStageAnchor(stage))
       : entryHash(material) + "?anchor=section-acquisition");

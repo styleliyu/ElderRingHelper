@@ -138,6 +138,10 @@ function guideFacts(detail: EntryDetailResponse, add: Add, labels: GuideLabels) 
     if (!fact || /^(?:中文名|.*英文名)$/.test(fact.key)) continue;
     const { key, label, value } = fact;
     const field = guideField(key);
+    if (field === "type") {
+      add(field, value);
+      continue;
+    }
     if (field === "skill") {
       skill = true;
       if (/^(原配|固有|默认|自带)/.test(key)) explicit = true;
@@ -145,10 +149,10 @@ function guideFacts(detail: EntryDetailResponse, add: Add, labels: GuideLabels) 
     if (key === "战灰" && /固定使用|自带战技|不能换装战灰/.test(value)) ashNote = true;
     if (field === "acquisition" && /获取|路线|商人|掉落|奖励|地点/.test(key)) location = true;
     if (value === summary && /^(效果|说明|用途|描述)$/.test(key)) continue;
-    const title = field === "type" ? undefined : fieldTitles[field];
-    const line = title && label === t(title[0], title[1]) ? value : label + " · " + value;
+    const title = fieldTitles[field];
+    const line = label === t(title[0], title[1]) ? value : label + " · " + value;
     add(field, line);
-    if (field === "type" || field === "skill" || field === "acquisition" || field === "sources") continue;
+    if (field === "skill" || field === "acquisition" || field === "sources") continue;
     const group = labels.get(field) ?? new Map();
     group.set(key, group.has(key) ? null : { title: label, line, value });
     labels.set(field, group);

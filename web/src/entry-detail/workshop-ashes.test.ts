@@ -6,6 +6,7 @@ import { panelHistory } from "../entry-reading";
 import { entryHash } from "../router";
 import { mountWeaponEffects } from "./weapon-effects";
 import { weaponWorkshop } from "./weapon-workshop";
+import { validAshList } from "./workshop-plans";
 
 const weapon = "er:weapon:10000000";
 const param = { source_id: "local_regulation", kind: "fact" as const, game_version: "1.17.1",
@@ -15,6 +16,15 @@ const lion = { id: "er:gem:10000", skill_id: "er:skill:100" };
 const step = { id: "er:gem:80100", skill_id: "er:skill:801" };
 const original = "er:skill:103";
 const grease = { id: "er:goods:1400", name: "测试油脂", name_en: null };
+
+it("战灰列表只接受成对且不重复的战灰和战技，空列表与未知状态分开处理", () => {
+  const all = Array.from({ length: 116 }, (_, i) => ({ id: "er:gem:" + (i + 1), skill_id: "er:skill:" + (i + 1) }));
+  for (const valid of [[], [lion, step], all]) expect(validAshList(valid)).toBe(true);
+  for (const invalid of [
+    null, {}, [null], new Array(2), [lion, { ...step, id: lion.id }], [lion, { ...step, skill_id: lion.skill_id }],
+    [{ ...lion, id: "er:gem:0" }], [{ ...step, skill_id: "er:skill:12345678901" }], [...all, step],
+  ]) expect(validAshList(invalid)).toBe(false);
+});
 
 function skill(id: string, name: string): SkillRecord {
   const active = id === original;
@@ -121,16 +131,18 @@ describe("武器工坊战灰", () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
-  it("按战技名过滤，只有唯一匹配时回车才选中对应战灰", async () => {
+  it("回车按唯一完整名称或唯一筛选结果选择战灰，输入中不抢选", async () => {
     const sample = example();
     for (let i = 1; i <= 9; i++) {
       const id = "er:skill:" + i;
-      sample.slot.compatible_candidates.push(skill(id, "候选" + i));
+      sample.slot.compatible_candidates.push(skill(id, i === 1 ? "勇猛狮子斩" : "候选" + i));
       sample.payload.conditions.ashes!.push({ id: "er:gem:" + i, skill_id: id });
     }
     const { root, option, label, target } = mount(sample);
     await vi.waitFor(() => expect(option(step.id)).not.toBeNull());
     const picker = root.querySelector<HTMLDetailsElement>(".ash-picker")!;
+    const reveal = vi.fn();
+    picker.querySelector("summary")!.scrollIntoView = reveal;
     picker.open = true;
     const search = picker.querySelector("input")!;
     const enter = () => search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
@@ -147,6 +159,33 @@ describe("武器工坊战灰", () => {
     expect(target()).toBe(entryHash(step.id));
     expect(search.value).toBe("");
     expect(option(lion.id)?.hidden).toBe(false);
+    expect(document.activeElement).toBe(picker.querySelector("summary"));
+    expect(reveal).toHaveBeenCalledExactlyOnceWith({ block: "nearest", behavior: "instant" });
+    picker.open = true;
+    search.focus();
+    search.value = "无匹配的战灰";
+    search.dispatchEvent(new Event("input"));
+    expect(option(step.id)?.hidden).toBe(true);
+    search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(picker.open).toBe(false);
+    expect(document.activeElement).toBe(picker.querySelector("summary"));
+    expect(reveal).toHaveBeenCalledTimes(2);
+    picker.open = true;
+    expect(search.value).toBe("");
+    expect(option(step.id)?.hidden).toBe(false);
+    expect(option(step.id)?.getAttribute("aria-pressed")).toBe("true");
+    expect(label()).toBe("猎犬步法");
+    search.value = " 狮子斩 ";
+    search.dispatchEvent(new Event("input"));
+    expect(option("er:gem:1")?.hidden).toBe(false);
+    expect(option(lion.id)?.hidden).toBe(false);
+    search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true }));
+    expect(picker.open).toBe(true);
+    expect(label()).toBe("猎犬步法");
+    enter();
+    expect(label()).toBe("狮子斩");
+    expect(target()).toBe(entryHash(lion.id));
+    expect(picker.open).toBe(false);
     expect(document.activeElement).toBe(picker.querySelector("summary"));
   });
 
@@ -196,8 +235,10 @@ describe("武器工坊战灰", () => {
     expect(notice.textContent).toContain("战灰已保留，待核实后生效");
     const retry = [...notice.querySelectorAll("button")].find(button => button.textContent === "重试")!;
     read.mockResolvedValueOnce(response("keen", 1, [step]));
+    retry.focus();
     retry.click();
     await vi.waitFor(() => expect(label()).toBe("猎犬步法"));
+    expect(document.activeElement).toBe(root.querySelector(".weapon-workshop > summary"));
     expect(read).toHaveBeenLastCalledWith(weapon, "keen", 1, expect.any(AbortSignal));
     expect(target()).toBe(entryHash(step.id));
     expect(controller!.read()).toEqual({ id: weapon, affinity: "keen", level: 1, ash: step.id, coating: "" });

@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApiClient } from "./api/client";
 import type { EntryDetailResponse } from "./api/types";
 import { compareSlotsHash, mountComparison, type CompareDatasetChoice, type CompareSlot } from "./compare";
+import { comparisonPlanPanel } from "./compare-plan-panel";
+import * as workshop from "./compare-workshop";
 import {
   currentComparisonPlan, PLAN_PREFIX, readComparisonPlans, readPlanDetails, writeComparisonPlan,
 } from "./compare-plans";
@@ -78,15 +80,58 @@ afterEach(() => {
 });
 
 describe("local comparison plans", () => {
+  it("shows verified setup names only for the matching edition without adding them to the saved plan", () => {
+    const slot = (ash: string, coating: string): CompareSlot => ({
+      dataset: base.id, id: "er:weapon:3000000", context: "shared", affinity: "heavy", upgrade: 12,
+      setup: { build: "build-1", ash, coating },
+    });
+    const left = slot("er:gem:10000", "er:goods:1400");
+    const right = slot("er:gem:11600", "er:goods:1500");
+    const detail = weapon(base.id, left.id, new URLSearchParams("context=shared&affinity=heavy&upgrade_level=12"));
+    vi.spyOn(workshop, "comparisonSetup").mockImplementation(item => item.setup?.ash === left.setup?.ash
+      ? { ash: "狮子斩", coating: "火油脂", hasAshSummary: true }
+      : { ash: "狩猎巨人", coating: "附绳火油脂", hasAshSummary: true });
+    const verified = currentComparisonPlan([left, right], [detail, detail], registry, false);
+    if (!verified.plan) throw new Error(verified.issue);
+    const saved = { ...verified.plan, name: "大剑比较" };
+    expect(writeComparisonPlan(saved)).toBe("");
+    const view = comparisonPlanPanel({
+      registry, describe: () => verified, read: vi.fn(), apply: vi.fn(),
+    });
+    dispose = view.dispose;
+    document.body.append(host);
+    host.append(view.toggle, view.panel);
+    view.toggle.click();
+    const caption = () => host.querySelector(".compare-plan-info small")!.textContent;
+    expect(caption()?.match(/原版剑/g)).toHaveLength(1);
+    expect(caption()).toContain("狮子斩 · 火油脂");
+    expect(caption()).toContain("狩猎巨人 · 附绳火油脂");
+    expect(JSON.stringify(records())).not.toContain("狮子斩");
+    view.toggle.click();
+    verified.plan.sources[0].revision = "new";
+    view.toggle.click();
+    expect(caption()).not.toContain("狮子斩");
+    expect(caption()).toContain("战灰 · 附魔");
+  });
+
   it("round trips an explicitly shared slot without overriding the other context", async () => {
     const selected: Slots = [{ ...pair[0], context: "shared" }, pair[1]];
     mount(selected);
     await save();
+    expect(host.querySelector(".compare-plan-info")?.textContent).toContain("通用");
+    expect(host.querySelector(".compare-plan-info")?.textContent).toContain("PvP");
     expect(records()[0]?.slots).toMatchObject(selected);
     const { changed } = mount([null, null]);
     action("comparison-plans").click();
     action("load-plan").click();
     await vi.waitFor(() => expect(changed.mock.calls.at(-1)?.[1]).toBe(compareSlotsHash(selected)));
+  });
+
+  it("does not label an unspecified weapon context as PvE", async () => {
+    mount([{ ...pair[0], context: undefined }, pair[1]]);
+    await save();
+    expect(host.querySelector(".compare-plan-info")?.textContent).not.toContain("PvE");
+    expect(host.querySelector(".compare-plan-info")?.textContent).toContain("PvP");
   });
 
   it("allows excerpt releases with real stats and keeps legacy text-only guides unavailable", async () => {
@@ -112,12 +157,22 @@ describe("local comparison plans", () => {
     expect(records()[0]?.name).toBe("原版剑 ⇄ 法魂剑");
     expect(host.textContent).toContain("此配置已保存");
     expect(action("save-comparison").closest("form")?.hidden).toBe(true);
+    expect(host.querySelectorAll('.compare-plans [role="status"]:not(:empty)')).toHaveLength(1);
+    const toggle = action("comparison-plans");
+    expect(document.activeElement).toBe(toggle);
+    toggle.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(toggle);
     const { entryDetail, changed, synced } = mount([null, null], [mod, base]);
     action("comparison-plans").click();
     expect(host.textContent).toContain("选好左右两个词条后即可保存");
     expect(entryDetail).not.toHaveBeenCalled();
+    const reveal = vi.fn();
+    host.querySelector<HTMLElement>(".compare-plan-row")!.scrollIntoView = reveal;
+    action("load-plan").focus();
     action("load-plan").click();
     await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+    expect(reveal).toHaveBeenCalledWith({ block: "nearest" });
     expect(entryDetail.mock.calls.map(([dataset, id, query]) => [dataset, id, Object.fromEntries(query)]))
       .toEqual([
         [base.id, "same", { context: "pvp", upgrade_level: "25", affinity: "cold" }],
@@ -127,8 +182,102 @@ describe("local comparison plans", () => {
       .toEqual([base.id, mod.id]);
     expect(changed.mock.calls[0]?.[1]).toBe(compareSlotsHash(pair));
     expect(synced.mock.calls.at(-1)?.[0]).toMatchObject(pair);
+    expect(host.querySelector(".compare-plan-status")?.textContent).toContain("已载入");
+    expect(host.querySelectorAll('.compare-plans [role="status"]:not(:empty)')).toHaveLength(1);
+    host.querySelector<HTMLButtonElement>('[data-compare-control="independent"]')!.click();
+    expect(host.querySelectorAll('.compare-plans [role="status"]:not(:empty)')).toHaveLength(1);
     expect(host.querySelector("table")).not.toBeNull();
     expect(records()).toHaveLength(1);
+  });
+
+  it("preserves drafts during storage updates without overwriting a concurrent rename or deletion", async () => {
+    mount();
+    await save();
+    const key = Object.keys(localStorage).find(name => name.startsWith(PLAN_PREFIX))!;
+    const update = (key: string | null) => window.dispatchEvent(new StorageEvent("storage", { key }));
+    host.querySelector<HTMLButtonElement>(".compare-swap")!.click();
+    field().value = "新草稿";
+    field().focus();
+    update(key);
+    expect(field().value).toBe("新草稿");
+    expect(document.activeElement).toBe(field());
+    action("rename-plan").click();
+    const input = host.querySelector<HTMLInputElement>(".compare-plan-row input")!;
+    input.value = "改名草稿";
+    update(PLAN_PREFIX + "other");
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("改名草稿");
+    localStorage.setItem(key, JSON.stringify({ ...records()[0], name: "其他窗口" }));
+    update(key);
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("改名草稿");
+    expect(input.closest("li")?.textContent).toContain("方案已变更");
+    action("confirm-rename").click();
+    expect(records()[0]!.name).toBe("其他窗口");
+    action("cancel-edit").click();
+    expect(action("rename-plan").closest("li")?.textContent).toContain("其他窗口");
+    action("delete-plan").click();
+    localStorage.removeItem(key);
+    update(null);
+    action("cancel-edit").click();
+    expect(host.querySelector(".compare-plan-row")).toBeNull();
+    expect(document.activeElement).toBe(action("comparison-plans"));
+  });
+
+  it("offers a conflicting unsaved name for explicit renaming only once", async () => {
+    mount();
+    await save();
+    const key = Object.keys(localStorage).find(item => item.startsWith(PLAN_PREFIX))!;
+    const plan = records()[0]!;
+    const sync = () => dispatchEvent(new StorageEvent("storage", { key }));
+    localStorage.removeItem(key);
+    sync();
+    field().value = "我的草稿";
+    field().dispatchEvent(new Event("input"));
+    field().focus();
+    localStorage.setItem(key, JSON.stringify({ ...plan, name: "其他窗口" }));
+    sync();
+    expect(document.activeElement).toBe(action("rename-plan"));
+    expect(host.querySelector(".compare-plan-hint")?.textContent).toContain("其他窗口");
+    const rename = () => host.querySelector<HTMLInputElement>(".compare-plan-row input")!;
+    action("rename-plan").click();
+    expect(rename().value).toBe("我的草稿");
+    action("cancel-edit").click();
+    expect(records()[0]!.name).toBe("其他窗口");
+    action("rename-plan").click();
+    expect(rename().value).toBe("其他窗口");
+  });
+
+  it.each([false, true])("interrupts a pending restore only for its own storage change (same plan %s)", async same => {
+    mount();
+    await save();
+    host.querySelector<HTMLButtonElement>(".compare-swap")!.click();
+    field().value = "反向对比";
+    action("save-comparison").click();
+    expect(records()).toHaveLength(2);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const { changed, entryDetail } = mount([null, null], [base, mod], async (dataset, id, query) => {
+      await gate;
+      return weapon(dataset, id, query);
+    });
+    action("comparison-plans").click();
+    const load = action("load-plan");
+    const key = load.closest("li")!.dataset.key!;
+    const other = Object.keys(localStorage).find(item => item.startsWith(PLAN_PREFIX) && item !== key)!;
+    const write = same ? key : other;
+    load.focus();
+    load.click();
+    localStorage.setItem(write, JSON.stringify({ ...JSON.parse(localStorage.getItem(write)!), name: "其他窗口" }));
+    dispatchEvent(new StorageEvent("storage", { key: write }));
+    expect(host.textContent).toContain("其他窗口");
+    expect(entryDetail.mock.calls.map(call => call[3].aborted)).toEqual([same, same]);
+    expect((document.activeElement as HTMLElement).closest("li")?.dataset.key).toBe(key);
+    release();
+    await vi.waitFor(() => expect(host.querySelector(".compare-plan-list")?.hasAttribute("aria-busy")).toBe(false));
+    expect(host.querySelector(".compare-plan-status")?.textContent).toContain(same ? "方案已变更" : "已载入");
+    expect(changed).toHaveBeenCalledTimes(same ? 0 : 1);
+    expect(Boolean(host.querySelector("table"))).toBe(!same);
   });
 
   it("renames and confirms deletion without losing a separate plan for the opposite order", async () => {
@@ -139,9 +288,12 @@ describe("local comparison plans", () => {
     rename.value = "   ";
     action("confirm-rename").click();
     expect(host.textContent).toContain("请输入方案名称");
+    expect(document.activeElement).toBe(rename);
+    expect(rename.closest("li")?.querySelector('[role=status]')?.textContent).toContain("请输入方案名称");
     rename.value = "  进攻配置  ";
     action("confirm-rename").click();
     expect(records()[0]?.name).toBe("进攻配置");
+    expect(document.activeElement).toBe(action("rename-plan"));
     host.querySelector<HTMLButtonElement>(".compare-swap")!.click();
     field().value = "进攻配置";
     action("save-comparison").click();
@@ -156,6 +308,8 @@ describe("local comparison plans", () => {
     action("delete-plan").click();
     action("confirm-delete").click();
     expect(records()).toHaveLength(1);
+    expect(document.activeElement).toBe(action("rename-plan"));
+    expect(action("rename-plan").closest("li")?.querySelector('[role=status]')?.textContent).toContain("已删除");
   });
 
   it("never requests an unavailable dataset or substitutes a different one", async () => {
@@ -216,14 +370,82 @@ describe("local comparison plans", () => {
     expect(changed).toHaveBeenCalledWith([null, null], "#/compare");
   });
 
+  it("keeps one pending load for repeated activation and cancels it when a new slot search starts", async () => {
+    mount();
+    await save();
+    const { entryDetail, changed } = mount([null, null], [base, mod], () => new Promise<EntryDetailResponse>(() => {}));
+    action("comparison-plans").click();
+    const load = action("load-plan");
+    for (let i = 0; i < 5; i++) load.click();
+    expect(entryDetail).toHaveBeenCalledTimes(2);
+    expect(entryDetail.mock.calls.every(call => !call[3].aborted)).toBe(true);
+    const input = host.querySelector<HTMLInputElement>(".compare-picker__input")!;
+    input.value = "月隐";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(entryDetail.mock.calls.every(call => call[3].aborted)).toBe(true);
+    expect(host.querySelector(".compare-plan-list")!.hasAttribute("aria-busy")).toBe(false);
+    expect(input.value).toBe("月隐");
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it.each(["rename-plan", "delete-plan"])("honors a pressed %s when an earlier load completes", async actionName => {
+    mount();
+    await save();
+    const { changed, entryDetail } = mount([null, null]);
+    action("comparison-plans").click();
+    action("load-plan").click();
+    const pressed = action(actionName);
+    function pointer(type: string) {
+      pressed.dispatchEvent(new PointerEvent(type, { pointerId: 4, bubbles: true, isPrimary: true }));
+    }
+    pointer("pointerdown");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(entryDetail).toHaveBeenCalledTimes(2);
+    expect(host.querySelector(".compare-plan-status")?.textContent).toContain("核对");
+    expect(changed).not.toHaveBeenCalled();
+    pointer("pointerup");
+    pressed.click();
+    expect(changed).not.toHaveBeenCalled();
+    expect(entryDetail.mock.calls.every(call => call[3].aborted)).toBe(true);
+    expect(host.querySelector(".compare-plan-list")?.hasAttribute("aria-busy")).toBe(false);
+    expect(host.querySelector("table")).toBeNull();
+    expect(document.activeElement).toBe(actionName === "rename-plan"
+      ? host.querySelector(".compare-plan-row input") : action("cancel-edit"));
+  });
+
+  it.each([false, true])("keeps the player reading below a late plan result (failure %s)", async fail => {
+    mount();
+    await save();
+    const { changed } = mount([null, null], [base, mod], async (dataset, id, query) => {
+      if (fail) throw new Error("offline");
+      return weapon(dataset, id, query);
+    });
+    action("comparison-plans").click();
+    const load = action("load-plan");
+    const reveal = vi.fn();
+    host.querySelector<HTMLElement>(".compare-plan-row")!.scrollIntoView = reveal;
+    host.querySelector<HTMLElement>(".compare-plan-status")!.scrollIntoView = reveal;
+    load.focus();
+    load.click();
+    load.getBoundingClientRect = () => new DOMRect(0, -300, 100, 50);
+    await vi.waitFor(() => expect(host.querySelector(".compare-plan-status")!.textContent)
+      .toContain(fail ? "当前对比未改变" : "已载入"));
+    expect(changed).toHaveBeenCalledTimes(fail ? 0 : 1);
+    expect(reveal).not.toHaveBeenCalled();
+  });
+
   it("skips malformed records, flags a quota failure and never displays a false save", async () => {
     const broken = PLAN_PREFIX + "invalid";
     window.localStorage.setItem(broken, "{bad");
     mount();
+    const reveal = vi.fn();
+    host.querySelector<HTMLElement>(".compare-plan-status")!.scrollIntoView = reveal;
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
     await save();
     expect(host.textContent).toContain("已跳过 1 条无效记录");
     expect(host.textContent).toContain("本机保存失败");
+    expect(document.activeElement).toBe(field());
+    expect(reveal).toHaveBeenCalledWith({ block: "nearest" });
     expect(records()).toHaveLength(0);
     expect(window.localStorage.getItem(broken)).toBe("{bad");
   });

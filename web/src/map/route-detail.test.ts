@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiClient } from "../api/client";
+import { ApiClient, ApiClientError } from "../api/client";
 import type { RouteClue } from "../api/map-routes";
 import type { DetailSection, EntryDetailResponse } from "../api/types";
 import { setLocale } from "../i18n";
@@ -67,6 +67,58 @@ afterEach(() => {
 });
 
 describe("map route detail", () => {
+  it.each(["convergence", "the-hollow-throne"])("keeps the %s guide sentence once alongside its citation", async dataset => {
+    const api = new ApiClient({ datasetId: dataset });
+    const controller = new AbortController();
+    const author = dataset === "the-hollow-throne";
+    const method = author ? "author_guide" : "unknown";
+    const guide_source = author ? "author_guide" : "in_game_guide";
+    const credit = "表8（正文第35页）";
+    const action = "打倒守门人后获得";
+    const summary_zh = author ? "作者说明 · " + credit + "  " + action : action;
+    const requirements = author ? { requirements: [{ summary_zh }] }
+      : { prerequisites: [{ summary_zh, mapping_status: guide_source }] };
+    vi.spyOn(api, "entryDetail").mockResolvedValue(detail([section([{
+      acquisition_type: method, acquisition_id: clue.acquisition_id, ...requirements,
+    }])]));
+    for (const matches of [true, false]) {
+      const shell = document.createElement("li");
+      shell.className = "map-clue";
+      shell.innerHTML = '<strong></strong><div class="map-guide-hint"></div><div></div>';
+      shell.firstElementChild!.textContent = author ? "作者说明" : "游戏内指引";
+      const displayed = matches ? summary_zh : "打倒守门人后返回赐福";
+      const hint = shell.querySelector(".map-guide-hint")!;
+      hint.textContent = displayed.replace(/^作者说明 · /, "");
+      document.body.append(shell);
+      mountRouteDetail(shell.lastElementChild as HTMLElement, { ...clue, method, guide_source, guide_hint_zh: displayed }, "v1", api, controller.signal);
+      const panel = shell.querySelector("details")!;
+      await toggle(panel);
+      expect(hint.textContent).toBe(displayed.replace(/^作者说明 · /, ""));
+      expect(shell.textContent?.split(action)).toHaveLength(2);
+      expect(panel.textContent).toContain(author ? credit : "法魂职业指南");
+      expect(panel.querySelector(".acquisition-details")).toBeNull();
+      expect(panel.querySelector(".acquisition-card > p.muted")?.textContent).toContain(author ? credit : "法魂职业指南");
+      expect(panel.querySelector(".map-route-detail__item a")?.getAttribute("href")).toBe("#/entry/er%3Aweapon%3A22");
+    }
+    controller.abort();
+  });
+
+  it("retains the exact map translation alongside the original merchant clue and price", async () => {
+    const { mount, request } = setup();
+    const acquisition_id = "er-ap:13:24:" + member;
+    request.mockResolvedValue(detail([section([{
+      acquisition_id, acquisition_type: "merchant", region: "North", region_zh: "北境",
+      location: "North :: Sword - from Nomadic Merchant (1)",
+      requirements: [{ currency: "runes", quantity: 200 }],
+    }])]));
+    const location_zh = "从流浪商人处获得（第 1 处）（具体商人待确认）";
+    const panel = mount({ acquisition_id, method: "merchant", location: "from Nomadic Merchant (1)", location_zh });
+    await toggle(panel);
+    expect(panel.querySelector(".acquisition-card > p")?.textContent).toBe("北境 · " + location_zh);
+    expect(panel.querySelector(".acquisition-original p")?.textContent).toBe("North · from Nomadic Merchant (1)");
+    expect(panel.querySelector(".acquisition-price")?.textContent).toContain("200 卢恩");
+  });
+
   it("reads only on expansion, requests the exact member, and ignores other locations, images and references", async () => {
     const { mount, request, controller } = setup();
     request.mockResolvedValue(detail([section(), {
@@ -87,7 +139,8 @@ describe("map route detail", () => {
     expect(panel.textContent).toContain("北境 · 塔楼");
     expect(panel.querySelectorAll(".acquisition-conditions li")).toHaveLength(2);
     expect(panel.querySelector(".acquisition-conditions a")?.getAttribute("href")).toContain("er%3Agoods%3A12");
-    expect(panel.querySelector(".acquisition-references[open]")?.textContent).toContain("first.example");
+    expect(panel.querySelector(".acquisition-details[open] > .acquisition-references")?.textContent).toContain("first.example");
+    expect(panel.querySelector(".acquisition-references summary")).toBeNull();
     expect(panel.textContent).not.toMatch(/另一条路|other\.example|whole-section|无关图片|另一坐标/);
     expect(panel.querySelector("img")).toBeNull();
     await toggle(panel);
@@ -199,9 +252,40 @@ describe("map route detail", () => {
     const panel = mount();
     await toggle(panel);
     expect(panel.textContent).not.toContain("sensitive");
+    panel.querySelector("button")!.focus();
     panel.querySelector("button")!.click();
     await vi.waitFor(() => expect(panel.textContent).toContain("先找到信物"));
+    expect(document.activeElement).toBe(panel.querySelector("summary"));
     expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the retry focused if a second transient read fails", async () => {
+    const { mount, request } = setup();
+    const unavailable = new ApiClientError("unavailable", "http", 503);
+    request.mockRejectedValueOnce(unavailable).mockRejectedValueOnce(unavailable);
+    const panel = mount();
+    await toggle(panel);
+    const retry = () => panel.querySelector("button");
+    retry()!.focus();
+    retry()!.click();
+    await vi.waitFor(() => expect(retry()).not.toBeNull());
+    expect(document.activeElement).toBe(retry());
+    retry()!.click();
+    await vi.waitFor(() => expect(panel.textContent).toContain("先找到信物"));
+    expect(document.activeElement).toBe(panel.querySelector("summary"));
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not offer a retry for unavailable access", async () => {
+    const { mount, request } = setup();
+    request.mockRejectedValueOnce(new ApiClientError("当前无法访问", "http", 403));
+    const panel = mount();
+    await toggle(panel);
+    expect(panel.textContent).toContain("当前无法访问");
+    expect(panel.querySelector("button")).toBeNull();
+    await toggle(panel);
+    await toggle(panel);
+    expect(request).toHaveBeenCalledOnce();
   });
 
   it.each(["abort", "dataset", "close"])("ignores a late response after %s", async reason => {

@@ -1,5 +1,7 @@
 import type { WearableItem } from "./api/wearable-effects";
 import { element } from "./dom";
+import { MECHANIC_LABELS_ZH } from "./i18n";
+import { resistanceGroups } from "./loadout-source";
 import "./loadout-effects.css";
 
 export interface EffectEntry {
@@ -12,19 +14,25 @@ export interface EffectEntry {
 type Mode = "shared" | "pve" | "pvp";
 type EffectSource = Pick<WearableItem, "modifiers">;
 
-const attributes = [
+export const wearableAttributes = [
   ["vigor", "生命力"], ["mind", "集中力"], ["endurance", "耐力"], ["strength", "力气"],
   ["dexterity", "灵巧"], ["intelligence", "智力"], ["faith", "信仰"], ["arcane", "感应"],
+] as const;
+export const resourceRates = [
+  ["hp_rate", "血量上限"], ["fp_rate", "专注值上限"], ["stamina_rate", "精力上限"],
+] as const;
+export const wearableRates = [
+  ...resourceRates, ["equip_load_rate", "负重上限"], ["poise_damage_rate", "受到的削韧伤害"],
 ] as const;
 const damage = [
   ["physical", "普通物理"], ["strike", "打击"], ["slash", "斩击"], ["pierce", "突刺"],
   ["magic", "魔力"], ["fire", "火"], ["lightning", "雷"], ["holy", "圣"],
 ] as const;
-const resistances = [
-  ["免疫力", "poison", "中毒", "scarlet_rot", "猩红腐败"],
-  ["健壮度", "bleed", "出血", "frost", "冻伤"],
-  ["理智度", "sleep", "催眠", "madness", "发狂"],
-] as const;
+
+export function variesByOpponent({ modifiers: m }: WearableItem) {
+  return Object.keys({ ...m.damage_rates_pve, ...m.damage_rates_pvp }).some(key => m.damage_rates_pve[key] !== m.damage_rates_pvp[key])
+    || m.traits.some(trait => trait.pvp != null && trait.value !== trait.pvp);
+}
 
 function signed(value: number) {
   return value === 0 ? "0" : (value > 0 ? "+" : "−") + Math.abs(value);
@@ -54,27 +62,22 @@ function passiveValues(item: EffectSource, mode: Mode) {
     names.push(name);
     points.set(n, names);
   }
-  for (const [key, name] of attributes) add(name, m.attributes[key]);
-  for (const [name, a, first, b, second] of resistances) {
-    if (m.resistances[a] === m.resistances[b]) add(name, m.resistances[a]);
+  for (const [key, name] of wearableAttributes) add(name, m.attributes[key]);
+  for (const [name, , [a, b]] of resistanceGroups) {
+    if (!b || m.resistances[a] === m.resistances[b]) add(name, m.resistances[a]);
     else {
-      add(first + "抗性", m.resistances[a]);
-      add(second + "抗性", m.resistances[b]);
+      add(MECHANIC_LABELS_ZH[a] + "抗性", m.resistances[a]);
+      add(MECHANIC_LABELS_ZH[b] + "抗性", m.resistances[b]);
     }
   }
-  add("抗死度", m.resistances.death_blight);
   for (const [n, names] of points) {
     values.push({ text: names.join("、") + (names.length > 1 ? " 各 " : " ") + signed(n), cost: n < 0 });
   }
-  function multiplier(name: string, rate: number | null, inverse = false) {
+  for (const [key, name] of wearableRates) {
+    const rate = m[key];
     const amount = percentage(rate);
-    if (rate != null && amount) values.push({ text: name + " " + amount, cost: inverse ? rate > 1 : rate < 1 });
+    if (rate != null && amount) values.push({ text: name + " " + amount, cost: key === "poise_damage_rate" ? rate > 1 : rate < 1 });
   }
-  multiplier("血量上限", m.hp_rate);
-  multiplier("专注值上限", m.fp_rate);
-  multiplier("精力上限", m.stamina_rate);
-  multiplier("负重上限", m.equip_load_rate);
-  multiplier("受到的削韧伤害", m.poise_damage_rate, true);
 
   const groups = new Map<string, string[]>();
   for (const [key, label] of damage) {
@@ -110,10 +113,6 @@ export function wearableValues(item: EffectSource, mode: Mode = "shared") {
     if (!values.some(row => row.text === value.text)) values.push(value);
   }
   return values;
-}
-
-export function wearableLabels(item: EffectSource, mode: Mode = "shared"): string[] {
-  return wearableValues(item, mode).map(value => value.text);
 }
 
 // Keep an entire effect sentence, including its trigger and any drawback. Never turn text into a modifier.

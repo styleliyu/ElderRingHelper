@@ -56,7 +56,7 @@ export function enemyRecordLabels(stats: EnemyStat[], name: (row: EnemyStat) => 
   const title = (row: EnemyStat) => {
     const phase = enemyPhase(row);
     const actor = name(row);
-    return phase && (sharedName || !actor) ? phase : actor || phase || "";
+    return phase && (sharedName || !actor || row.encounter?.basis === "phase_record") ? phase : actor || phase || "";
   };
   const keys = stats.map(stat => {
     const actor = title(stat);

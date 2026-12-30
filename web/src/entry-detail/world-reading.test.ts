@@ -36,6 +36,7 @@ function pair() {
   target.entry.description = "检索拼接词不展示";
   target.mod_item = { summary_zh: "雷属性攻击", summary_en: "Lightning attacks", sources: [],
     facts: [
+      fact("武器类型", "Weapon type", "刀", "Katana"),
       fact("获取方式", "Acquisition", "击败守卫", "Defeat the guard"),
       fact("战技", "Skill", "引雷", "Thunder"),
       fact("整包改动", "Changes", "可强化", "Upgradable"),
@@ -97,6 +98,9 @@ it("opens a verified replacement without changing the article, then restores the
   for (const value of ["名刀月隐的正文", "雷属性攻击", "击败守卫", "引雷", "可强化", "灵巧 12"]) expect(text).toContain(value);
   expect(text).not.toMatch(/拼接词|sqlite3|onimusha-guide-build/);
   const targetLink = new URL(find<HTMLAnchorElement>("thead th:last-child a").href);
+  expect(find("thead th:last-child small").textContent).toBe("鬼武者 · v10");
+  expect(find("thead").outerHTML).not.toContain("2026-12-26");
+  expect(find("tbody tr:first-child td:last-child").textContent).toBe("武器 · 刀");
   expect(targetLink.searchParams.get("dataset")).toBe(guide.id);
   expect(targetLink.searchParams.get("datasets")).toBe(base.id + "," + guide.id);
   find(back).click();
@@ -379,11 +383,11 @@ it.each(["zh", "en"] as const)("keeps base quest regions as guide clues and hide
     { acquisition_type: "pickup", via_dialogue: true, region: "local.sqlite3", location: "er:goods:99" },
   ]);
   expect(left).toEqual(locale === "zh" ? [
-    "支线获取线索 · 攻略关联地区 · 湖区。实际地点请核对步骤说明。",
-    "支线获取线索 · 地点待核实，请查看步骤说明。",
+    "支线获取线索 · 攻略关联地区 · 湖区",
+    "支线获取线索 · 地点待核实",
   ] : [
-    "Quest clues · Guide region · Lake District. Check the step for the actual location.",
-    "Quest clues · Location unconfirmed. Check the quest step.",
+    "Quest clues · Guide region · Lake District",
+    "Quest clues · Location unconfirmed",
   ]);
   expect(right).toEqual(locale === "zh" ? [
     "任务奖励 · 湖区 · 具体位置待确认。", "任务奖励 · 湖区（区域待确认） · 西门", "拾取 · 具体位置待确认。",

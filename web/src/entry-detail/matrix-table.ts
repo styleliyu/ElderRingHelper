@@ -209,12 +209,12 @@ export function growthChart(cells: MatrixCell[], field: Attribute, level: number
   const max = Math.max(...values);
   const top = max === min ? max + .1 : max;
   const bottom = max === min ? Math.max(0, min - .1) : min;
-  const x = (n: number) => 68 + (n - first) * 476 / Math.max(1, last - first);
+  const x = (n: number) => 100 + (n - first) * 444 / Math.max(1, last - first);
   const y = (n: number) => 166 - 146 * (n - bottom) / (top - bottom);
-  const svg = svgNode("svg", { viewBox: "0 0 570 205", role: "img", "aria-label": label });
+  const svg = svgNode("svg", { viewBox: "0 0 570 224", role: "img", "aria-label": label });
   for (const n of [bottom, (bottom + top) / 2, top]) {
-    const line = svgNode("line", { x1: 68, x2: 544, y1: y(n), y2: y(n) });
-    const text = svgNode("text", { x: 58, y: y(n) + 5, "text-anchor": "end" });
+    const line = svgNode("line", { x1: x(first), x2: x(last), y1: y(n), y2: y(n) });
+    const text = svgNode("text", { x: x(first) - 10, y: y(n) + 5, "text-anchor": "end" });
     text.textContent = display(n);
     svg.append(line, text);
   }
@@ -223,7 +223,7 @@ export function growthChart(cells: MatrixCell[], field: Attribute, level: number
   for (const point of data) {
     const { x: n, y: value } = point;
     if (n === first || n === last || (n % 5 === 0 && last - n >= 2 && n - first >= 2)) {
-      const tick = svgNode("text", { x: x(n), y: 194, "text-anchor": "middle" });
+      const tick = svgNode("text", { x: x(n), y: 210, "text-anchor": "middle" });
       tick.textContent = "+" + n;
       svg.append(tick);
     }

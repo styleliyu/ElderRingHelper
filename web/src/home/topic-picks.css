@@ -9,16 +9,6 @@
 }
 .topic-picks .topic-picks__title h2 { margin-inline-end: auto; }
 .topic-picks__title a { min-height: 2.75rem; }
-.topic-picks__select {
-  width: auto;
-  max-width: 100%;
-  min-height: 2.75rem;
-  padding: .3rem .4rem;
-  font-size: .94rem;
-  color: var(--color-accent-strong);
-  background: var(--color-canvas);
-  border-color: transparent;
-}
 .topic-picks__list .home-topic:first-child {
   padding-block: 1rem;
   border-top-color: var(--color-line-strong);

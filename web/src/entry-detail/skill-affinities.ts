@@ -1,7 +1,7 @@
 import type { ApiClient } from "../api/client";
 import type { EntryDetailResponse, WeaponDetailData } from "../api/types";
 import { matchesMatrix, type WeaponMatrix } from "../api/weapon-matrix";
-import { element, textLink } from "../dom";
+import { element, statusElement, textLink } from "../dom";
 import { localizeAffinity, t } from "../i18n";
 import { entryHash } from "../router";
 import { currentConfig } from "./mechanic-configuration";
@@ -79,8 +79,7 @@ export function mountSkillAffinities(
   if (!selected) return;
   const { config } = selected;
   const group = element("div", "skill-affinities");
-  const label = element("small", "muted", t("正在核对质变…", "Checking affinities…"));
-  label.setAttribute("role", "status");
+  const label = statusElement("small", "muted", t("正在核对质变…", "Checking affinities…"));
   group.append(label);
   host.append(group);
   signal.addEventListener("abort", () => group.remove(), { once: true });

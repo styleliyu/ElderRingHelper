@@ -1,7 +1,7 @@
-import { element as node, button as makeButton } from "../dom";
+import { element as node, button as makeButton, statusElement } from "../dom";
 import { ApiClientError } from "../api/client";
 import type { DatasetChoice, PlayerSearchResponse, PlayerSearchResult } from "../api/types";
-import { datasetScopeLabel, datasetShortName, datasetVersion } from "../datasets";
+import { datasetScopeLabel, datasetShortName, datasetVersion } from "../dataset-selection";
 import { isEn, t } from "../i18n";
 import { resolveRoute } from "../router";
 import { renderCatalogResults, type ResultActions } from "./catalog";
@@ -51,7 +51,8 @@ export function enableGroupNavigation(tabs: HTMLElement, panels: HTMLElement): v
       if (source.getAttribute("aria-pressed") !== "true") source.click();
       const first = [...panels.querySelectorAll<HTMLElement>(".result-link, .multi-group__notice button, .multi-misses button")]
         .find(item => !item.closest("[hidden], [inert], details:not([open])"));
-      focus(first ?? panels.querySelector<HTMLElement>(".multi-group:not([hidden]) h3")
+      focus(first ?? (panels.hidden ? panels.parentElement?.querySelector<HTMLElement>("#multi-progress")
+        : panels.querySelector<HTMLElement>(".multi-group:not([hidden]) h3"))
         ?? panels.parentElement?.querySelector<HTMLElement>("#multi-include-text"));
     } else if (Object.hasOwn(next, event.key)) {
       event.preventDefault();
@@ -96,8 +97,7 @@ export function createGroup(choice: DatasetChoice, show: () => void, refresh: ()
   reload.dataset.action = "refresh-search";
   reload.setAttribute("aria-label", t(`刷新${name}`, `Refresh ${name}`));
   heading.append(title, count, info, reload);
-  const notice = node("div", "multi-group__notice");
-  notice.setAttribute("role", "status");
+  const notice = statusElement("div", "multi-group__notice");
   const body = node("div", "multi-group__body");
   section.append(heading, notice, body);
   const articles: ReadingArticle[] = [];
@@ -165,7 +165,7 @@ function renderMatches(
   const meaning = isEn() && conditions?.interpretation_en ? conditions.interpretation_en : conditions?.interpretation;
   const applied = conditions?.applied?.map(item => isEn() && item.label_en ? item.label_en : item.label);
   const messages = new Set([prompt?.message, notice, ...(issues ?? []), ...(hints ?? [])].filter(Boolean));
-  if (data.degraded_reason) messages.add(t("部分内容暂时无法搜索，结果可能不完整。", "Some entries could not be searched. Results may be incomplete."));
+  if (data.degraded_reason) messages.add(t("部分资料暂时无法加载，结果可能不完整。", "Some data is unavailable. Results may be incomplete."));
   if (applied?.length) {
     const parts = meaning ? [...applied.filter(label => !meaning.includes(label)), meaning] : applied;
     const prefix = issues?.length ? t("尚未执行 · ", "Not applied · ") : "";
@@ -238,10 +238,11 @@ export function renderGroupPage(group: GroupElements, page: GroupPage, controls:
       break;
     }
     case "visual":
+      if (!page.data.cards.length) { total = 0; break; }
       renderVisualResults(fragment, page.data, actions);
-      fragment.querySelector(".visual-heading, h2")?.remove();
+      fragment.querySelector(".visual-heading")?.remove();
       total = fragment.querySelector(".visual-grid")?.childElementCount ?? 0;
-      if (!total && page.data.cards.length) {
+      if (!total) {
         throw new ApiClientError(t("无法确认候选图标所属资料库", "Unverified icon ownership"), "invalid-response");
       }
       break;

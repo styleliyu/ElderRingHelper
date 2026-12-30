@@ -53,6 +53,26 @@ afterEach(() => {
 });
 
 describe("quest flow", () => {
+  it("keeps the current character's own mentions in the prose without linking the reader back to the same article", () => {
+    const self = fixtureEntryDetail("er:character:ranni")!.entry.entity_id;
+    const first = stage(1, edge(1, 2, "exclusive"));
+    first.next_zh = "菈妮让你找菈妮，并问布莱泽。布莱泽会提到城门。";
+    first.mentions = [
+      { start: 0, end: 2, label: "菈妮", entity_id: self },
+      { start: 5, end: 7, label: "菈妮", entity_id: self },
+      { start: 10, end: 13, label: "布莱泽", entity_id: "er:npc:2" },
+      { start: 14, end: 17, label: "布莱泽", entity_id: "er:npc:2" },
+      { start: 20, end: 22, label: "城门", entity_id: "er:place:8" },
+    ].map(item => ({ ...item, field_path: "next_zh", mapping_status: "mapped" as const, evidence_ids: ["text"] }));
+    const { step } = show([first, stage(2)]);
+    const action = step(1).querySelector(".quest-step__next")!;
+    expect(action.textContent).toBe(first.next_zh);
+    expect([...action.querySelectorAll("a")].map(link => link.hash)).toEqual([entryHash("er:npc:2"), entryHash("er:place:8")]);
+    expect(action.querySelector("a")?.id).toBe(anchor(1) + "-link-2");
+    expect(step(1).querySelector<HTMLAnchorElement>(".quest-branch a")?.hash)
+      .toBe(entryHash(self) + "?anchor=" + encodeURIComponent(anchor(2)));
+  });
+
   it("keeps the main action outside the fold and opens reminders before a decision", () => {
     const first = stage(1, edge(1, 2, "exclusive"), edge(1, 3, "exclusive"));
     first.warning_zh = "交出后无法取回。";
@@ -228,7 +248,7 @@ describe("quest flow", () => {
     mountQuestFlow(reading, response.entry, data);
     expect([...shell.querySelectorAll(".questline-stage")].map(row => row.id)).toEqual([1, 2, 3, 4].map(anchor));
     expect(shell.querySelectorAll(".quest-step__next")).toHaveLength(4);
-    expect(shell.querySelector(".questline-heading > span")?.textContent).toBe("本篇 · 共 4 条");
+    expect(shell.querySelector(".questline-heading > span")?.textContent).toBe("本篇");
     expect([1, 2, 3, 4].map(n => step(n).style.getPropertyValue("--quest-depth"))).toEqual(["", "1", "1", ""]);
     expect(step(1).querySelector(".questline-list--exclusive")?.getAttribute("aria-label")).toBe("互斥分支");
     const choices = [...step(1).querySelectorAll(".quest-branch[data-kind=exclusive]")];
@@ -309,7 +329,8 @@ describe("quest flow", () => {
     expect(step(1).querySelector(".quest-step__warning")?.textContent).toBe("仅有文字提示");
     expect(step(3).querySelector(".quest-step__separate")?.textContent).toBe("补充");
     expect(step(3).textContent).not.toContain("后续走向尚无记录");
-    expect(shell.querySelector(".questline-heading > span")?.textContent).toBe("本篇 · 共 2 条");
+    expect(shell.querySelector(".questline-heading > span")?.textContent).toBe("本篇");
+    expect([...shell.querySelectorAll(".questline-stage")].map(row => row.id)).toEqual([1, 3].map(anchor));
   });
 
   it("keeps optional loops, backward paths and failure outcomes in a finite graph", () => {
@@ -398,7 +419,8 @@ describe("quest flow", () => {
       { reward_ref_id: "wrong", mapping_status: "mapped", entity: a.locations[0], field_evidence: [] },
     );
     const { shell, step } = show([a, b, c]);
-    expect(shell.querySelector(".questline-heading > span")?.textContent).toBe("本篇 · 3 步");
+    expect(shell.querySelector(".questline-heading > span")?.textContent).toBe("本篇");
+    expect([...shell.querySelectorAll(".questline-stage")].map(row => row.id)).toEqual([1, 2, 3].map(anchor));
     expect([...shell.querySelectorAll(".questline-stage--continues")].map(row => row.id)).toEqual([anchor(1), anchor(2)]);
     expect(shell.querySelector(".quest-branches")).toBeNull();
     expect(shell.textContent).not.toContain("错误类别");

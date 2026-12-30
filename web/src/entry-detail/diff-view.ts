@@ -619,7 +619,7 @@ function comparisonTable(rows: PublicDiffRow[], modLabel: string, collapse: bool
 
   if (rows.length > limit) {
     const extra = rows.slice(limit).map(createRowNode);
-    const more = t(`另有 ${extra.length} 项改动`, "Show more changes");
+    const more = t("查看更多改动", "Show more changes");
     const toggle = el("button", "text-link dataset-diff-more", more);
     toggle.type = "button";
     toggle.setAttribute("aria-expanded", "false");
@@ -667,15 +667,15 @@ export function renderPublicDatasetDiffSection(section: DetailSection): HTMLElem
     group.push(row);
     groups.set(kind, group);
   }
-  const filter = el("select", "diff-view__filter");
+  const filter = el("select", "diff-view__filter text-select");
   filter.setAttribute("aria-label", t("筛选改动", "Filter changes"));
   filter.hidden = groups.size < 2 || rows.length <= TOP_VISIBLE_ROWS;
-  filter.append(new Option(`${t("全部改动", "All changes")} · ${rows.length}`, "all"));
+  filter.append(new Option(t("全部改动", "All changes"), "all"));
   for (const [kind, group] of groups) {
     const [zh, en] = KINDS[kind];
     const label = kind === "requirement" && group.every(row => row.canonical.startsWith("base"))
       ? t("初始属性", "Starting stats") : t(zh, en);
-    filter.append(new Option(`${label} · ${group.length}`, kind));
+    filter.append(new Option(label, kind));
   }
   const note = el("small", "muted", t("按词条记录对照，不随强化或质变调整。", "Recorded values, independent of upgrades and affinity."));
   function show(kind: string) {

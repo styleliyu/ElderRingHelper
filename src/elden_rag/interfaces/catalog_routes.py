@@ -273,7 +273,7 @@ def install_catalog_routes(app: FastAPI, *, visual_encoders: VisualEncoderPool |
         if titles:
             data = browse_titles(catalog_service, normalized_body)
         elif shared_game:
-            data = browse_game_titles(catalog_service, normalized_body)
+            data = browse_game_titles(catalog_service, normalized_body, service=request.app.state.search_service)
         elif public and dataset_id in GAME_DATASETS:
             data = catalog_service.browse(normalized_body, public_places=True)
         else:

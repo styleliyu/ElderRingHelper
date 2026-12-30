@@ -3,6 +3,7 @@ import type {
   EntryIdentity, QuestEntityLink, QuestEvidence, QuestlineData, QuestStageData, QuestTransitionData,
 } from "../api/types";
 import { isEn, localizedName, t } from "../i18n";
+import { entryHash } from "../router";
 import { hasQuestTrackerMapping } from "./acquisition-view";
 import { rewardLink, stepLink, trackerItem } from "./quest-reward-index";
 import { canTrace, registerQuestLines } from "./quest-lines";
@@ -297,6 +298,14 @@ export function mountQuestFlow(shell: HTMLElement, entry: EntryIdentity, data: Q
   const steps = visibleSteps(shell, data);
   if (!steps.length) return;
   shell.dataset.questId = data.quest_id;
+  const self = entryHash(entry.entity_id);
+  for (const paragraph of shell.querySelectorAll("p.questline-block")) {
+    const seen = new Set([self]);
+    for (const link of paragraph.querySelectorAll<HTMLAnchorElement>("a.questline-link")) {
+      if (seen.has(link.hash)) link.replaceWith(...link.childNodes);
+      else seen.add(link.hash);
+    }
+  }
   const stages = new Map(steps.map(step => [step.data.stage_id, step]));
   const choices = steps.filter(step => step.routes.some(({ target, edge }) =>
     target && target !== step && risk(edge.transition_type)));

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { ApiClient } from "../api/client";
+import { ApiClient, ApiClientError } from "../api/client";
 import { fixtureCrafting } from "../api/fixtures";
 import type { CraftingResponse } from "../api/types";
 import { mountCraftingView } from "./crafting-view";
@@ -20,6 +20,49 @@ function mount(entityId: string, api: ApiClient = new ApiClient({ mode: "fixture
 }
 
 describe("crafting view", () => {
+  it.each([
+    ["demo:material:erdleaf-flower", "这种材料可以制作"],
+    ["demo:consumable:warming-stone", "制作此物品需要"],
+  ])("gives a single recipe direction one heading for %s", async (entityId, title) => {
+    const response = fixtureCrafting(entityId);
+    const container = document.createElement("div");
+    const dispose = mountCraftingView(container, {
+      api: { crafting: async () => response } as unknown as ApiClient, entityId, query: new URLSearchParams(),
+      gameVersion: "1.16", localBuild: response.build_id, updateQuery: vi.fn(),
+    });
+    try {
+      await vi.waitFor(() => expect(container.querySelector("h2")?.textContent).toBe(title));
+      expect(container.querySelector(".crafting-group > h3, .explorer-heading")).toBeNull();
+      expect(container.querySelector(".crafting-card .result-link")).not.toBeNull();
+    } finally { dispose(); }
+  });
+
+  it.each([403, 404, 429, 503])("only offers a retry for a temporary crafting error (%i)", async status => {
+    const api = { crafting: vi.fn().mockRejectedValue(new ApiClientError("private response", "http", status)) };
+    const view = mount("demo:material:erdleaf-flower", api as unknown as ApiClient);
+    try {
+      await vi.waitFor(() => expect(view.container.querySelector(".state-panel--error")).not.toBeNull());
+      expect(!!view.container.querySelector("button")).toBe(status === 429 || status === 503);
+      expect(view.container.textContent).not.toContain("private response");
+    } finally { view.dispose(); }
+  });
+
+  it("retries a failed read in the same direction without allowing an old trigger to re-open a disposed view", async () => {
+    const id = "demo:material:erdleaf-flower";
+    const crafting = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(fixtureCrafting(id));
+    const view = mount(id, { crafting } as unknown as ApiClient, new URLSearchParams("crafting_direction=outputs"));
+    await vi.waitFor(() => expect(view.container.textContent).toContain("重试"));
+    const retry = view.container.querySelector<HTMLButtonElement>(".state-panel--error button")!;
+    retry.focus();
+    retry.click();
+    await vi.waitFor(() => expect(view.container.textContent).toContain("温热石"));
+    expect(crafting.mock.calls[1]?.[1].get("direction")).toBe("outputs");
+    expect(document.activeElement).toBe(view.container);
+    view.dispose();
+    retry.click();
+    expect(crafting).toHaveBeenCalledTimes(2);
+  });
+
   it("shows products reachable from a material with quantities and a detail jump", async () => {
     const view = mount("demo:material:erdleaf-flower");
     await vi.waitFor(() => expect(view.container.textContent).toContain("这种材料可以制作"));

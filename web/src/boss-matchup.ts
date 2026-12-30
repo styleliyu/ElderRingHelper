@@ -1,6 +1,6 @@
 import { matrixFields } from "./api/weapon-matrix";
-import { formLabel, formScopeNotes, formTable, saveForm, selectedForm, type BossForm } from "./boss-forms";
-import { button, element } from "./dom";
+import { formLabel, formScopeNotes, formTable, restoreControl, saveForm, selectedForm, type BossForm } from "./boss-forms";
+import { button, element, statusElement } from "./dom";
 import { DAMAGE_TYPES } from "./entry-detail/entry-summary";
 import { MECHANIC_LABELS_ZH } from "./i18n";
 
@@ -38,13 +38,12 @@ function comparison(left: BossForm, right: BossForm) {
   }
   const damage = sharedLow(left, right, "damage");
   const status = sharedLow(left, right, "status");
-  const summary = element("p", "boss-forms__common");
-  summary.setAttribute("role", "status");
+  const summary = statusElement("p", "boss-forms__common");
   summary.append(element("strong", undefined, "两侧都较低"),
     element("span", undefined, "减免 · " + damage.text),
     element("span", undefined, "初始阈值 · " + status.text));
   const rule = element("p", "boss-resistances__note",
-    "两侧分别取同类可比较数值中最低的两档，保留并列，排除最高档。高亮项在两侧都入选。缺项时只列原值。");
+    "每侧取同类数值最低的两档，保留并列，排除最高档。两侧都入选的项目会高亮。缺项时只列原值。");
   const low = new Set([...damage.keys, ...status.keys]);
   for (const key of left.values.keys()) metric(key, low.has(key));
   panel.append(summary, rule, table, scope);
@@ -69,7 +68,8 @@ export function bossMatchup(rows: BossForm[], build: string, query: URLSearchPar
   if (invalid) chosen.fill(undefined);
   panel.open = requested && (invalid || query.get("matchup") !== "closed");
   let visible = rows;
-  let returnRow: BossForm | undefined;
+  let returnFocus: (() => void) | undefined;
+  const controlFor = (row: BossForm) => cells.get(row)?.querySelector<HTMLElement>("button, select");
 
   const selectors = labels.map((label, side) => {
     const field = element("label");
@@ -112,21 +112,19 @@ export function bossMatchup(rows: BossForm[], build: string, query: URLSearchPar
 
   function choose(side: number, row?: BossForm, fromRow?: BossForm) {
     if (row && (chosen.includes(row) || !visible.includes(row))) return;
-    const originalTop = fromRow && cells.get(fromRow)?.getBoundingClientRect().top;
+    const originalTop = fromRow && controlFor(fromRow)?.getBoundingClientRect().top;
     invalid = false;
     chosen[side] = row;
     refreshChoices();
     for (const [item, host] of cells) updateCell(host, item);
     render();
     if (fromRow && chosen[0] && chosen[1]) {
-      returnRow = fromRow;
+      returnFocus = () => restoreControl(controlFor(fromRow), originalTop);
       panel.open = true;
       summary.focus({ preventScroll: true });
-      panel.scrollIntoView?.({ block: "start" });
+      panel.scrollIntoView?.({ block: "start", behavior: "instant" });
     } else if (fromRow) {
-      const cell = cells.get(fromRow);
-      cell?.querySelector<HTMLElement>("button, select")?.focus({ preventScroll: true });
-      if (cell && originalTop != null) window.scrollBy({ top: cell.getBoundingClientRect().top - originalTop, behavior: "instant" });
+      restoreControl(controlFor(fromRow), originalTop);
     }
     remember();
   }
@@ -157,15 +155,14 @@ export function bossMatchup(rows: BossForm[], build: string, query: URLSearchPar
   }
 
   panel.ontoggle = () => {
-    if (!panel.open && returnRow) {
-      const control = cells.get(returnRow)?.querySelector<HTMLElement>("button, select");
-      returnRow = undefined;
-      control?.focus({ preventScroll: true });
-      control?.scrollIntoView?.({ block: "nearest" });
+    if (!panel.open) {
+      returnFocus?.();
+      returnFocus = undefined;
     }
     remember();
   };
   function filter(matches: BossForm[]) {
+    returnFocus = undefined;
     visible = matches;
     cells.clear();
     refreshChoices();

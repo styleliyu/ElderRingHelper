@@ -24,4 +24,10 @@ describe("state panel", () => {
     expect(panel.getAttribute("aria-live")).toBe("polite");
     expect(panel.getAttribute("aria-busy")).toBe("true");
   });
+
+  it("keeps a single-line progress announcement free of empty body text", () => {
+    const panel = createStatePanel({ kind: "loading", title: "正在整理词条" });
+    expect(panel.querySelector("h2")?.textContent).toBe("正在整理词条");
+    expect(panel.querySelector("p")).toBeNull();
+  });
 });

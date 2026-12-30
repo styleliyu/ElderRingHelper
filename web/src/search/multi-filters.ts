@@ -1,9 +1,9 @@
 import type { DatasetChoice } from "../api/types";
-import { datasetShortName, isGuideDataset } from "../datasets";
+import { datasetShortName, isGuideDataset } from "../dataset-selection";
 import { t } from "../i18n";
-import type { CatalogResponse } from "./catalog";
+import { deferFacetUpdate, type CatalogResponse } from "./catalog";
 import { canFilterDiff, combineFilters, iconCount, supportsScope, unsupportedFilter, type FilterSource } from "./multi-state";
-import { CATALOG_FILTER_KEYS, type SearchState } from "./state";
+import { CATALOG_FILTER_KEYS, isInventory, type SearchState } from "./state";
 
 interface GroupSource extends FilterSource {
   choice: DatasetChoice;
@@ -76,40 +76,22 @@ function applicability(host: Element, choices: DatasetChoice[], count: number): 
 function identifyControls(form: HTMLFormElement): void {
   const counts = new Map<string, number>();
   for (const control of form.querySelectorAll<HTMLElement>("button, input, select, summary")) {
+    if (control.id && !control.id.startsWith("multi-filter-")) continue;
     const group = control.closest("details")?.querySelector<HTMLInputElement>("input[name]")?.name;
-    const name = control.getAttribute("name") || control.classList[0] || control.localName;
+    const name = control.dataset.category || control.getAttribute("name") || control.classList[0] || control.localName;
     const value = control.matches("[type=radio], [type=checkbox]") ? (control as HTMLInputElement).value : "";
     const base = `multi-filter-${group ?? ""}:${name}:${encodeURIComponent(value)}`;
     const index = counts.get(base) ?? 0;
     counts.set(base, index + 1);
-    if (!control.id) control.id = `${base}:${index}`;
+    const id = `${base}:${index}`;
+    if (control.id !== id) control.id = id;
   }
 }
 
 function updateForm(form: HTMLFormElement, data: CatalogResponse): void {
   const active = document.activeElement;
   const focus = active instanceof HTMLElement && form.contains(active) ? active.id : undefined;
-  const saved = new Map<string, { open: boolean; query?: string; scroll: number }>();
-  for (const group of form.querySelectorAll("details")) {
-    const key = group.querySelector<HTMLInputElement>("input[name]")?.name;
-    if (key) saved.set(key, {
-      open: group.open, query: group.querySelector<HTMLInputElement>(".facet-search-input")?.value,
-      scroll: group.querySelector(".catalog-options")?.scrollTop ?? 0,
-    });
-  }
   form.dispatchEvent(new CustomEvent("facetdata", { detail: data }));
-  for (const group of form.querySelectorAll("details")) {
-    const previous = saved.get(group.querySelector<HTMLInputElement>("input[name]")?.name ?? "");
-    if (!previous) continue;
-    group.open = previous.open;
-    const search = group.querySelector<HTMLInputElement>(".facet-search-input");
-    if (search && previous.query) {
-      search.value = previous.query;
-      search.dispatchEvent(new Event("input"));
-    }
-    const options = group.querySelector(".catalog-options");
-    if (options) options.scrollTop = previous.scroll;
-  }
   identifyControls(form);
   if (focus && !active?.isConnected) document.getElementById(focus)?.focus({ preventScroll: true });
 }
@@ -141,7 +123,8 @@ export function multiFilters(form: HTMLFormElement, choices: DatasetChoice[], in
   identifyControls(form);
   let signature = "";
 
-  return (state: SearchState, groups: GroupSource[]): void => {
+  return function update(state: SearchState, groups: GroupSource[]): void {
+    if (deferFacetUpdate(form, () => update(state, groups))) return;
     syncScopeOptions();
     const eligible = groups.filter(group => group.choice.available);
     illustrated.closest("label")!.hidden = !illustrated.checked && eligible.length > 0
@@ -150,6 +133,7 @@ export function multiFilters(form: HTMLFormElement, choices: DatasetChoice[], in
       const status = group.section?.dataset.status;
       return status !== "skipped" && status !== "missing-icons";
     }));
+    metadata.showCounts = !isInventory(state) && !state.visual;
     const fingerprint = JSON.stringify(metadata);
     if (fingerprint !== signature) {
       updateForm(form, metadata);

@@ -43,7 +43,7 @@ function mount(api: ApiClient, known?: EntryDetailResponse, choice = book) {
   return trigger;
 }
 
-function setup(compatible = 24) {
+function setup(compatible = 24, builtIn = 0) {
   history.replaceState({ p10Navigation: 7 }, "", "#/home");
   const api = new ApiClient({ mode: "fixture" });
   const suggestions = vi.spyOn(api, "suggestions").mockResolvedValue({
@@ -52,7 +52,7 @@ function setup(compatible = 24) {
   const load = vi.spyOn(api, "entryDetail").mockImplementation(async id => detail(id));
   const links = vi.spyOn(api, "entryLinks").mockImplementation(async (id, version, filter): Promise<EntryLinks> => {
     const start = Number(filter.cursor ?? 0);
-    const total = filter.kind === "ash_compatible" ? compatible : 0;
+    const total = filter.kind === "ash_compatible" ? compatible : builtIn;
     const items = Array.from({ length: Math.min(total - start, filter.limit) }, (_, i) => weapon(id, start + i));
     return {
       entity_id: id, build_id: version, dataset_id: owner, kind: filter.kind, direction: "in", items, total,
@@ -144,6 +144,75 @@ it("uses the mounted entry again and restores its expanded results in one reques
   expect(history.state).toEqual({ reading: { y: 42 } });
 });
 
+it("restores the same filtered entry on repeated Back, until the reader dismisses it", async () => {
+  const { api } = setup();
+  const known = detail(skills[0]!);
+  const entry = entryHash(known.entry.entity_id);
+  const arrive = (visit: number) => {
+    history.replaceState({ p10Navigation: visit }, "", entry);
+    mount(api, known);
+  };
+  history.replaceState({ p10Navigation: 42 }, "", entry);
+  mount(api, known).click();
+  await vi.waitFor(() => expect(rows()).toHaveLength(4));
+  const filter = () => document.querySelector<HTMLInputElement>(".relation-filter input")!;
+  filter().value = "武器1";
+  filter().dispatchEvent(new InputEvent("input"));
+  await vi.waitFor(() => expect(rows()[1]?.textContent).toBe("武器10"));
+  leave(rows()[1]!);
+  mount(api, known);
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("武器10"));
+  expect(history.state).toEqual({ p10Navigation: 42 });
+  arrive(43);
+  await Promise.resolve();
+  expect(document.querySelector("dialog")).toBeNull();
+  arrive(42);
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("武器10"));
+  expect(filter().value).toBe("武器1");
+  expect(history.state).toEqual({ p10Navigation: 42 });
+  document.querySelector("dialog")!.dispatchEvent(new Event("cancel"));
+  arrive(43);
+  arrive(42);
+  await Promise.resolve();
+  expect(document.querySelector("dialog")).toBeNull();
+});
+
+it("keeps filters editable after a related group fails and retries with the latest query", async () => {
+  const { api, links } = setup(4, 3);
+  const known = detail(skills[0]!);
+  const field = () => document.querySelector<HTMLInputElement>(".relation-filter input")!;
+  const category = () => document.querySelector<HTMLSelectElement>(".relation-filter select")!;
+  const match = () => document.querySelector<HTMLAnchorElement>('[data-kind="ash_compatible"] li > a')!;
+  const search = (q: string) => {
+    field().value = q;
+    field().dispatchEvent(new InputEvent("input"));
+  };
+  mount(api, known).click();
+  await vi.waitFor(() => expect(rows()).toHaveLength(7));
+  category().value = "可安装此战灰";
+  category().dispatchEvent(new Event("change"));
+  search("武器1");
+  expect(match().textContent).toBe("武器1");
+  leave(match());
+  links.mockRejectedValueOnce(new Error("offline"));
+  mount(api, known);
+  const retry = () => button(".icon-lookup__result > [role=status] button");
+  await vi.waitFor(() => expect(retry()).toBeTruthy());
+  expect(document.activeElement).toBe(match());
+  expect(field().value).toBe("武器1");
+  search("无结果");
+  expect(match()).toBeNull();
+  retry().click();
+  await vi.waitFor(() => expect(field()?.value).toBe("无结果"));
+  expect(category().value).toBe("可安装此战灰");
+  expect(document.activeElement).toBe(field());
+  expect(match()).toBeNull();
+  expect(document.querySelector(".relation-filter + [role=status]")?.textContent).toContain("没有匹配");
+  search("");
+  expect(match().textContent).toBe("武器0");
+  expect(links).toHaveBeenCalledTimes(6);
+});
+
 it("revalidates material names and recipes without persisting the search, quantities or result content", async () => {
   const { api, suggestions, load } = setup();
   const materials = ["蘑菇", "火星蝶"].map((name, i) => ({
@@ -212,8 +281,12 @@ it("searches beyond the first skill page and returns to the filtered weapon with
   const heading = () => document.querySelector('[data-kind="ash_compatible"] strong')?.textContent;
   const more = () => button('[data-kind="ash_compatible"] button');
   const requests = () => links.mock.calls.map(([, , q]) => [q.kind, q.limit, q.cursor]);
+  filter().value = "wuqi";
+  filter().dispatchEvent(new InputEvent("input", { isComposing: true }));
+  expect(links).toHaveBeenCalledTimes(2);
+  expect(rows()).toHaveLength(4);
   filter().value = "武器１６";
-  filter().dispatchEvent(new Event("input"));
+  filter().dispatchEvent(new CompositionEvent("compositionend"));
   await vi.waitFor(() => expect(heading()).toBe("可安装此战灰 · 11"));
   expect(requests()).toEqual([
     ["built_in", 4, undefined], ["ash_compatible", 4, undefined],

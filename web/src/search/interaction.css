@@ -1,0 +1,28 @@
+.search-results[aria-busy="true"] > [inert], .multi-group__body[inert],
+:is(.mod-list, .mod-mechanics) > [inert] {
+  visibility: hidden;
+  transition: visibility 0s .18s;
+}
+:is(.mod-list, .mod-mechanics) > [inert] :is(td, li),
+.search-results [inert] :is(.entry-thumbnail, .catalog-result-text, .visual-card) { position: relative; }
+:is(.mod-list, .mod-mechanics) > [inert] :is(td, li)::before,
+.search-results [inert] :is(.entry-thumbnail, .catalog-result-text, .visual-card)::before {
+  content: "";
+  visibility: visible;
+  position: absolute;
+  inset: 45% auto auto 2%;
+  width: 63%;
+  height: .7rem;
+  background: var(--color-line);
+  animation: search-wait .12s .18s backwards;
+}
+.search-results [inert] .entry-thumbnail::before {
+  inset: .25rem 0;
+  width: auto;
+  height: auto;
+}
+.search-results [inert] :is(.catalog-result-text, .visual-card)::before {
+  inset: .85rem auto auto .15rem;
+  box-shadow: 0 1.45rem var(--color-line);
+}
+@keyframes search-wait { from { opacity: 0; } }

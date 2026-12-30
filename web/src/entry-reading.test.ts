@@ -233,6 +233,27 @@ describe("restoring the same reading session", () => {
     try { expect(document.activeElement).toBe(link); } finally { returned.dispose(); }
   });
 
+  it("keeps the restored right column during a delayed layout, then follows the reader", () => {
+    host.innerHTML = `<div class="detail-sections">
+      <section id="section-weapon" class="detail-section"></section>
+      <div class="weapon-reading"><section id="section-acquisition" class="detail-section"></section></div></div>`;
+    history.replaceState({ reading: {
+      owner, entity: id, build: detail.build_id, section: "section-acquisition", offset: 126, y: 223,
+    } }, "", path + "?anchor=section-acquisition");
+    vi.stubGlobal("scrollY", 223);
+    for (const section of host.querySelectorAll("section")) {
+      section.getBoundingClientRect = () => new DOMRect(0, 126, 240, 300);
+    }
+    const position = rememberReading(host, owner, detail, history, location);
+    try {
+      window.dispatchEvent(new Event("scroll"));
+      expect(history.state.reading).toMatchObject({ section: "section-acquisition", y: 223, offset: 126 });
+      window.dispatchEvent(new WheelEvent("wheel", { deltaY: 30 }));
+      position.save();
+      expect(history.state.reading.section).toBe("section-weapon");
+    } finally { position.dispose(); }
+  });
+
   it.each(["wheel", "pointerdown", "keydown", "touchstart"])("keeps a deep link in view only until %s", event => {
     host.innerHTML = '<div class="detail-sections"><section class="detail-section" id="section-acquisition"><div tabindex="-1"></div></section></div>';
     const target = host.querySelector<HTMLElement>("section div")!;
@@ -335,6 +356,140 @@ describe("restoring the same reading session", () => {
     } finally { translated.dispose(); }
   });
 
+  it.each(["source", "moved", "offscreen"])("restores a map source on Forward only if still reading it (%s)", mode => {
+    history.replaceState({}, "", path + "?anchor=section-acquisition");
+    host.innerHTML = '<div class="detail-sections"><section id="section-acquisition"><div tabindex="-1" class="acquisition-card--target"></div><button>其他</button></section></div>';
+    const card = host.querySelector<HTMLElement>(".acquisition-card--target")!;
+    const bounds = vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(0, mode === "offscreen" ? -400 : 210, 280, 160));
+    const original = rememberReading(host, owner, detail, history, location);
+    const focus = mode === "moved" ? host.querySelector("button")! : card;
+    focus.focus();
+    original.save();
+    original.dispose();
+    focus.blur();
+    bounds.mockReturnValue(new DOMRect(0, 510, 280, 160));
+    const returned = rememberReading(host, owner, detail, history, location);
+    try {
+      expect(document.activeElement).toBe(mode === "source" ? card : document.body);
+      if (mode === "source") expect(window.scrollTo).toHaveBeenCalledWith({ top: 300, behavior: "instant" });
+    } finally { returned.dispose(); }
+  });
+
+  it("matches the expanded source and its summary by acquisition id when the order changes", () => {
+    const card = (key: string) => `<li class="acquisition-card" data-acquisition-id="${key}">
+      <details class="acquisition-details"><summary>线索详情</summary><p>来源</p></details></li>`;
+    const list = (a: string, b: string) => `<div class="detail-sections"><section id="section-acquisition">
+      <ol>${card(a)}${card(b)}</ol></section></div>`;
+    host.innerHTML = list("first", "second");
+    const original = rememberReading(host, owner, detail, history, location);
+    const note = host.querySelectorAll("details")[1]!;
+    note.open = true;
+    note.querySelector("summary")!.focus();
+    original.save();
+    original.dispose();
+    host.innerHTML = list("second", "first");
+    const returned = rememberReading(host, owner, detail, history, location);
+    try {
+      expect([...host.querySelectorAll("details")].map(d => d.open)).toEqual([true, false]);
+      expect(document.activeElement).toBe(host.querySelector("summary"));
+    } finally { returned.dispose(); }
+  });
+
+  it.each([true, false])("keeps the source and its late grace list independent on translation (open %s)", async expanded => {
+    const source = '<li class="acquisition-card" data-acquisition-id="one">'
+      + '<details class="acquisition-details"><summary>线索详情</summary></details></li>';
+    const graces = '<div class="acquisition-location-links"><details><summary>附近赐福</summary></details></div>';
+    host.innerHTML = '<div class="detail-sections"><section id="section-acquisition"><ol>' + source + '</ol></section></div>';
+    const outer = host.querySelector("details")!;
+    const original = rememberReading(host, owner, detail, history, location);
+    outer.open = true;
+    outer.insertAdjacentHTML("beforeend", graces);
+    outer.querySelector("details")!.open = expanded;
+    outer.querySelector<HTMLElement>("details summary")!.focus();
+    original.save();
+    original.dispose();
+    outer.open = false;
+    outer.querySelector("div")!.remove();
+    const translated = rememberReading(host, owner, detail, history, location, undefined, true);
+    try {
+      await Promise.resolve();
+      expect(outer.open).toBe(true);
+      outer.insertAdjacentHTML("beforeend", graces);
+      await vi.waitFor(() => expect(document.activeElement).toBe(outer.querySelector("details summary")));
+      expect(outer.querySelector("details")!.open).toBe(expanded);
+    } finally { translated.dispose(); }
+  });
+
+  it("restores keyboard navigation on Forward, preferring the last visible inventory row or focused product", () => {
+    host.tabIndex = -1;
+    host.innerHTML = '<div class="detail-sections"><section id="overview"><details class="guide-stock">'
+      + '<summary>商品</summary><li data-offer-index="2"><a href="#/entry/er%3Agoods%3A3">锻造石</a></li></details></section></div>';
+    const row = host.querySelector("li")!;
+    const item = host.querySelector("a")!;
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 320, 240, 180));
+    vi.spyOn(item, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 330, 120, 44));
+    host.focus();
+    const first = rememberReading(host, owner, detail, history, location);
+    first.dispose();
+    host.blur();
+    const returned = rememberReading(host, owner, detail, history, location);
+    expect(document.activeElement).toBe(host);
+    host.querySelector("details")!.open = true;
+    returned.save();
+    returned.dispose();
+    host.blur();
+    const resumed = rememberReading(host, owner, detail, history, location);
+    expect(document.activeElement).toBe(row);
+    item.focus();
+    resumed.dispose();
+    item.blur();
+    const last = rememberReading(host, owner, detail, history, location);
+    try { expect(document.activeElement).toBe(item); }
+    finally { last.dispose(); }
+  });
+
+  it("keeps an open inventory on the visible offer through a translation without storing its quantity", async () => {
+    const shop = (top: number) => {
+      host.innerHTML = '<div class="detail-sections"><section id="overview"><details class="guide-stock">'
+        + '<summary>商品</summary><div data-offer-index="8"><input value="1063"></div></details></section></div>';
+      vi.spyOn(host.querySelector("[data-offer-index]")!, "getBoundingClientRect")
+        .mockReturnValue(new DOMRect(0, top, 280, 180));
+      return host.querySelector("details")!;
+    };
+    vi.stubGlobal("scrollY", 450);
+    vi.stubGlobal("innerHeight", 800);
+    const opened = shop(308);
+    const original = rememberReading(host, owner, detail, history, location);
+    opened.open = true;
+    original.save();
+    original.dispose();
+    expect(JSON.stringify(history.state)).not.toContain("1063");
+    const translated = shop(361);
+    const reading = rememberReading(host, owner, detail, history, location, undefined, true);
+    try {
+      await Promise.resolve();
+      expect(translated.open).toBe(true);
+      expect(window.scrollTo).toHaveBeenCalledWith({ top: 503, behavior: "instant" });
+    } finally { reading.dispose(); }
+  });
+
+  it("returns to an unsaved workshop draft only on the same visit, without serializing its fields", () => {
+    const panel = () => panelHistory(host, owner, "a", id, history, location);
+    const draft = { kind: "workshop" as const, fields: ["24", "14", "", "", ""], equipped: false, open: true, twoHanded: true };
+    panel().write("workshopDraft", draft);
+    const visit = history.state;
+    expect(JSON.stringify(visit)).not.toContain("fields");
+    expect(panel().read("workshopDraft")).toEqual(draft);
+    const replace = vi.spyOn(history, "replaceState");
+    panel().write("workshopDraft", { ...draft, open: false });
+    expect(replace).not.toHaveBeenCalled();
+    expect(panelHistory(host, owner, "next", id, history, location).read("workshopDraft")).toBeUndefined();
+    history.replaceState(null, "", path);
+    expect(panel().read("workshopDraft")).toBeUndefined();
+    history.replaceState(visit, "", path);
+    expect(panel().read("workshopDraft")).toEqual({ ...draft, open: false });
+  });
+
   it("scopes independent panels to owner, build and article without overwriting other history", () => {
     const panel = panelHistory(host, owner, "a", id, history, location);
     panel.write("matrix", view);
@@ -387,6 +542,25 @@ describe("restoring the same reading session", () => {
     position.save();
     expect(history.state.reading).toMatchObject({ ...old, open: ["boss"] });
     position.dispose();
+  });
+
+  it("waits for the full quest step when a regional clue temporarily has the same destination", async () => {
+    host.innerHTML = '<div class="detail-sections"><section id="section-acquisition">'
+      + '<section id="section-quest-rewards"><a href="#/entry/stage">Step 8</a></section></section></div>';
+    const step = host.querySelector("a")!;
+    const rewards = step.parentElement!;
+    const first = rememberReading(host, owner, detail, history, location);
+    step.onclick = event => event.preventDefault();
+    step.click();
+    first.dispose();
+    const clue = step.cloneNode() as HTMLAnchorElement;
+    rewards.replaceWith(clue);
+    const back = rememberReading(host, owner, detail, history, location);
+    try {
+      expect(document.activeElement).not.toBe(clue);
+      clue.replaceWith(rewards);
+      await vi.waitFor(() => expect(document.activeElement).toBe(step));
+    } finally { back.dispose(); }
   });
 
   it("waits for the original asynchronous section when an earlier section links to the same stage", async () => {
@@ -489,6 +663,123 @@ describe("restoring the same reading session", () => {
       await Promise.resolve();
       expect(document.activeElement).toBe(interrupted ? document.body : summary);
       expect(window.scrollTo).not.toHaveBeenCalled();
+    } finally { returned.dispose(); }
+  });
+
+  it("reopens the quoted passage on Forward even when its text is taller than the viewport", () => {
+    host.innerHTML = '<div class="detail-sections"><section id="guide"><details id="guide-excerpt" class="guide-excerpt" open>'
+      + '<summary>指南原文</summary>原文</details></section></div>';
+    const passage = host.querySelector("details")!;
+    const rect = vi.spyOn(passage, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 187, 273, 1146));
+    const reading = rememberReading(host, owner, detail, history, location);
+    try {
+      passage.tabIndex = -1;
+      passage.focus();
+      history.replaceState(history.state, "", path + "?anchor=guide-excerpt");
+      reading.save();
+    } finally { reading.dispose(); }
+    expect(history.state.reading).toMatchObject({ focus: "guide-excerpt", focusOffset: 187, open: ["guide-excerpt"] });
+    passage.blur();
+    passage.open = false;
+    passage.removeAttribute("tabindex");
+    rect.mockReturnValue(new DOMRect(0, 410, 273, 1146));
+    const forward = rememberReading(host, owner, detail, history, location);
+    try {
+      expect(passage.open).toBe(true);
+      expect(document.activeElement).toBe(passage);
+      expect(window.scrollTo).toHaveBeenLastCalledWith({ top: 223, behavior: "instant" });
+    } finally { forward.dispose(); }
+  });
+
+  it.each([true, false])("restores a guide material budget's open state (%s) even if its default differs", async open => {
+    host.innerHTML = '<a href="#/entry/er%3Agoods%3A1">同一材料</a><details class="guide-smithing"><summary>武器强化预算</summary></details>';
+    const panel = host.querySelector("details")!;
+    const link = host.querySelector("a")!.cloneNode(true) as HTMLAnchorElement;
+    panel.open = open;
+    panel.append(link);
+    const first = rememberReading(host, owner, detail, history, location);
+    if (open) link.focus();
+    first.save();
+    first.dispose();
+    link.remove();
+    panel.open = !open;
+    const returned = rememberReading(host, owner, detail, history, location);
+    try {
+      expect(panel.open).toBe(open);
+      if (open) {
+        panel.append(link);
+        await Promise.resolve();
+        expect(document.activeElement).toBe(link);
+      }
+    } finally { returned.dispose(); }
+  });
+
+  it("remembers the cited article when filtering changes the order of links to the same excerpt", () => {
+    const cite = (id: number) => '<article class="guide-link"><a class="guide-link__target" href="#/entry/er%3Agoods%3A'
+      + id + '">物品</a><details open><summary>依据</summary>'
+      + '<a class="guide-link__source" href="#/entry/er%3Agoods%3A3?anchor=guide-excerpt">查看原文</a></details></article>';
+    host.innerHTML = cite(2);
+    const first = rememberReading(host, owner, detail, history, location);
+    host.querySelector<HTMLAnchorElement>(".guide-link__source")!.focus();
+    first.save();
+    first.dispose();
+    host.innerHTML = cite(1) + cite(2);
+    const returned = rememberReading(host, owner, detail, history, location);
+    try {
+      expect(document.activeElement).toBe(host.querySelectorAll(".guide-link__source")[1]);
+    } finally { returned.dispose(); }
+  });
+
+  it("holds the focused correction in view through late content only until the reader moves on", () => {
+    let resize!: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    const scroll = vi.fn();
+    vi.stubGlobal("scrollBy", scroll);
+    host.innerHTML = '<details class="entry-feedback" open><summary>修正</summary><button type="submit">提交</button></details>';
+    const button = host.querySelector("button")!;
+    const bounds = vi.spyOn(button, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 310, 90, 44));
+    const first = rememberReading(host, owner, detail, history, location);
+    try {
+      window.dispatchEvent(new Event("pointerdown"));
+      button.focus();
+      bounds.mockReturnValue(new DOMRect(0, 412, 90, 44));
+      resize();
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 102, behavior: "instant" });
+      window.dispatchEvent(new Event("wheel"));
+      resize();
+      expect(scroll).toHaveBeenCalledTimes(1);
+    } finally { first.dispose(); }
+  });
+
+  it("returns to the submit control when the correction form arrives late without recording its contents", async () => {
+    const panel = document.createElement("details");
+    panel.className = "entry-feedback";
+    panel.open = true;
+    panel.innerHTML = '<summary>修正</summary><form><textarea>本机私有意见</textarea><button type="submit">提交</button></form>';
+    host.append(panel);
+    const button = panel.querySelector("button")!;
+    const rect = vi.spyOn(button, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 520, 110, 48));
+    const first = rememberReading(host, owner, detail, history, location);
+    try {
+      button.focus();
+      first.save();
+      expect(history.state.reading).toMatchObject({ focus: "correction", focusIndex: 1, focusOffset: 520 });
+      expect(JSON.stringify(history.state)).not.toContain("本机私有意见");
+    } finally { first.dispose(); }
+    panel.remove();
+    panel.open = false;
+    rect.mockReturnValue(new DOMRect(0, 755, 110, 48));
+    const returned = rememberReading(host, owner, detail, history, location);
+    try {
+      host.append(panel);
+      await Promise.resolve();
+      expect(panel.open).toBe(true);
+      expect(document.activeElement).toBe(button);
+      expect(window.scrollTo).toHaveBeenLastCalledWith({ top: 235, behavior: "instant" });
     } finally { returned.dispose(); }
   });
 
@@ -627,6 +918,32 @@ describe("restoring the same reading session", () => {
       expect(document.activeElement).toBe(action === "return" ? link : document.body);
       if (action === "return") expect(window.scrollTo).toHaveBeenLastCalledWith({ top: 155, behavior: "instant" });
       else expect(window.scrollTo).not.toHaveBeenCalled();
+    } finally { returned.dispose(); }
+  });
+
+  it.each([false, true])("waits for the original trial button to be ready on Back (cancel=%s)", async cancel => {
+    host.innerHTML = '<div class="detail-sections"><section id="gear"><button data-trial-return="wearable">试配</button>'
+      + '<button data-trial-return="alternative-42"><span>试配</span></button></section></div>';
+    const target = host.querySelector<HTMLButtonElement>('[data-trial-return="alternative-42"]')!;
+    const rect = vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 360, 90, 40));
+    const first = rememberReading(host, owner, detail, history, location);
+    try {
+      target.querySelector("span")!.click();
+      expect(history.state.reading).toMatchObject({ focus: "trial:alternative-42", focusOffset: 360, focusSection: "gear" });
+    } finally { first.dispose(); }
+    target.remove();
+    target.disabled = true;
+    const returned = rememberReading(host, owner, detail, history, location);
+    try {
+      host.querySelector("section")!.append(target);
+      await Promise.resolve();
+      expect(document.activeElement).toBe(document.body);
+      if (cancel) window.dispatchEvent(new Event("wheel"));
+      rect.mockReturnValue(new DOMRect(0, 500, 90, 40));
+      target.disabled = false;
+      await Promise.resolve();
+      expect(document.activeElement).toBe(cancel ? document.body : target);
+      if (!cancel) expect(window.scrollTo).toHaveBeenLastCalledWith({ top: 140, behavior: "instant" });
     } finally { returned.dispose(); }
   });
 

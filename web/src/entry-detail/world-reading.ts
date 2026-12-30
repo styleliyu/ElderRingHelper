@@ -4,7 +4,7 @@ import { matchesSettings } from "../compare-basis";
 import { node, sectionByKind, weaponStat } from "../compare-fields";
 import { matchesQuery } from "../dataset-comparison/identity";
 import { datasetShortName, isGuideDataset, isNameOnlyCatalog, selectedDatasets } from "../dataset-selection";
-import { button, deferWhilePressed } from "../dom";
+import { button, deferWhilePressed, statusElement } from "../dom";
 import { readingIntent } from "../entry-reading";
 import { displayEntryNames, isEn, t } from "../i18n";
 import { selectionHref } from "../router";
@@ -68,7 +68,12 @@ export interface ReadingResume {
   listTop: number;
   panelTop: number;
 }
-const restoring = new WeakMap<ApiClient, { resume: ReadingResume; details: PairDetails }>();
+const restoring = new WeakMap<ApiClient, { resume: ReadingResume; details: PairDetails; sheet?: string }>();
+
+export function returningSheet(api: ApiClient) {
+  const pending = restoring.get(api);
+  return pending && (pending.sheet ?? null);
+}
 
 function replacementConfirmed(
   current: DatasetChoice, other: DatasetChoice, left: EntryDetailResponse, right: EntryDetailResponse, version: string,
@@ -131,14 +136,16 @@ async function returnToReading(
   trip: NonNullable<ReturnType<typeof takeReadingReturn>>, trigger: HTMLButtonElement | undefined,
   api: ApiClient, detail: EntryDetailResponse, choices: DatasetChoice[], selected: string[], signal: AbortSignal,
 ) {
-  const { request, resume } = trip;
+  const { request, resume, sheet } = trip;
+  let restored = false;
   const { pair, sourceQuery } = resume;
   const stop = () => request.abort();
   const href = location.href;
   const ready = () => !signal.aborted && !request.signal.aborted && api.datasetId === pair[0].dataset
     && selected.join() === resume.selected.join() && selected.includes(pair[0].dataset)
     && (selected.length === 1 || selected.includes(pair[1].dataset)) && location.href === href && !document.querySelector("dialog[open]")
-    && !history.state?.lookupFor && !history.state?.previewFor && trigger?.isConnected && !trigger.disabled;
+    && (sheet ? history.state?.lookupFor?.id === sheet && history.state.lookupFor.href === href : !history.state?.lookupFor)
+    && !history.state?.previewFor && trigger?.isConnected && !trigger.disabled;
   try {
     const current = choices.find(book => book.id === pair[0].dataset);
     const other = choices.find(book => book.id === pair[1].dataset);
@@ -148,14 +155,15 @@ async function returnToReading(
     signal.addEventListener("abort", stop, { once: true });
     const details = await bounded(request, verifyReturn(api, resume, request.signal));
     if (!details || !ready()) return;
-    restoring.set(api, { resume, details });
+    restoring.set(api, { resume, details, sheet });
     trigger.click();
+    restored = !!document.querySelector("dialog.same-name-lookup--reading[open]");
   } catch {
     // A stale or interrupted return leaves the underlying article in control.
   } finally {
     restoring.delete(api);
     signal.removeEventListener("abort", stop);
-    trip.finish();
+    trip.finish(restored);
   }
 }
 
@@ -273,8 +281,7 @@ function nameSearch(options: Options, targets: DatasetChoice[], pick: (item: Tar
   input.required = true;
   const submit = node("button", "button button--secondary", t("查找", "Find"));
   submit.type = "submit";
-  const status = node("p", "muted");
-  status.setAttribute("role", "status");
+  const status = statusElement("p", "muted");
   const results = node("div", "world-reading__manual");
   results.setAttribute("aria-live", "polite");
   form.append(select, input, submit, status, results);
@@ -520,10 +527,9 @@ export function createWorldReading(options: Options) {
   const picks = new WeakMap<HTMLButtonElement, Target>();
   const area = node("div", "same-name-lookup__list world-reading");
   const bar = node("div", "world-reading__bar");
-  const change = node("select");
+  const change = node("select", "text-select");
   change.setAttribute("aria-label", t("切换并读词条", "Switch comparison entry"));
-  const basis = node("span", "muted");
-  basis.setAttribute("role", "status");
+  const basis = statusElement("span", "muted");
   const swap = button(t("交换左右", "Swap sides"));
   const pin = button(t("存为常用", "Save pair"));
   swap.hidden = pin.hidden = true;
@@ -596,8 +602,7 @@ export function createWorldReading(options: Options) {
     swap.onclick = null;
     pin.onclick = null;
     basis.textContent = "";
-    const status = node("p", "muted", t("正在读取", "Reading"));
-    status.setAttribute("role", "status");
+    const status = statusElement("p", "muted", t("正在读取", "Reading"));
     area.replaceChildren(status);
     area.scrollTop = 0;
     try {

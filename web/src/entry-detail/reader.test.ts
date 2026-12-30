@@ -73,6 +73,42 @@ function simulateColumns(trigger: HTMLElement, panel: () => HTMLDialogElement | 
   return { scroll, top };
 }
 
+it("does not open previews underneath an active lookup dialog", async () => {
+  const { read, first, second, panel } = setup();
+  const lookup = document.createElement("dialog");
+  first.after(lookup);
+  first.focus();
+  lookup.open = true;
+  await vi.advanceTimersByTimeAsync(340);
+  lookup.append(second);
+  second.focus();
+  second.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }));
+  key(second, "Enter", true);
+  await vi.advanceTimersByTimeAsync(340);
+  expect(panel()).toBeNull();
+  expect(read).not.toHaveBeenCalled();
+  lookup.remove();
+  first.focus();
+  await vi.advanceTimersByTimeAsync(340);
+  expect(read).toHaveBeenCalledOnce();
+  expect(panel()?.open).toBe(true);
+});
+
+it("leaves Escape to the top dialog while an article is pinned", async () => {
+  const { preview, panel } = setup();
+  preview.click();
+  await vi.advanceTimersByTimeAsync(0);
+  const lookup = document.createElement("dialog");
+  document.body.append(lookup);
+  lookup.open = true;
+  const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  expect(lookup.dispatchEvent(escape)).toBe(true);
+  expect(panel()?.open).toBe(true);
+  lookup.remove();
+  key(document, "Escape");
+  expect(panel()?.open).not.toBe(true);
+});
+
 it("holds the source link in place on pin and at its latest visible position on close", async () => {
   const { first, panel } = setup();
   const { scroll, top } = simulateColumns(first, panel);
@@ -95,6 +131,24 @@ it("holds the source link in place on pin and at its latest visible position on 
   expect(top()).toBe(451);
   expect(document.activeElement).toBe(first);
   expect(scroll).toHaveBeenCalledTimes(4);
+});
+
+it("keeps the last trigger in place when pinning would exceed the new scroll limit", async () => {
+  const { preview, panel } = setup();
+  const section = preview.parentElement!;
+  const { scroll, top } = simulateColumns(preview, panel);
+  scroll.mockImplementation(({ top }: ScrollToOptions) => {
+    const limit = 1374 + (parseFloat(section.style.marginBlockEnd) || 0);
+    vi.stubGlobal("scrollY", Math.min(top!, limit));
+  });
+  preview.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(top()).toBe(378);
+  expect(section.style.marginBlockEnd).toBe("48px");
+  key(document, "Escape");
+  expect(top()).toBe(378);
+  expect(section.style.marginBlockEnd).toBe("");
+  expect(document.activeElement).toBe(preview);
 });
 
 it("keeps a returning preview button below the sticky directory after scrolling past it", async () => {
@@ -215,11 +269,27 @@ it("does not read a self link, an external address, a configuration or a fly-by"
   await vi.advanceTimersByTimeAsync(350);
   const brief = add(weapon);
   brief.dispatchEvent(new PointerEvent("pointerover", { pointerType: "mouse", bubbles: true }));
+  brief.dispatchEvent(new PointerEvent("pointermove", { pointerType: "mouse", bubbles: true }));
   await vi.advanceTimersByTimeAsync(220);
   brief.dispatchEvent(new PointerEvent("pointerout", { pointerType: "mouse", bubbles: true }));
   await vi.advanceTimersByTimeAsync(420);
   expect(read).not.toHaveBeenCalled();
   expect(panel()).toBeNull();
+});
+
+it("waits for the mouse to move when a restored link appears under a stationary pointer", async () => {
+  const { first, panel, read } = setup();
+  const mouse = { pointerType: "mouse", bubbles: true };
+  first.dispatchEvent(new PointerEvent("pointerover", mouse));
+  await vi.advanceTimersByTimeAsync(500);
+  expect(read).not.toHaveBeenCalled();
+  expect(panel()).toBeNull();
+  first.dispatchEvent(new PointerEvent("pointermove", mouse));
+  await vi.advanceTimersByTimeAsync(250);
+  first.dispatchEvent(new PointerEvent("pointermove", mouse));
+  await vi.advanceTimersByTimeAsync(70);
+  expect(read).toHaveBeenCalledOnce();
+  expect(panel()?.classList.contains("wiki-reader--floating")).toBe(true);
 });
 
 it.each([false, true])("restores a link without reopening its preview, even when delayed (%s)", async delayed => {

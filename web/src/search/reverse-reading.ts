@@ -4,6 +4,7 @@ import type { EntryDetailResponse } from "../api/types";
 import { text } from "../api/wiki-validation";
 import { configLabel, type Config } from "../entry-detail/mechanic-configuration";
 import { records } from "../entry-detail/section-data";
+import { planQuery } from "../entry-detail/workshop-plans";
 import { CLASS_GEAR_SLOT_LABELS_EN, displayEntryNames, t } from "../i18n";
 import { entryHash } from "../router";
 import type { ReverseContext, ReverseGroup, ReverseRow } from "./reverse-links";
@@ -92,13 +93,12 @@ function chapterLinks(detail: EntryDetailResponse): ChapterGroup[] {
   return groups;
 }
 
-export async function enchantmentTrial(ctx: ReverseContext) {
+export function enchantmentTrial(ctx: ReverseContext) {
   if (!localEdition(ctx) || ctx.book.capabilities?.weapon_matrix !== true || !ctx.api.weaponEffects) return;
-  const { planQuery } = await import("../entry-detail/workshop-plans");
   return (config: Config, coating: string) => {
     const plan = planQuery({ ...config, ash: "", coating }, ctx.detail.build_id);
-    return [{ label: t("在工坊试配", "Try in workshop"),
-      href: ctx.page(entryHash(config.id) + "?" + plan + "&anchor=section-weapon") }];
+    return { label: t("在工坊试配", "Try in workshop"),
+      href: ctx.page(entryHash(config.id) + "?" + plan + "&anchor=section-weapon") };
   };
 }
 
@@ -112,7 +112,7 @@ async function readEnchantments(ctx: ReverseContext): Promise<ReverseGroup[]> {
   if (!ctx.current()) return [];
   const row = weaponConditions(raw, detail.build_id, config, stat);
   if (!row?.can_enchant) return [];
-  const trial = await enchantmentTrial(ctx);
+  const trial = enchantmentTrial(ctx);
   if (!ctx.current() || selectedWeapon(detail, detail)?.stat !== stat) return [];
   const greases: ReverseRow[] = [], spells: ReverseRow[] = [];
   for (const ref of row.links) {
@@ -122,7 +122,7 @@ async function readEnchantments(ctx: ReverseContext): Promise<ReverseGroup[]> {
     const rows = spell ? spells : greases;
     rows.push({ label: displayEntryNames(ref.name, ref.name_en).primary, href: href(ref.id),
       note: spell ? t("需右手持武器并满足施法条件", "Hold the weapon in your right hand and meet the casting requirements.") : undefined,
-      related: trial?.(config, ref.id) });
+      trial: trial?.(config, ref.id) });
   }
   const label = configLabel(config);
   return [

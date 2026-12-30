@@ -1,3 +1,4 @@
+import { statusElement } from "../dom";
 import { ApiClientError, type ApiClient } from "../api/client";
 import { hydrateEntryThumbnails } from "../components/entry-image";
 import { t } from "../i18n";
@@ -91,8 +92,7 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
   let renderer: RelationGraphController | undefined;
   let hasPaths = false;
   let disposed = false;
-  const message = element("p", "relation-message");
-  message.setAttribute("role", "status");
+  const message = statusElement("p", "relation-message");
   const root = element("section", "detail-section relation-explorer");
   const results = element("div");
   root.dataset.sectionKind = "relations";
@@ -376,8 +376,7 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
       "Star map. Arrow keys pan, plus and minus zoom, zero resets. Select characters and relationships below."));
     const rows = Math.ceil((star.nodes.length - 1) / 2);
     canvas.style.setProperty("--relation-height", Math.max(320, rows * 80 + 88) + "px");
-    const status = element("p", "muted relation-graph-status", t("正在准备人物星图…", "Preparing the star map…"));
-    status.setAttribute("role", "status");
+    const status = statusElement("p", "muted relation-graph-status", t("正在准备人物星图…", "Preparing the star map…"));
     const legend = element("p", "graph-legend", t("实线为直接事实，虚线为剧情推断，箭头表示关系方向。",
       "Solid lines show direct facts. Dashed lines show inferences. Arrows show direction."));
     const keys = element("div", "relation-graph-keys");

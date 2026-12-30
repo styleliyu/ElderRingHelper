@@ -36,9 +36,9 @@ function presentConditions(source: Conditions, duplicates: Set<string>): Conditi
     return [keep(zh, en, false), keep(en, zh, true)] as const;
   }
   const [issues, issues_en] = messages(source.issues, source.issues_en,
-    t("有条件无法核对。请调整条件，或按原句搜索。", "Some filters could not be checked. Adjust them or search the original wording."));
+    t("部分条件未核实，可调整条件或按原句搜索。", "Some filters are unverified. Adjust them or use the original query."));
   const [notices, notices_en] = messages(source.notices, source.notices_en,
-    t("部分资料无法核对，请打开词条确认。", "Some details could not be checked. Open an entry to verify them."));
+    t("部分资料无法核对，请打开词条确认。", "Open an entry to check unverified details."));
   return {
     ...source, issues, issues_en, notices, notices_en,
     interpretation: publicText(source.interpretation) || undefined,
@@ -112,7 +112,7 @@ export function prepareSearchPresentation(response: PlayerSearchResponse): Searc
   const translated = publicText(question.message_en, true);
   const text = usesMessage
     ? t(original, translated) || original || translated
-      || (stopped ? t("可以改用原句查找相关资料。", "Try the original wording to look for related entries.")
+      || (stopped ? t("可改用原句搜索。", "Try the original query.")
         : t("只识别了部分查询内容。", "Only part of the query was understood."))
     : describeLookup(question, response.groups);
   if (!text) return { conditions: presentConditions(conditions, new Set()) };

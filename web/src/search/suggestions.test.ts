@@ -53,11 +53,17 @@ describe("entry suggestions", () => {
     expect(suggestions).toHaveBeenCalledExactlyOnceWith("moon", ids, expect.any(AbortSignal));
     const rows = options();
     expect(rows.map(row => new URL(row.href).searchParams.get("dataset") || "eldenring")).toEqual(ordered);
-    expect(rows[8]!.getAttribute("aria-label")).toContain("Moon · ERTE · Guide 2026-12-26");
+    expect(rows[8]!.getAttribute("aria-label")).toContain("Moon · ERTE");
+    expect(rows[8]!.querySelector(".suggestions__edition")).toBeNull();
     expect(rows[8]!.textContent).not.toContain("2026-12-26.1");
     expect(rows[8]!.textContent).not.toContain("other-dataset-release");
-    expect(rows[9]!.getAttribute("aria-label")).toContain("The Age of Night · 1.5.0 · Guide 2026-12-26");
+    expect(rows[9]!.getAttribute("aria-label")).toContain("The Age of Night · 1.5.0");
+    expect(rows[9]!.querySelector(".suggestions__edition")?.textContent).toBe("1.5.0");
     expect(rows[9]!.textContent).not.toContain("2026-12-26.1");
+    for (const row of rows.slice(8)) {
+      expect(row.getAttribute("aria-label")).not.toMatch(/2026-12-26|other-dataset-release/);
+      expect(row.textContent).not.toContain("2026-12-26");
+    }
     expect(new URL(rows[9]!.href).searchParams.get("datasets")).toBe(ids.join(","));
     expect(new URL(rows[9]!.href).searchParams.get("lang")).toBe("en");
     expect(press("End")).toBe(true);
@@ -150,6 +156,29 @@ describe("entry suggestions", () => {
       close();
     },
   );
+
+  it("keeps the combobox active through middle click and clears focused options only once", async () => {
+    const { input, type, options, close } = setup();
+    type("月");
+    await vi.advanceTimersByTimeAsync(200);
+    const entry = options()[0]!;
+    for (const type of ["mousedown", "auxclick", "contextmenu"]) {
+      const event = new MouseEvent(type, { button: type === "contextmenu" ? 2 : 1, bubbles: true, cancelable: true });
+      entry.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(type === "mousedown");
+    }
+    expect(document.activeElement).toBe(input);
+    const list = entry.parentElement!;
+    const clear = list.replaceChildren.bind(list);
+    const remove = vi.spyOn(list, "replaceChildren").mockImplementationOnce(() => {
+      entry.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+      clear();
+    });
+    input.blur();
+    expect(remove).toHaveBeenCalledOnce();
+    expect(options()).toHaveLength(0);
+    close();
+  });
 
   it("does not search during composition or punctuation and allows Enter to submit before selecting", async () => {
     const { input, type, press, options, close, suggestions } = setup();

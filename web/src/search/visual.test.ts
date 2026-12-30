@@ -3,6 +3,7 @@ import { ApiClient } from "../api/client";
 import { fixtureEntryDetail, fixtureSearchResponse } from "../api/fixtures";
 import { createApp } from "../app";
 import { setLocale } from "../i18n";
+import type { SearchPosition } from "./cache";
 import { mountSearchPage } from "./page";
 import { renderVisualResults, type VisualResponse } from "./visual";
 
@@ -17,20 +18,49 @@ const response = {
   ] }],
 };
 
-function mount(available: boolean, query = "mode=visual&q=石像鬼&type=weapon") {
+function mount(available: boolean, query = "mode=visual&q=石像鬼&type=weapon", previous?: SearchPosition) {
   const container = document.createElement("main");
   document.body.append(container);
   const visualSearch = vi.fn().mockResolvedValue(response);
   const search = vi.fn(async body => fixtureSearchResponse(body));
   const navigate = vi.fn();
   const replaceNavigate = vi.fn();
+  const writePosition = vi.fn<(value: SearchPosition) => void>();
   const cleanup = mountSearchPage(container, {
     api: { search, visualSearch } as unknown as ApiClient, visualAvailable: Promise.resolve(available),
     navigate, replaceNavigate, currentUrl: () => "", query: new URLSearchParams(query),
+    readPosition: () => previous ?? null, writePosition,
   });
-  return { container, visualSearch, search, navigate, replaceNavigate,
+  return { container, visualSearch, search, navigate, replaceNavigate, writePosition,
     dispose() { cleanup(); container.remove(); } };
 }
+
+it("restores a filtered shared icon by entry after the result order changes", async () => {
+  const from = mount(true);
+  await vi.waitFor(() => expect(from.container.querySelector(".visual-shared")).not.toBeNull());
+  const group = from.container.querySelector<HTMLDetailsElement>(".visual-shared")!;
+  group.open = true;
+  const name = group.querySelector("input")!;
+  name.value = "大剑";
+  name.dispatchEvent(new Event("input"));
+  group.querySelector("ul")!.scrollTop = 13;
+  const entry = group.querySelector<HTMLAnchorElement>("li:not([hidden]) a")!;
+  entry.focus();
+  const position = from.writePosition.mock.calls.at(-1)![0];
+  expect(position.focus).toBe(entry.id);
+  expect(position.shared?.name).toBe("大剑");
+  from.dispose();
+  const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  const back = mount(true, undefined, position);
+  back.visualSearch.mockResolvedValue({ ...response, cards: [{ ...response.cards[0], entries: [...response.cards[0]!.entries].reverse() }] });
+  try {
+    await vi.waitFor(() => expect(back.container.querySelector(".visual-shared[open]")).not.toBeNull());
+    expect(back.container.querySelector<HTMLInputElement>(".visual-shared input")?.value).toBe("大剑");
+    expect(back.container.querySelector(".visual-shared ul")?.scrollTop).toBe(13);
+    expect(document.activeElement?.getAttribute("href")).toBe("#/entry/one");
+    expect(scroll).toHaveBeenCalledWith({ top: position.scrollY, behavior: "instant" });
+  } finally { back.dispose(); scroll.mockRestore(); }
+});
 
 it("uses filtered icon cards with expandable siblings and an accessible mode switch", async () => {
   const view = mount(true);
@@ -54,6 +84,26 @@ it("uses filtered icon cards with expandable siblings and an accessible mode swi
     mode.value = "visual";
     mode.dispatchEvent(new Event("change", { bubbles: true }));
     expect(view.navigate.mock.calls.at(-1)![0]).toContain("mode=visual");
+  } finally { view.dispose(); }
+});
+
+it("keeps the appearance query while clearing restrictions and switches to text only when requested", async () => {
+  const view = mount(true);
+  view.visualSearch.mockResolvedValue({ ...response, cards: [] });
+  try {
+    const action = (key: string) => view.container.querySelector<HTMLButtonElement>(`[data-action="${key}"]`);
+    await vi.waitFor(() => expect(action("clear-empty-filters")).not.toBeNull());
+    expect(view.search).not.toHaveBeenCalled();
+    action("clear-empty-filters")!.click();
+    await vi.waitFor(() => expect(view.visualSearch).toHaveBeenCalledTimes(2));
+    expect(view.visualSearch.mock.calls[1]![0]).toMatchObject({ query: "石像鬼", types: [] });
+    expect(action("clear-empty-filters")).toBeNull();
+    expect(view.search).not.toHaveBeenCalled();
+    action("switch-to-text")!.click();
+    await vi.waitFor(() => expect(view.search).toHaveBeenCalledOnce());
+    expect(view.search.mock.calls[0]![0]).toMatchObject({ query: "石像鬼" });
+    expect(view.navigate.mock.calls.at(-1)?.[0]).not.toContain("mode=visual");
+    expect(view.container.querySelector<HTMLSelectElement>("[name=mode]")?.value).toBe("text");
   } finally { view.dispose(); }
 });
 
@@ -207,6 +257,13 @@ it.each(["zh", "en"] as const)("binds the correct names, links and controls for 
   expect(filter.value).toBe("");
   expect([...rows].map(row => row.hidden)).toEqual([false, false]);
   expect(summary.textContent).toBe(title);
+  filter.value = "no-match-999";
+  filter.dispatchEvent(new Event("input"));
+  expect([...rows].every(row => row.hidden)).toBe(true);
+  host.querySelector<HTMLButtonElement>(".visual-shared > button")!.click();
+  expect(filter.value).toBe("");
+  expect([...rows].every(row => !row.hidden)).toBe(true);
+  expect(host.querySelector(".visual-shared > button")).toBeNull();
   renderVisualResults(host, { ...data, cards: [] }, actions, true);
   expect(host.querySelector(".visual-grid, summary")).toBeNull();
   expect(host.querySelector("h2")?.textContent).toBe(lang === "zh" ? "没有找到足够相似的图标" : "No close matches");

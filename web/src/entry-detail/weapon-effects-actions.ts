@@ -1,9 +1,8 @@
 import type { DetailSourceReference, EntryDetailResponse, SkillData, WeaponDetailData } from "../api/types";
 import { isEn, t } from "../i18n";
+import { GAME_BUILD } from "../loadout-source";
 import { entryHash } from "../router";
 import { currentConfig } from "./mechanic-configuration";
-
-const GAME_BUILD = "exe 2.7.1.0; Steam build 25080141";
 
 interface ReviewedAction {
   skill: string;
@@ -100,6 +99,44 @@ function revision(refs: DetailSourceReference[], id: string) {
     && /^sha256:[a-f0-9]{64}$/.test(ref.revision ?? "")) return ref.revision;
 }
 
+export function defaultSkill(detail: EntryDetailResponse) {
+  const [section, duplicate] = detail.sections.filter(item => item?.kind === "skill");
+  const data = section?.data as SkillData | undefined;
+  const slot = data?.active_slot;
+  const active = slot?.active_skill;
+  if (duplicate || section?.availability !== "available" || slot?.state !== "resolved"
+    || slot.capacity !== 1 || slot.active_source !== "default" || !active || !Array.isArray(slot.compatible_candidates)
+    || typeof slot.is_replaceable !== "boolean" || !/^er:skill:\d+$/.test(active.entity_id)
+    || !Array.isArray(data?.records) || data.records.length !== 1) return;
+  const records = [slot.default_skill, active, data.records[0]];
+  for (const record of records) {
+    if (!record || record.entity_id !== active.entity_id || !record.is_default || !record.is_primary
+      || record.slot_role !== "default_active"
+      || record.resolution_status !== "resolved" || record.is_replaceable !== slot.is_replaceable
+      || (record.binding_kind !== "built_in" && record.binding_kind !== "variant")) return;
+  }
+  return { slot, active, records, section };
+}
+
+function originalSkill(detail: EntryDetailResponse, skillId: string) {
+  const skill = defaultSkill(detail);
+  if (!skill || skill.section.context?.game_version !== GAME_BUILD || skill.section.context.context !== "shared"
+    || skill.active.entity_id !== skillId || skill.slot.compatible_candidates.some(item => item?.entity_id === skillId)) return;
+  const source = revision(skill.section.source_refs, "local_regulation");
+  if (!source || skill.records.some(record => record?.canonical_target !== skillId || record.binding_kind !== "built_in"
+    || record.classification !== skill.active.classification || revision(record.source_refs, "local_regulation") !== source
+    || (isEn() ? record.name_en !== skill.active.name_en : record.name_zh !== skill.active.name_zh))) return;
+  return { ...skill, source };
+}
+
+export function fixedWeaponSkill(detail: EntryDetailResponse, skillId: string | null) {
+  const skill = skillId && originalSkill(detail, skillId);
+  if (skill && !skill.slot.is_replaceable && !skill.slot.compatible_candidates.length) {
+    const name = isEn() ? skill.active.name_en : skill.active.name_zh;
+    if (typeof name === "string") return name.trim();
+  }
+}
+
 export function weaponAction(detail: EntryDetailResponse, skillId: string, memberId: string):
   { text: string; label: string; href: string } | undefined {
   const action = actions[memberId];
@@ -123,32 +160,18 @@ export function weaponAction(detail: EntryDetailResponse, skillId: string, membe
     || equipment.stats?.length !== 1 || equipment.stats[0]?.projection_version !== "p10-equipment-v1"
     || !currentConfig(memberId, equipment.stats[0])) return;
 
-  const skill = section("skill");
-  const data = skill?.data as SkillData | undefined;
-  const slot = data?.active_slot;
-  const active = slot?.active_skill;
+  const skill = originalSkill(detail, skillId);
   const overview = section("overview");
-  if (skill?.availability !== "available" || skill.context?.game_version !== GAME_BUILD || skill.context.context !== "shared"
-    || !overview || !["available", "partial"].includes(overview.availability)
-    || slot?.state !== "resolved" || slot.capacity !== 1 || slot.active_source !== "default"
-    || slot.is_replaceable !== action.replaceable || !active || data?.records?.length !== 1
-    || !Array.isArray(slot.compatible_candidates) || slot.compatible_candidates.some(item => item?.entity_id === skillId)) return;
+  if (!skill || !overview || !["available", "partial"].includes(overview.availability)
+    || skill.slot.is_replaceable !== action.replaceable || skill.active.classification !== action.classification) return;
 
-  const source = revision(skill.source_refs, "local_regulation");
+  const { active, source } = skill;
   const label = isEn() ? active.name_en : active.name_zh;
   const description = isEn() ? active.description_en : active.description;
-  if (!source || revision(overview.source_refs, "local_regulation") !== source
+  if (revision(overview.source_refs, "local_regulation") !== source
     || !revision(overview.source_refs, isEn() ? "local_game_en_text" : "local_game_zh_text")
-    || !label?.trim() || !description?.trim() || active.name_zh === "无战技" || active.name_en === "No Skill") return;
-  for (const record of [active, slot.default_skill, data.records[0]]) {
-    if (!record || record.entity_id !== skillId || record.canonical_target !== skillId
-      || record.classification !== action.classification || record.binding_kind !== "built_in"
-      || record.slot_role !== "default_active" || !record.is_default || !record.is_primary
-      || record.resolution_status !== "resolved" || record.is_replaceable !== action.replaceable
-      || revision(record.source_refs, "local_regulation") !== source
-      || (isEn() ? record.name_en : record.name_zh) !== label
-      || (isEn() ? record.description_en : record.description) !== description) return;
-  }
+    || !label?.trim() || !description?.trim() || active.name_zh === "无战技" || active.name_en === "No Skill"
+    || skill.records.some(record => (isEn() ? record?.description_en : record?.description) !== description)) return;
   const href = action.classification === "dedicated"
     ? entryHash(memberId) + "?anchor=skill-" + skillId.split(":").at(-1)
     : entryHash(skillId);

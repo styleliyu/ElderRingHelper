@@ -1,12 +1,13 @@
-import type { ApiClient } from "./api/client";
+import { permanentError, type ApiClient } from "./api/client";
 import { attributes, type Attribute } from "./api/weapon-matrix";
 import { readPlayerStats } from "./player-stats";
 import { fields, text } from "./api/wiki-validation";
-import { button, element, textLink } from "./dom";
+import { button, element, statusElement, textLink } from "./dom";
 import { describeRequirement, meetsRequirements, type ElementalRequirement } from "./elemental-requirements";
 import { planQuery } from "./entry-detail/workshop-plans";
 import { AFFINITIES, AFFINITY_LABELS_ZH, MECHANIC_LABELS_ZH, WEAPON_TYPE_LABELS_ZH } from "./i18n";
-import { entryHash, selectionHref } from "./router";
+import { datasetHref, entryHash } from "./router";
+import { onSearchInput } from "./search/interaction";
 import { floorDisplayedStat } from "./stat-display";
 import "./elemental-weapons.css";
 
@@ -20,12 +21,11 @@ export interface ElementalWeaponsOptions {
   build: string;
   version: string | null | undefined;
   signal: AbortSignal;
-  field?: string;
+  field: string;
   standardOnly?: boolean;
   level?: Level;
   affinity?: string;
   search?: { rules: ElementalRequirement[]; fixedLevel: boolean; weaponType?: number; manualTypes: number[] };
-  selected?: string[];
 }
 
 interface Weapon {
@@ -89,11 +89,11 @@ function readWeapons(raw: unknown, build: string, field: string, level: Level, r
   return [...weapons.values()];
 }
 
-function workshopLink(weapon: Weapon, affinity: string, field: string, build: string, selected: string[]) {
+function workshopLink(weapon: Weapon, affinity: string, field: string, build: string) {
   const query = planQuery({ id: weapon.id, affinity, level: weapon.level, ash: "", coating: "" }, build);
   query.set("context", "shared");
   query.set("anchor", "section-weapon");
-  const href = selectionHref("eldenring", selected, entryHash(weapon.id) + "?" + query);
+  const href = datasetHref("eldenring", entryHash(weapon.id) + "?" + query);
   const { attack } = weapon.attacks.get(affinity)!;
   const title = AFFINITY_LABELS_ZH[affinity];
   const displayed = floorDisplayedStat(attack) || "<1";
@@ -118,11 +118,11 @@ function requirementLabel(row: AttackRow, rules: ElementalRequirement[]) {
 }
 
 export function elementalWeaponsPanel({
-  api, build, version, signal, field, standardOnly, level = 0, affinity, search, selected: ids = ["eldenring"],
+  api, build, version, signal, field, standardOnly, level = 0, affinity, search,
 }: ElementalWeaponsOptions) {
   if (signal.aborted || api.datasetId !== "eldenring" || typeof api.elementalWeapons !== "function"
     || version !== "1.17.1" || !build || !/^[A-Za-z0-9._-]{1,96}$/.test(build)
-    || (field !== undefined && !elements.includes(field))
+    || !elements.includes(field)
     || (level !== "max" && (!Number.isInteger(level) || level < 0 || level > 25))
     || (affinity !== undefined && (!Object.hasOwn(AFFINITY_LABELS_ZH, affinity) || (standardOnly && affinity !== "standard")))) return;
   const disclosure = search ? undefined : element("details", "elemental-weapons");
@@ -143,12 +143,6 @@ export function elementalWeaponsPanel({
     if (bounds.length) panel.append(element("p", "elemental-weapons__bounds", bounds.join(" · ")));
   } else panel.append(summary);
   const filters = element("div", "elemental-weapons__filters");
-  const channel = element("select");
-  if (!field) {
-    channel.setAttribute("aria-label", "选择元素攻击力");
-    for (const key of elements) channel.append(new Option(MECHANIC_LABELS_ZH[key] + "攻击力", key));
-    filters.append(channel);
-  }
   const name = element("input");
   name.type = "search";
   name.placeholder = "筛选武器名称";
@@ -169,14 +163,13 @@ export function elementalWeaponsPanel({
   const filter = element("label", "elemental-weapons__fit");
   const fit = element("input");
   fit.type = "checkbox";
-  filter.append(fit, "仅看本机属性达标");
+  filter.append(fit, "仅看属性达标");
   filter.hidden = true;
   filters.append(name, scope, tier, filter);
-  const guide = element("p", "elemental-weapons__note");
+  const guide = element("p", "elemental-weapons__note", "按基础" + MECHANIC_LABELS_ZH[field] + "攻击力从高到低");
   const list = element("ul", "elemental-weapons__list");
   const pages = element("div", "elemental-weapons__pages");
-  const status = element("span");
-  status.setAttribute("role", "status");
+  const status = statusElement("span");
   const previous = button("上一页", () => changePage(page - 1), "text-link");
   const next = button("下一页", () => changePage(page + 1), "text-link");
   const retry = button("重新读取", () => {
@@ -186,26 +179,44 @@ export function elementalWeaponsPanel({
   pages.append(previous, status, next, retry);
   panel.append(filters, guide, pages, list);
 
+  // The same weapon can be reached from different filters or pages in the same record.
+  const origin = disclosure && history.state?.bossPosition;
+  let saved = history.state?.elementalPick;
+  if (saved?.source !== location.href || saved.build !== build || saved.field !== field
+    || (disclosure && origin?.href !== saved.href)) saved = null;
+  list.onclick = event => {
+    const link = event.target;
+    if (!(link instanceof HTMLAnchorElement) || event.defaultPrevented || event.button || event.ctrlKey
+      || event.metaKey || event.altKey || event.shiftKey || !live()) return;
+    history.replaceState({ ...history.state, elementalPick: {
+      source: location.href, build, field, href: link.href, id: link.id,
+      name: name.value, scope: scope.value, tier: tier.value, fit: fit.checked,
+    } }, "");
+  };
+
   let pending: AbortController | undefined;
+  let tierTimer: number | undefined;
   let weapons: Weapon[] = [];
   let page = 0;
-  const selected = () => field ?? channel.value;
   const selectedLevel = (): Level => search?.fixedLevel ? level : tier.value === "max" ? "max" : Number(tier.value);
   const selectedScope = () => fixedScope ?? scope.value;
   function describe() {
     const label = selectedScope() === "infused" ? "质变" : AFFINITY_LABELS_ZH[selectedScope()] ?? "";
-    const subject = field ? MECHANIC_LABELS_ZH[field] + (search ? "属性" + kind : "攻击力 > 0 的武器") : "按元素查武器";
+    const type = MECHANIC_LABELS_ZH[field];
+    const subject = search ? type + "属性" + kind : "按" + type + "攻击力找武器";
     summary.textContent = subject + " · " + [label, levelLabel(selectedLevel())].filter(Boolean).join(" ");
   }
   const live = () => (!disclosure || disclosure.open) && !signal.aborted && api.datasetId === "eldenring" && panel.isConnected;
-  function reset(message = "", failed = false) {
+  function reset(message = "", failed = false, loading = false) {
+    window.clearTimeout(tierTimer);
+    panel.style.minHeight = loading ? panel.offsetHeight + "px" : "";
     pending?.abort();
     pending = undefined;
     weapons = [];
-    retry.hidden = !failed || !search;
-    previous.hidden = next.hidden = guide.hidden = list.hidden = true;
-    name.disabled = scope.disabled = true;
-    filter.hidden = true;
+    retry.hidden = !failed;
+    previous.hidden = next.hidden = list.hidden = true;
+    list.setAttribute("aria-busy", String(loading));
+    guide.hidden = !loading;
     describe();
     status.textContent = message;
     list.replaceChildren();
@@ -213,22 +224,19 @@ export function elementalWeaponsPanel({
   function changePage(index: number) {
     const control = document.activeElement;
     render(index);
-    if (search && ((control === previous && previous.disabled) || (control === next && next.disabled))) {
+    if ((control === previous && previous.disabled) || (control === next && next.disabled)) {
       list.querySelector("a")?.focus({ preventScroll: true });
     }
   }
   function render(index: number, focus?: string | null) {
-    if (!live() || !weapons.length) return;
-    const key = selected();
+    if (!live()) return;
+    describe();
+    if (!weapons.length) return;
     const term = nameKey(name.value);
     const selectedAffinity = selectedScope();
-    describe();
     const points = readPlayerStats();
     const valid = points && attributes.some(attr => (points[attr] ?? 0) > 0);
     filter.hidden = !valid && !fit.checked;
-    const note = search && fit.checked ? "同时按本机点数核对全部需求。"
-      : search?.rules.some(rule => rule.field !== "weight") ? "未指定的属性不限。" : "";
-    guide.textContent = note + "按基础" + MECHANIC_LABELS_ZH[key] + "攻击力排序，点档位打开工坊。";
     const matches = weapons.flatMap(weapon => {
       if (!nameKey(weapon.name).includes(term)) return [];
       const slots = AFFINITIES.filter(([id]) => {
@@ -251,7 +259,7 @@ export function elementalWeaponsPanel({
       return [{ weapon, slots, highest }];
     }).sort((a, b) => b.highest - a.highest);
     const total = Math.ceil(matches.length / pageSize);
-    if (search && focus) {
+    if (focus) {
       const found = matches.findIndex(({ weapon, slots }) => slots.some(([id]) => linkId(weapon, id) === focus));
       if (found >= 0) index = Math.floor(found / pageSize);
     }
@@ -264,18 +272,19 @@ export function elementalWeaponsPanel({
       : fit.checked ? "没有能确认属性达标的武器，请核对点数和筛选条件。"
         : search ? "没有能在同一档位核实全部条件的武器。" : "没有符合筛选条件的武器。";
     list.hidden = !matches.length;
+    list.setAttribute("aria-busy", "false");
     list.replaceChildren();
     for (const { weapon, slots } of matches.slice(page * pageSize, (page + 1) * pageSize)) {
       const item = element("li");
       const links = element("div");
       const groups = new Map<string, HTMLElement>();
       for (const [id] of slots) {
-        const link = workshopLink(weapon, id, key, build, ids);
+        const link = workshopLink(weapon, id, field, build);
+        link.id = linkId(weapon, id);
         if (!search) {
           links.append(link);
           continue;
         }
-        link.id = linkId(weapon, id);
         const label = requirementLabel(weapon.attacks.get(id)!, search.rules);
         let group = groups.get(label);
         if (!group) {
@@ -293,34 +302,60 @@ export function elementalWeaponsPanel({
       list.append(item);
     }
   }
-  async function load(focus?: string | null) {
-    reset("正在读取武器档位…");
-    const key = selected();
-    if (!live() || !elements.includes(key)) return;
+  async function load(focus?: string | null, defer = false) {
+    const back = (disclosure || saved?.id === focus) && saved;
+    saved = null;
+    const active = document.activeElement;
+    const top = window.scrollY;
+    if (back) {
+      history.replaceState({ ...history.state, elementalPick: null }, "");
+      if (!fixedScope && [...scope.options].some(o => o.value === back.scope)) scope.value = back.scope;
+      if (!search?.fixedLevel && [...tier.options].some(o => o.value === back.tier)) tier.value = back.tier;
+      if (typeof back.name === "string") name.value = back.name;
+      fit.checked = back.fit === true;
+    }
+    if (!live()) return;
     if (search?.weaponType !== undefined && search.manualTypes.length && !search.manualTypes.includes(search.weaponType)) {
       return reset("已选武器类型不含" + kind + "，请调整类型筛选。");
+    }
+    reset("正在读取武器档位…", false, true);
+    if (defer) {
+      tierTimer = window.setTimeout(() => void load(), 160);
+      return;
     }
     const request = pending = new AbortController();
     try {
       const target = selectedLevel();
-      const raw = await api.elementalWeapons(key, request.signal, target);
-      if (!live() || request.signal.aborted || key !== selected() || target !== selectedLevel()) return;
-      const result = readWeapons(raw, build, key, target, requireTraits);
+      const raw = await api.elementalWeapons(field, request.signal, target);
+      if (!live() || request.signal.aborted || target !== selectedLevel()) return;
+      const result = readWeapons(raw, build, field, target, requireTraits);
       if (!result) return reset("无法核对当前版次的武器档位。", true);
       if (!result.length) return reset("暂无该元素攻击力大于零的 " + levelLabel(target) + " 档位。");
       weapons = result;
-      name.disabled = scope.disabled = guide.hidden = false;
-      render(0, focus);
-    } catch {
-      if (live() && !request.signal.aborted) reset(search ? "暂时无法读取武器档位。" : "暂时无法读取武器，请收起后重试。", true);
+      panel.style.minHeight = "";
+      render(0, back?.id ?? focus);
+      if (back && origin && Number.isFinite(origin.top) && document.activeElement === active && window.scrollY === top) {
+        const link = [...list.querySelectorAll("a")].find(a => a.href === origin.href);
+        if (link) {
+          link.focus({ preventScroll: true });
+          window.scrollBy({ top: link.getBoundingClientRect().top - origin.top, behavior: "instant" });
+        }
+      }
+    } catch (error) {
+      const message = permanentError(error);
+      if (live() && !request.signal.aborted) reset(message || "暂时无法读取武器档位。", !message);
     } finally {
       if (pending === request) pending = undefined;
     }
   }
   reset();
-  channel.onchange = tier.onchange = () => void load();
-  name.oninput = scope.onchange = fit.onchange = () => render(0);
-  if (disclosure) disclosure.ontoggle = () => disclosure.open ? void load() : reset();
+  tier.onchange = () => void load(null, true);
+  scope.onchange = fit.onchange = () => render(0);
+  onSearchInput(name, () => render(0), signal);
+  if (disclosure) {
+    disclosure.open = !!saved;
+    disclosure.ontoggle = () => disclosure.open ? void load() : reset();
+  }
   signal.addEventListener("abort", () => reset(), { once: true });
   return Object.assign(panel, { load });
 }

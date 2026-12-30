@@ -1,4 +1,4 @@
-import { componentElement } from "../dom";
+import { componentElement, textLink } from "../dom";
 import { t } from "../i18n";
 import { entryHash, selectionHref } from "../router";
 import {
@@ -11,11 +11,23 @@ interface PlanContext {
   detailBuild: string;
   searchBuild: string;
   selected: string[];
-  close: () => void;
+  close: (link: HTMLAnchorElement) => void;
   onQuantityChange?: (amount: number) => void;
 }
 
 const node = componentElement("market-plan");
+
+export function sellerLink(
+  shop: { merchantId: string; merchant: string }, selected: string[], close: PlanContext["close"], className: string,
+) {
+  const link = textLink(selectionHref(BASKET_OWNER, selected, entryHash(shop.merchantId)), shop.merchant, className);
+  link.onclick = event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (link.href === location.href) event.preventDefault();
+    close(link);
+  };
+  return link;
+}
 
 function button(part: string, title: string) {
   const control = node("button", part, title);
@@ -23,12 +35,23 @@ function button(part: string, title: string) {
   return control;
 }
 
-function runes(amount: number): string {
+export function runes(amount: number): string {
   return amount.toLocaleString("en-US") + t(" 卢恩", amount === 1 ? " rune" : " runes");
 }
 
-function units(count: number, set: boolean): string {
+export function units(count: number, set: boolean): string {
   return count + (set ? t(" 组", count === 1 ? " set" : " sets") : t(" 件", count === 1 ? " unit" : " units"));
+}
+
+export function marketQuantity(input: HTMLInputElement): number {
+  const value = input.value.trim();
+  const valid = /^[1-9]\d{0,3}$/u.test(value);
+  input.setAttribute("aria-invalid", String(!valid));
+  return valid ? Number(value) : 0;
+}
+
+export function quantityHint(): string {
+  return t("数量须为 1 至 9,999 的整数。", "Enter a whole number from 1 to 9,999.");
 }
 
 function summary(plan: BasketPlan): string {
@@ -59,11 +82,7 @@ function allocation(host: HTMLElement, plan: BasketPlan, ctx: PlanContext): stri
     group.dataset.merchant = shop.merchantId;
     group.dataset.subtotal = String(shop.subtotal);
     const heading = node("h3", "heading");
-    const seller = node("a", "seller", shop.merchant);
-    seller.href = selectionHref(BASKET_OWNER, ctx.selected, entryHash(shop.merchantId));
-    seller.onclick = event => {
-      if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) ctx.close();
-    };
+    const seller = sellerLink(shop, ctx.selected, ctx.close, "market-plan__seller");
     heading.append(seller, node("span", "subtotal", runes(shop.subtotal)));
     const lines = node("ul", "lines");
     text.push("", shop.merchant + " · " + runes(shop.subtotal));
@@ -136,6 +155,7 @@ export function marketPlan(products: readonly BasketProduct[], context: PlanCont
     const valid = !!product && Number.isSafeInteger(requested) && requested > 0 && requested <= 9999;
     const same = old === requested;
     add.disabled = !valid || same || invalid;
+    add.hidden = !product;
     add.dataset.mode = !old ? "add" : same ? "current" : "update";
     add.textContent = !old ? t("加入清单", "Add to list") : same ? t("已加入", "In list") + " ×" + old
       : t("更新数量", "Update qty");
@@ -145,7 +165,7 @@ export function marketPlan(products: readonly BasketProduct[], context: PlanCont
     toggle.dataset.count = String(rows.size);
     toggle.textContent = invalid ? t("修正采购单 · " + rows.size, "Fix list · " + rows.size)
       : t("采购单 · " + rows.size + " 种", "List · " + rows.size);
-    toggle.disabled = !rows.size;
+    toggle.hidden = toggle.disabled = !rows.size;
   }
 
   function render(): void {
@@ -161,8 +181,8 @@ export function marketPlan(products: readonly BasketProduct[], context: PlanCont
     if (body.hidden || !rows.size) return;
     if (!plan) {
       total.textContent = malformed
-        ? t("数量须为 1 至 9,999 的整数。", "Enter whole quantities from 1 to 9,999.")
-        : t("无法核对采购单，请调整数量或移除该商品。", "Unverified total. Adjust quantities or remove the item.");
+        ? quantityHint()
+        : t("请修改数量或移除商品。", "Adjust quantities or remove the item.");
       return;
     }
     total.dataset.runes = String(plan.total);
@@ -214,12 +234,10 @@ export function marketPlan(products: readonly BasketProduct[], context: PlanCont
     items.append(row);
     rows.set(key, { item, input });
     input.oninput = () => {
-      const value = input.value.trim();
-      const valid = /^[1-9]\d{0,3}$/u.test(value);
-      input.setAttribute("aria-invalid", String(!valid));
-      if (valid) item.quantity = Number(value);
-      recalculate(valid);
-      if (valid && key === currentKey) context.onQuantityChange?.(item.quantity);
+      const value = marketQuantity(input);
+      if (value) item.quantity = value;
+      recalculate(!!value);
+      if (value && key === currentKey) context.onQuantityChange?.(value);
     };
     remove.onclick = () => {
       const next = row.nextElementSibling ?? row.previousElementSibling;
@@ -227,7 +245,8 @@ export function marketPlan(products: readonly BasketProduct[], context: PlanCont
       row.remove();
       recalculate(true);
       if (key === currentKey) context.onQuantityChange?.(1);
-      (next?.querySelector("input") ?? (add.disabled ? element : add)).focus();
+      const fallback = add.disabled ? element.parentElement?.querySelector<HTMLInputElement>(".market-query") : add;
+      (next?.querySelector("input") ?? fallback ?? element).focus();
     };
   }
 
@@ -268,11 +287,14 @@ export function marketPlan(products: readonly BasketProduct[], context: PlanCont
       manual.hidden = true;
       message.textContent = t("采购单已复制。", "Shopping list copied.");
     } catch {
-      if (version !== revision) return;
+      if (version !== revision || !copy.isConnected) return;
       manual.value = clipboard;
       manual.hidden = false;
-      manual.select();
-      message.textContent = t("请手动复制已选文字。", "Copy the selected text manually.");
+      message.textContent = t("请手动复制下方清单。", "Copy the list below manually.");
+      if (document.activeElement === copy) {
+        manual.select();
+        manual.scrollIntoView?.({ block: "nearest" });
+      }
     }
   };
 
@@ -281,7 +303,7 @@ export function marketPlan(products: readonly BasketProduct[], context: PlanCont
   }
   if (!install(session.read(), false)) recalculate(false);
   return {
-    element,
+    element, bar,
     get size() { return rows.size; },
     quantityFor(product?: BasketProduct) { return rows.get(keyOf(product))?.item.quantity ?? 1; },
     replace(items: readonly BasketItem[]) { return install(items, true); },

@@ -1,8 +1,8 @@
-import { element, button as makeButton } from "../dom";
-import type { ApiClient } from "../api/client";
+import { element, button, textLink } from "../dom";
+import { permanentError, type ApiClient } from "../api/client";
 import type { RouteClue } from "../api/map-routes";
 import type { DetailSection, EntryDetailResponse } from "../api/types";
-import { renderPublicAcquisitionSection } from "../entry-detail/acquisition-view";
+import { applyMapLocation, renderPublicAcquisitionSection } from "../entry-detail/acquisition-view";
 import { internalGuideText } from "../entry-detail/source-links";
 import { displayEntryNames, isEn, t } from "../i18n";
 import { entryHash } from "../router";
@@ -79,7 +79,7 @@ function readMember(api: ApiClient, member: string, build: string, signal: Abort
   return request;
 }
 
-function renderRoute(container: HTMLElement, result: Result, member: string, id: string, method: string, dataset: string) {
+function renderRoute(container: HTMLElement, result: Result, member: string, id: string, row: RouteClue, dataset: string, restored?: string[]) {
   if (result === "stale") {
     container.textContent = t("地图与词条的版本不一致，请刷新地图。", "The map and entry versions differ. Refresh the map.");
     return;
@@ -90,7 +90,7 @@ function renderRoute(container: HTMLElement, result: Result, member: string, id:
     return;
   }
   const record = result.records.get(id);
-  if (!record || record.method !== method) {
+  if (!record || record.method !== row.method) {
     container.textContent = unavailable;
     return;
   }
@@ -101,30 +101,47 @@ function renderRoute(container: HTMLElement, result: Result, member: string, id:
     return;
   }
   const target = element("p", "map-route-detail__item");
-  const link = element("a");
-  link.className = "text-link";
-  link.href = entryHash(member);
-  link.textContent = result.name || t("查看词条", "View entry");
-  target.append(t("对应物品", "Item"), link);
+  const same = member === row.entity_id && !result.hint && result.name === displayEntryNames(row.name, row.name_en).primary;
+  if (!same) target.append(t("对应物品", "Item"));
+  target.append(textLink(entryHash(member), !same && result.name || t("查看词条", "View entry")));
   if (result.hint) target.append(result.hint);
-  const references = list.querySelector<HTMLDetailsElement>(".acquisition-references");
-  if (references) references.open = true;
+  const card = list.querySelector<HTMLElement>(".acquisition-card");
+  if (card && dataset === "eldenring") applyMapLocation(card, row);
+  const clue = container.closest(".map-clue");
+  const heading = card?.querySelector(":scope > strong");
+  if (heading && heading.textContent === clue?.firstElementChild?.textContent) heading.remove();
+  const details = list.querySelector<HTMLDetailsElement>(".acquisition-details");
+  if (row.guide_source) {
+    const hint = clue?.querySelector(".map-guide-hint")?.textContent;
+    const credit = details?.querySelector(":scope > p.muted");
+    const citation = credit?.textContent;
+    const action = citation && hint?.startsWith(citation) ? hint.slice(citation.length).trim() : hint;
+    const copy = card?.querySelector(":scope > p.acquisition-conditions");
+    if (copy && !copy.childElementCount && copy.textContent === action) copy.remove();
+    if (credit && details?.childElementCount === 2) details.replaceWith(credit);
+  }
+  if (details?.parentElement) {
+    const expanded = !details.querySelector(".acquisition-sites");
+    details.dataset.routeId = "details/" + row.route_id;
+    details.toggleAttribute("data-default-open", expanded);
+    details.open = expanded !== !!restored?.includes(details.dataset.routeId);
+  }
   container.replaceChildren(target, list);
 }
 
 export function mountRouteDetail(
-  host: HTMLElement, row: RouteClue, buildId: string, api: ApiClient, signal: AbortSignal,
+  host: HTMLElement, row: RouteClue, buildId: string, api: ApiClient, signal: AbortSignal, restored?: string[],
 ): void {
-  const { acquisition_id: id, member_id: member, method } = row;
+  const { acquisition_id: id, member_id: member } = row;
   if (signal.aborted || !buildId || row.source_kind !== "acquisition" || row.evidence_scope !== "member"
     || !member?.trim() || !id || !/^[A-Za-z0-9._:-]{1,192}$/.test(id)) return;
   const owner = api.datasetId;
   const panel = element("details", "map-route-detail");
-  const label = row.guide_source ? t("展开词条原文", "Show entry text") : t("查看取得条件与路线", "View conditions and route");
+  const label = row.guide_source ? t("词条原文", "Entry text") : t("查看取得条件与路线", "View conditions and route");
   const summary = element("summary", undefined, row.guide_source ? label : t("条件与路线", "Conditions & route"));
-  summary.setAttribute("aria-label", `${label} · ${displayEntryNames(row.name, row.name_en).primary}`);
+  summary.ariaLabel = `${label} · ${displayEntryNames(row.name, row.name_en).primary}`;
   const body = element("div", "map-route-detail__body");
-  body.setAttribute("aria-live", "polite");
+  body.ariaLive = "polite";
   panel.append(summary, body);
   host.append(panel);
 
@@ -134,18 +151,26 @@ export function mountRouteDetail(
   const show = async () => {
     if (!current() || pending || rendered) return;
     pending = true;
-    body.setAttribute("aria-busy", "true");
+    const retrying = body.contains(document.activeElement);
+    if (retrying) summary.focus({ preventScroll: true });
+    body.ariaBusy = "true";
     body.textContent = t("正在读取取得说明…", "Loading acquisition details…");
     try {
       const result = await readMember(api, member, buildId, signal);
       if (!current()) return;
-      renderRoute(body, result, member, id, method, owner);
+      renderRoute(body, result, member, id, row, owner, restored);
       rendered = true;
-    } catch {
+    } catch (error) {
       if (!current()) return;
-      const retry = makeButton(t("重试", "Retry"));
-      retry.onclick = () => void show();
+      const message = permanentError(error);
+      if (message) {
+        body.textContent = message;
+        rendered = true;
+        return;
+      }
+      const retry = button(t("重试", "Retry"), show);
       body.replaceChildren(t("暂时无法读取这条记录。", "This record could not be loaded."), retry);
+      if (retrying && document.activeElement === summary) retry.focus({ preventScroll: true });
     } finally {
       pending = false;
       body.removeAttribute("aria-busy");

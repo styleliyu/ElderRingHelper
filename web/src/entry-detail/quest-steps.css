@@ -105,7 +105,7 @@
   border-radius: 50%;
   border: 1px solid var(--color-line-strong);
   background: var(--color-canvas);
-  color: var(--color-accent);
+  color: var(--quest-number, var(--color-accent));
   font: 600 .875rem/1 var(--font-body);
   font-variant-numeric: tabular-nums;
 }
@@ -216,8 +216,8 @@ p.questline-block { margin: 0; white-space: pre-wrap; }
 .quest-step__body [open] > summary::before { transform: rotate(45deg); }
 .quest-step__body summary:hover, .quest-step__body [open] > summary { color: var(--color-accent-strong); }
 .quest-dialogue { font-size: 1rem; }
-.quest-dialogue .dialogue-choice { border: 0; padding-left: 1rem; }
-.quest-dialogue .dialogue-choice h5 { color: var(--color-accent); }
+.quest-dialogue .dialogue-choice { border: 0; padding-left: .5rem; }
+.quest-dialogue .dialogue-choice h5 { color: var(--color-accent); text-wrap: balance; }
 .quest-dialogue :is(h4, h5) { font: inherit; font-weight: 600; margin: 0; }
 .quest-dialogue p { margin-block: .25rem; white-space: pre-wrap; }
 .quest-caution, .quest-conditions, .quest-branches > .quest-step__warning {

@@ -75,8 +75,10 @@ export function linkDescription(
       highlighted = true;
       link.setAttribute("aria-current", "location");
     }
-    fragment.append(original.slice(end, start), link, mentionPreview(span.id, span.text, true));
-    if (origin) rememberMention(link, origin, body, original, span);
+    const pair = element("span", "reading-mention-pair");
+    pair.append(link, mentionPreview(span.id, span.text, true));
+    fragment.append(original.slice(end, start), pair);
+    if (origin) rememberMention(link, pair, origin, body, original, span);
     end = start + span.text.length;
   }
   if (end) {

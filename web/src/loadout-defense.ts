@@ -1,6 +1,7 @@
 import type { DetailStat } from "./api/types";
 import { element } from "./dom";
 import { DAMAGE_TYPES, mechanicLabel } from "./entry-detail/entry-summary";
+import { armorParts as parts, regulationSource, resistanceGroups, resistanceKeys } from "./loadout-source";
 import "./loadout-defense.css";
 
 type ArmorPiece = {
@@ -18,20 +19,13 @@ export interface DefenseSet {
   bonus?: {
     negation?: Record<string, number>;
     resistances?: Record<string, number>;
-    poiseFactor?: number;
     partial?: boolean;
     excludedEffects?: string[];
     pending?: boolean;
   };
 }
 
-const parts = new Map([["head", "头部"], ["body", "身体"], ["arms", "手部"], ["legs", "腿部"]]);
-const resistanceGroups = [
-  ["免疫力", "poison", "scarlet_rot"], ["健壮度", "bleed", "frost"],
-  ["理智度", "sleep", "madness"], ["抗死度", "death_blight"],
-] as const;
-const resistances = resistanceGroups.flatMap(([, first, second]) => second ? [first, second] : [first]);
-const measures = ["poise", ...DAMAGE_TYPES, ...resistances];
+const measures = ["poise", ...DAMAGE_TYPES, ...resistanceKeys];
 const negation = (key: string) => DAMAGE_TYPES.some(type => type === key);
 const name = (key: string) => key === "poise" ? "强韧度" : key === "death_blight" ? "咒死" : mechanicLabel(key)!;
 
@@ -43,8 +37,7 @@ function revision(piece: ArmorPiece) {
     || !Array.isArray(stat.source_refs)) return;
   const sources = stat.source_refs.filter(ref => ref?.source_id === "local_regulation");
   const ref = sources[0];
-  if (sources.length === 1 && ref?.game_version === stat.game_version && (ref.kind == null || ref.kind === "fact")
-    && typeof ref.revision === "string" && /^sha256:[0-9a-f]{64}$/.test(ref.revision)) return ref.revision;
+  if (sources.length === 1 && ref && regulationSource(ref)) return ref.revision;
 }
 
 export function intrinsic(stat: DetailStat, key: string) {
@@ -72,11 +65,7 @@ function total(set: DefenseSet, key: string) {
     const factor = bonus?.negation?.[key] ?? 1;
     if (!Number.isFinite(factor) || factor < 0) return;
     value = (1 - value * factor) * 100;
-  } else if (key === "poise") {
-    const factor = bonus?.poiseFactor ?? 1;
-    if (!Number.isFinite(factor) || factor < 0) return;
-    value *= factor;
-  } else {
+  } else if (key !== "poise") {
     const points = bonus?.resistances?.[key] ?? 0;
     if (!Number.isSafeInteger(points)) return;
     value += points;
@@ -124,7 +113,7 @@ function breakdown() {
   const table = element("table");
   const head = table.createTHead().insertRow();
   const rows = table.createTBody();
-  const select = element("select");
+  const select = element("select", "text-select");
   select.setAttribute("aria-label", "逐件对照的防护属性");
   for (const key of measures.slice(1)) {
     select.append(new Option(name(key) + (negation(key) ? "减伤" : "抗性"), key));
@@ -151,7 +140,7 @@ function breakdown() {
     panel.hidden = !rows.childElementCount;
     select.onchange = () => update(current, next);
   }
-  return { panel, update };
+  return { panel, select, update };
 }
 
 export function loadoutDefense() {
@@ -166,7 +155,7 @@ export function loadoutDefense() {
   panel.hidden = true;
 
   function update(current: DefenseSet, next?: DefenseSet) {
-    const show = (set: DefenseSet) => set.armor.length || set.bonus?.poiseFactor !== undefined
+    const show = (set: DefenseSet) => set.armor.length
       || Object.keys(set.bonus?.negation ?? {}).length || Object.keys(set.bonus?.resistances ?? {}).length;
     panel.hidden = !show(current) && !(next && show(next));
     grid.replaceChildren();
@@ -217,7 +206,7 @@ export function loadoutDefense() {
     const resistance = section("装备点数");
     row(resistance, "poise");
     for (const key of DAMAGE_TYPES) row(damage, key);
-    for (const [label, first, second] of resistanceGroups) {
+    for (const [label, , [first, second]] of resistanceGroups) {
       if (second && [from, to].some(state => state && state.values.get(first) !== state.values.get(second))) {
         row(resistance, first, name(first) + "抗性");
         row(resistance, second, name(second) + "抗性");
@@ -242,5 +231,5 @@ export function loadoutDefense() {
     note.textContent = ["按剩余伤害比例相乘估算减伤", to && "变化以百分点计", "抵抗力不含角色基础值",
       incomplete && "— 表示资料不足"].filter(Boolean).join("，") + "。";
   }
-  return { panel, update };
+  return { panel, select: pieces.select, update };
 }

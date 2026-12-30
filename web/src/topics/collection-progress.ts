@@ -46,15 +46,15 @@ function checkbox() {
 
 export function collectionProgress(
   host: HTMLElement, slug: string, build: string, rows: Map<string, HTMLElement>,
-  signal: AbortSignal, onChange: () => void,
+  signal: AbortSignal, onChange: () => void, uncheckedOnly?: boolean,
 ) {
-  const saved = !signal.aborted && rows.size ? readCollectionChecks(build, slug, rows.keys()) : undefined;
+  if (signal.aborted || !rows.size) return;
+  const saved = readCollectionChecks(build, slug, rows.keys());
   let persistent = saved !== undefined;
   const marked = saved ?? new Set<string>();
   const only = checkbox();
   const includes = (id: string) => !only.checked || !marked.has(id);
   const reset = () => { only.checked = false; };
-  if (signal.aborted || !rows.size) return { includes, reset };
 
   const panel = element("details", "collection-progress");
   const summary = element("summary", "", t("清单进度", "Checklist"));
@@ -79,7 +79,7 @@ export function collectionProgress(
     count.textContent = (complete ? t("已全部勾选 ", "All checked ") : t("已勾 ", "Checked "))
       + marked.size + " / " + rows.size;
     const message = persistent
-      ? t("仅存本机，不会加入收藏，也不代表已拥有。", "Local only. Checks do not add favorites or indicate ownership.")
+      ? t("进度仅存本机，与收藏分开。", "Saved on this device, separately from favorites.")
       : t("无法保存，勾选仅本页有效。", "Storage unavailable. Checks last only on this page.");
     if (note.textContent !== message) note.textContent = message;
   }
@@ -121,21 +121,28 @@ export function collectionProgress(
   }
 
   only.addEventListener("change", () => onChange(), { signal });
-  panel.addEventListener("toggle", () => {
+  function showChecks() {
     if (panel.open && !controls.length) prepare();
     for (const { row, label } of controls) {
-      if (panel.open) row.prepend(label);
-      else label.remove();
+      if (!panel.open) label.remove();
+      else if (!label.parentNode) row.prepend(label);
     }
     if (!panel.open && only.checked) {
       reset();
       onChange();
     }
-  }, { signal });
+  }
+  panel.addEventListener("toggle", showChecks, { signal });
+  if (typeof uncheckedOnly === "boolean") {
+    panel.open = true;
+    only.checked = uncheckedOnly;
+    // Settle row widths before the reader restores the saved link's position.
+    showChecks();
+  }
   signal.addEventListener("abort", () => {
     for (const { label } of controls) label.remove();
     panel.remove();
   }, { once: true });
   describe();
-  return { includes, reset };
+  return { includes, reset, uncheckedOnly: () => panel.open ? only.checked : undefined };
 }

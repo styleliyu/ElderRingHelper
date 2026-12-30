@@ -481,6 +481,32 @@ describe("enemy record comparison", () => {
     expect(node.querySelector(".enemy-current-phase")?.textContent).toBe("第二阶段");
   });
 
+  it.each(["zh", "en"] as const)("keeps distinct member names with their verified phase in %s", locale => {
+    setLocale(locale, false);
+    try {
+      const stage = (id: string, phase: string, name: string): EnemyStat => ({
+        ...linked, phase, variant_id: "phase:" + id, encounter: { ...linked.encounter!,
+          member_id: id, name_zh: name, name_en: name, basis: "phase_record", instance_count: null },
+      });
+      const node = render([
+        stage("er:npc:3", "blade_of_miquella", "Blade"),
+        stage("er:npc:4", "goddess_of_rot", "Goddess"),
+      ]);
+      const select = node.querySelector("select")!;
+      for (const index of [0, 1, 0]) {
+        pick(select, index);
+        const phase = node.querySelector(".enemy-current-phase")!.textContent;
+        expect([...select.options].filter(option => option.selected).map(option => option.text)).toEqual([phase]);
+        expect(node.querySelector(".enemy-scope")?.textContent).toContain(phase);
+        expect(node.querySelector(".enemy-binding strong")?.textContent).toBe(index ? "Goddess" : "Blade");
+      }
+      action(node, "pin").click();
+      pick(select, 1);
+      expect(node.querySelector(".enemy-comparison__baseline")?.textContent).toContain(select.options[0]!.text);
+      expect(node.querySelector(".enemy-comparison__current")?.textContent).toContain(select.options[1]!.text);
+    } finally { setLocale("zh", false); }
+  });
+
   it("matches single-card metric keys and source roles to the selected comparison sides", () => {
     const node = render([first, second]);
     const keys = (host: HTMLElement, selector: string) =>

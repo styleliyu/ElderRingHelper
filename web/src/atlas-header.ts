@@ -58,7 +58,7 @@ export function modCreator(dataset: string): { name: string; url: string } | nul
   return null;
 }
 
-export function renderSearchHeading(host: HTMLElement, selected: DatasetChoice[]): void {
+export function renderSearchHeading(host: HTMLElement, selected: DatasetChoice[], hasRegistry = true): void {
   const first = selected[0]!;
   const multi = selected.length > 1;
   const guide = !multi && isGuideDataset(first);
@@ -74,13 +74,15 @@ export function renderSearchHeading(host: HTMLElement, selected: DatasetChoice[]
   if (multi) {
     for (const choice of selected) {
       const library = element("span", undefined, datasetShortName(choice));
-      library.title = [datasetVersion(choice), datasetScopeLabel(choice)].filter(Boolean).join(" · ");
-      if (!choice.available) library.classList.add("is-unavailable");
+      if (hasRegistry) {
+        library.title = [datasetVersion(choice), datasetScopeLabel(choice)].filter(Boolean).join(" · ");
+        if (!choice.available) library.classList.add("is-unavailable");
+      }
       meta.append(library);
     }
   } else {
     const version = datasetVersion(first);
-    const source = !first.available ? datasetScopeLabel(first)
+    const source = hasRegistry && !first.available ? datasetScopeLabel(first)
       : first.id === "eldenring" ? t("原版图鉴", "Base game") : first.mod_collection
       ? datasetScopeLabel(first) : guide ? t("玩法摘录", "Guide excerpts") : t("Mod 图鉴", "Mod compendium");
     for (const label of [source, version].filter(Boolean)) {

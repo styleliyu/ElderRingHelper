@@ -8,6 +8,7 @@ import { journalSteps, type JournalStep } from "../quest-journal-steps";
 import { entryHash } from "../router";
 import { questLocations } from "./quest-flow";
 import { guideClue } from "./quest-itinerary-clues";
+import { restoreQuestStops, type QuestPosition } from "./quest-navigation";
 import { questProgressKey, questProgressPrefix } from "./quest-progress";
 import { stepLink } from "./quest-reward-index";
 import { questRouteLabel } from "./quest-wording";
@@ -238,7 +239,9 @@ function itinerary(stop: Stop, entry: EntryIdentity) {
   return () => { if (panel.open) update(); };
 }
 
-export function mountQuestItinerary(root: HTMLElement, detail: EntryDetailResponse, book: DatasetChoice) {
+export function mountQuestItinerary(
+  root: HTMLElement, detail: EntryDetailResponse, book: DatasetChoice, saved?: QuestPosition["panels"],
+) {
   if (isEn() || book.capabilities?.quest_places !== true || detail.mod_item) return;
   const section = root.matches(".quest-reading") ? root : root.querySelector<HTMLElement>(".quest-reading");
   if (!section?.dataset.questId || section.querySelector(".quest-itinerary")) return;
@@ -260,6 +263,7 @@ export function mountQuestItinerary(root: HTMLElement, detail: EntryDetailRespon
   connect(stops);
   const updates = [...stops.values()].map(stop => itinerary(stop, detail.entry));
   if (!updates.some(Boolean)) return;
+  restoreQuestStops(section, saved);
   section.addEventListener("click", event => {
     if (event.target instanceof Element && event.target.closest(".quest-route-pick")) {
       for (const update of updates) update?.();

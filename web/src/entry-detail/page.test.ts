@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { ApiClient, ApiClientError } from "../api/client";
-import { fixtureEntryDetail } from "../api/fixtures";
+import { fixtureCrafting, fixtureEntryDetail } from "../api/fixtures";
 import type { ReadingMentions } from "../api/reading-mentions";
 import type { EntryDetailResponse } from "../api/types";
 import { setLocale } from "../i18n";
@@ -85,6 +85,109 @@ function mentionedGuide(dataset: string, language: "zh" | "en" = "zh") {
 }
 
 describe("entry detail page", () => {
+  it("keeps More under the finger when the library registry resolves during a press", async () => {
+    const api = new ApiClient({ mode: "fixture" });
+    const container = document.createElement("main");
+    document.body.append(container);
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { release = resolve; });
+    const allDatasets = ready.then(() => [api.datasetId, "convergence"].map(id =>
+      ({ id, label: id, available: true, version: "1.17.1" })));
+    const dispose = mountEntryDetailPage(container, { api, entityId: "demo:material:erdleaf-flower", allDatasets,
+      query: new URLSearchParams(), currentUrl: () => location.href, navigate: vi.fn() });
+    try {
+      await rendered(container);
+      const more = container.querySelector<HTMLButtonElement>(".entry-more")!;
+      more.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerId: 3 }));
+      release();
+      await allDatasets;
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 3 }));
+      expect(container.querySelector(".same-name-trigger")).toBeNull();
+      more.click();
+      expect(more.getAttribute("aria-expanded")).toBe("true");
+      expect(more.previousElementSibling?.matches(".same-name-trigger")).toBe(true);
+      expect(container.querySelector("dialog[open]")).toBeNull();
+    } finally { release(); dispose(); container.remove(); }
+  });
+
+  it("keeps a standalone skill's linked weapons accessible when its text is collapsed", async () => {
+    const detail = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword")!);
+    const entityId = "er:skill:11";
+    detail.entry = { ...detail.entry, entity_id: entityId, entity_type: "skill", detail_kind: "skill", name_zh: "裂风" };
+    detail.sections = [{ kind: "skill", availability: "available", source_refs: [], context: {}, data: {
+      records: [{ entity_id: entityId, name_zh: "裂风", canonical_target: entityId, description: "向前挥剑。",
+        classification: "dedicated", linked_weapons: [
+          { entity_id: "er:weapon:1", name_zh: "甲" }, { entity_id: "er:weapon:2", name_zh: "乙" },
+        ], reference_values: [] }],
+    } }];
+    const { container, dispose } = mount({ entryDetail: async () => detail } as unknown as ApiClient, entityId);
+    try {
+      await rendered(container);
+      container.querySelector<HTMLButtonElement>("#section-skill .section-collapse-toggle")!.click();
+      expect(container.querySelector("#section-skill")?.classList.contains("detail-section--collapsed")).toBe(true);
+      const links = container.querySelectorAll<HTMLAnchorElement>(".detail-sections > .skill-weapons a");
+      expect([...links].map(link => link.hash)).toEqual(["#/entry/er%3Aweapon%3A1", "#/entry/er%3Aweapon%3A2"]);
+    } finally { dispose(); container.remove(); }
+  });
+
+  it.each(["click", "dispose"])("waits for a press in a later section before inserting recipes (%s)", async action => {
+    const id = "demo:material:erdleaf-flower";
+    const api = new ApiClient({ mode: "fixture" });
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const crafting = vi.spyOn(api, "crafting").mockImplementation(async <T,>() => {
+      await pending;
+      return fixtureCrafting(id) as T;
+    });
+    const { container, dispose } = mount(api, id);
+    try {
+      await vi.waitFor(() => expect(crafting).toHaveBeenCalledOnce());
+      const summary = document.createElement("summary");
+      container.querySelector(".detail-sections")!.append(summary);
+      summary.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerId: 8 }));
+      finish();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(container.querySelector(".crafting-card")).toBeNull();
+      if (action === "dispose") dispose();
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 8 }));
+      summary.click();
+      expect(!!container.querySelector(".crafting-card")).toBe(action === "click");
+    } finally { finish(); dispose(); container.remove(); }
+  });
+
+  it.each(["routes", "graces"])("keeps a pressed location link stable while %s is pending", async late => {
+    const detail = structuredClone(fixtureEntryDetail("er:location:moonlight-altar"));
+    const entityId = detail.entry.entity_id = "er:place:10";
+    const base = { dataset_id: "eldenring", build_id: detail.build_id, availability: "available", total: 1 };
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const mapPage = vi.fn(async (endpoint: string) => {
+      if (endpoint === late) await pending;
+      return { ...base, items: [{ identity: "entity", id: "grace", entity_id: entityId }] };
+    });
+    const container = document.createElement("main");
+    document.body.append(container);
+    const api = { datasetId: "eldenring", entryDetail: vi.fn().mockResolvedValue(detail), mapPage } as unknown as ApiClient;
+    const dispose = mountEntryDetailPage(container, { api, entityId, query: new URLSearchParams(),
+      mapAvailable: Promise.resolve(true), currentUrl: () => location.href, navigate: vi.fn() });
+    const links = () => [...container.querySelectorAll<HTMLAnchorElement>(".entry-nav-bar .acquisition-map-link")];
+    try {
+      await vi.waitFor(() => expect(links()).toHaveLength(1));
+      const first = links()[0]!;
+      first.focus();
+      first.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerId: 4 }));
+      release();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(links()).toEqual([first]);
+      window.dispatchEvent(new Event("pointercancel"));
+      await vi.waitFor(() => expect(links().map(link => link.hash)).toEqual([
+        "#/map?place_id=er%3Aplace%3A10", "#/map?grace_id=grace",
+      ]));
+      expect(links()[1]!.title).toBe("赐福附近的物品");
+      expect(document.activeElement).toBe(first);
+    } finally { release(); dispose(); container.remove(); }
+  });
+
   it.each([["eldenring", "区域", true, false], ["eldenring", "城内 · 区域", true, true],
     ["another", "区域", false, true]] as const)("routes approved place roles only on the original %s (%s)", async (datasetId, hint, visible, badge) => {
     const detail = structuredClone(fixtureEntryDetail("er:location:moonlight-altar"));
@@ -694,8 +797,8 @@ describe("entry detail page", () => {
 
     const card = container.querySelector<HTMLElement>(".acquisition-card")!;
     expect(card.querySelector(":scope > p")?.textContent).toBe("湖之利耶尼亚 · 玛努斯·瑟利斯大教堂附近");
-    const original = card.querySelector<HTMLDetailsElement>(".acquisition-original")!;
-    expect(original.open).toBe(false);
+    const original = card.querySelector<HTMLElement>(".acquisition-original")!;
+    expect(original.closest<HTMLDetailsElement>("details.acquisition-details")!.open).toBe(false);
     expect(original.textContent).toContain("Cathedral of Manus Celes");
     dispose();
   });
@@ -908,11 +1011,13 @@ describe("entry detail page", () => {
     const missingView = mount(missing);
     await vi.waitFor(() => expect(missingView.container.textContent).toContain("没有找到这个词条"));
     expect(missingView.container.textContent).not.toContain("raw");
+    expect(missingView.container.querySelector(".entry-error-actions button")).toBeNull();
     missingView.dispose();
 
     const timeout = { entryDetail: vi.fn().mockRejectedValue(new ApiClientError("raw timeout", "timeout")) } as unknown as ApiClient;
     const timeoutView = mount(timeout);
     await vi.waitFor(() => expect(timeoutView.container.textContent).toContain("加载时间过长"));
+    expect(timeoutView.container.querySelector(".entry-error-actions button")?.textContent).toBe("重试");
     timeoutView.dispose();
 
     const unsupported = fixtureEntryDetail("demo:item:map");
@@ -921,6 +1026,45 @@ describe("entry detail page", () => {
     await vi.waitFor(() => expect(schemaView.container.textContent).toContain("详情加载失败"));
     expect(schemaView.container.textContent).not.toContain("entry-detail-v99");
     schemaView.dispose();
+  });
+
+  it.each([401, 403, 404, 408, 422, 429, 503])("offers a way back and only retries transient HTTP errors (%i)", async status => {
+    const read = vi.fn().mockRejectedValueOnce(new ApiClientError("private", "http", status))
+      .mockResolvedValue(fixtureEntryDetail("er:weapon:dark-moon-greatsword"));
+    const { container, dispose } = mount({ entryDetail: read } as unknown as ApiClient);
+    try {
+      await vi.waitFor(() => expect(container.querySelector(".entry-error-actions a")?.getAttribute("href")).toBe("#/search"));
+      expect(container.textContent).not.toContain("private");
+      const retry = container.querySelector<HTMLButtonElement>(".entry-error-actions button");
+      if ([408, 429, 503].includes(status)) {
+        retry!.focus();
+        retry!.click();
+        retry!.click();
+        expect(retry!.ariaDisabled).toBe("true");
+        await rendered(container);
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(document.activeElement).toBe(container.querySelector(".entry-back"));
+      } else {
+        expect(retry).toBeNull();
+        if (status === 401 || status === 403) expect(container.querySelector('a[href="#/home"]')).not.toBeNull();
+      }
+    } finally { dispose(); container.remove(); }
+  });
+
+  it.each([true, false])("holds retry focus through a second failure only while the player stays (%s)", async stays => {
+    const read = vi.fn().mockRejectedValue(new ApiClientError("unavailable", "http", 503));
+    const { container, dispose } = mount({ entryDetail: read } as unknown as ApiClient);
+    const retry = () => container.querySelector<HTMLButtonElement>(".entry-error-actions button");
+    try {
+      await vi.waitFor(() => expect(retry()).not.toBeNull());
+      const button = retry()!;
+      button.focus();
+      button.click();
+      if (!stays) container.querySelector<HTMLAnchorElement>(".entry-error-actions a")!.focus();
+      await vi.waitFor(() => expect(retry()).not.toBe(button));
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(document.activeElement).toBe(stays ? retry() : container.querySelector(".entry-error-actions a"));
+    } finally { dispose(); container.remove(); }
   });
 
   it("aborts an in-flight request when the route is disposed", () => {

@@ -1,10 +1,10 @@
-import { button, element, textLink } from "../dom";
+import { button, element, statusElement, textLink } from "../dom";
 import { ApiClientError, type ApiClient } from "../api/client";
 import type { EntryDetailResponse, EntryLinks, SkillLinkKind } from "../api/types";
 import { hydrateEntryThumbnails } from "../components/entry-image";
 import { displayEntryNames, t } from "../i18n";
 import { entryHash } from "../router";
-import { appendCursorPages } from "./cursor-pages";
+import { appendCursorPages, beginPageChange, weaponTypeSelect } from "./cursor-pages";
 import { bindSkillPreview, bindSkillPreviewAshes } from "./skill-preview";
 import { weaponTypeLabel } from "../search/catalog";
 import "./skill-links.css";
@@ -28,6 +28,7 @@ interface Options {
   detail: EntryDetailResponse;
   signal: AbortSignal;
   history?: LinkHistory;
+  updateLayout?: (render: () => void) => void;
   attach: (section: HTMLElement) => void;
 }
 
@@ -48,12 +49,9 @@ function equipmentCount(total: number) {
 function weaponFilter(result: EntryLinks, selected: number | undefined, label: string, change: (id?: number) => void) {
   const types = result.availability === "available" || result.availability === "empty"
     ? result.weapon_types.filter(type => weaponTypeLabel(type)) : [];
-  if (types.length < 2 && selected === undefined) return;
-  const filter = element("select");
-  filter.setAttribute("aria-label", label + t(" · 武器类型", " · Weapon type"));
-  filter.append(new Option(t("全部武器类型", "All weapon types"), ""));
+  if (selected === undefined && (types.length < 2 || result.total <= PREVIEW_SIZE)) return;
   if (selected !== undefined && !types.includes(selected) && weaponTypeLabel(selected)) types.push(selected);
-  for (const id of types) filter.append(new Option(weaponTypeLabel(id), String(id)));
+  const filter = weaponTypeSelect(types, label + t(" · 武器类型", " · Weapon type"));
   filter.value = selected === undefined ? "" : String(selected);
   filter.onchange = () => change(filter.value ? Number(filter.value) : undefined);
   return filter;
@@ -120,7 +118,7 @@ function showRelated(
   void captions();
 }
 
-export function mountSkillLinks({ api, detail, signal, history, attach }: Options): void {
+export function mountSkillLinks({ api, detail, signal, history, attach, updateLayout }: Options): void {
   const { entity_id: center, entity_type: type } = detail.entry;
   const ash = type === "ash_of_war";
   if (!ash && type !== "skill") return;
@@ -141,6 +139,8 @@ export function mountSkillLinks({ api, detail, signal, history, attach }: Option
     const label = kind === "built_in" ? t("自带此战技", "Default skill")
       : t("可安装此战灰", "Compatible with this Ash of War");
     let pending: AbortController | undefined;
+    let displayed: LinkView | undefined;
+    let failure: HTMLElement | undefined;
     signal.addEventListener("abort", () => pending?.abort(), { once: true });
     const reveal = () => {
       area.hidden = false;
@@ -151,8 +151,8 @@ export function mountSkillLinks({ api, detail, signal, history, attach }: Option
       }
     };
     function render(result: EntryLinks, view: LinkView, request: AbortSignal, action?: "page" | "filter") {
-      const focus = action && (document.activeElement === document.body || list.contains(document.activeElement));
       list.replaceChildren();
+      displayed = view;
       const related = linkedEntries(result, ash);
       const skillAshes = !ash && kind === "ash_compatible" && result.availability === "available";
       const needsAsh = skillAshes && related.length !== 1;
@@ -171,13 +171,11 @@ export function mountSkillLinks({ api, detail, signal, history, attach }: Option
       const title = element("h3", undefined, groupLabel);
       head.append(title);
       const known = !needsAsh && (result.availability === "available" || result.availability === "empty");
-      const total = !known ? "" : pageOnly ? t(`本页 ${result.items.length} 件`, `${result.items.length} on this page`)
-        : equipmentCount(result.total);
+      const total = known && !pageOnly && view.weaponType !== undefined ? equipmentCount(result.total) : "";
       if (known || pageOnly) {
         const summary = element("div", "skill-links__total");
         if (total) {
-          const count = element("strong", undefined, total);
-          count.setAttribute("role", "status");
+          const count = statusElement("strong", undefined, total);
           summary.append(count);
         }
         if (!view.expanded && result.next_cursor) {
@@ -209,7 +207,7 @@ export function mountSkillLinks({ api, detail, signal, history, attach }: Option
           list.append(nav);
         }
         reveal();
-        if (!focus) return;
+        if (!action) return;
         if (action === "filter" && filter) filter.focus({ preventScroll: true });
         else {
           title.tabIndex = -1;
@@ -264,28 +262,34 @@ export function mountSkillLinks({ api, detail, signal, history, attach }: Option
       if (!live()) return;
       pending?.abort();
       const request = pending = new AbortController();
-      list.setAttribute("aria-busy", "true");
+      const finish = beginPageChange(list, () => !request.signal.aborted && live(), updateLayout);
       try {
         const result = await api.entryLinks(center, build, {
           kind, direction: "in", limit: view.expanded ? PAGE_SIZE : PREVIEW_SIZE,
           cursor: view.cursors.at(-1), weaponType: view.weaponType,
         }, request.signal);
-        if (request.signal.aborted || !live()) return;
-        render(result, view, request.signal, action);
-        try { history?.write(kind, view); } catch { /* Keep the list usable when history is unavailable. */ }
+        finish(focus => {
+          render(result, view, request.signal, focus ? action : undefined);
+          try { history?.write(kind, view); } catch { /* Keep the list usable when history is unavailable. */ }
+        });
       } catch (error) {
         if (request.signal.aborted || !live()) return;
         if (view.cursors.length && error instanceof ApiClientError && error.status === 409) {
           return void load({ ...view, cursors: [] }, action);
         }
-        list.replaceChildren();
-        const msg = element("span");
-        msg.setAttribute("role", "status");
-        msg.textContent = label + t(" · 加载失败", " · Failed to load");
-        list.append(msg, button(t("重试", "Retry"), () => void load(view, "page")));
-        reveal();
-      } finally {
-        if (!request.signal.aborted) list.removeAttribute("aria-busy");
+        finish(focus => {
+          const filter = list.querySelector("select");
+          if (filter) filter.value = String(displayed?.weaponType ?? "");
+          failure?.remove();
+          failure = statusElement("div", "skill-links__head", (displayed ? "" : label + " · ") + t("加载失败", "Failed to load"));
+          const retry = button(t("重试", "Retry"), () => void load(view, action ?? "page"));
+          failure.append(retry);
+          const head = list.querySelector(".skill-links__head");
+          if (head && (action === "filter" || !displayed?.expanded)) head.after(failure);
+          else list.append(failure);
+          reveal();
+          if (action && focus) retry.focus();
+        });
       }
     }
     void load(initialView(history?.read(kind)));

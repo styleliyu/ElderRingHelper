@@ -56,7 +56,6 @@
 }
 .guide-stock__action:disabled { color: var(--color-muted); cursor: default; }
 .guide-stock__action:enabled:hover { background: var(--color-accent-glow); }
-.guide-stock :focus-visible { outline: 2px solid var(--color-accent-strong); outline-offset: 2px; }
 .guide-stock__list { list-style: none; margin: 0; padding: 0; }
 .guide-stock__row, .guide-stock__header {
   display: grid;
@@ -71,6 +70,7 @@
 .guide-stock__amount, .guide-stock__subtotal { text-align: end; }
 .guide-stock__row { border-top: 1px solid var(--color-line); }
 .guide-stock__product { display: grid; min-width: 0; gap: .12rem; }
+.guide-stock__name a { min-height: 1.6rem; font-feature-settings: "palt"; }
 .guide-stock__price, .guide-stock__condition { font-size: .83rem; }
 .guide-stock__condition, .guide-stock__total { color: var(--color-accent-strong); }
 .guide-stock__quantity {
@@ -92,7 +92,9 @@
   background: var(--color-surface);
   justify-content: space-between;
 }
+.guide-stock__footer:has(:disabled):not(:focus-within) { position: static; }
 @container shop (max-width: 26rem) {
+  .guide-stock__name a { min-height: 2.75rem; }
   .guide-stock__info { display: block; margin: .28rem 0 0; }
   .guide-stock__preview { display: block; margin-inline-start: 0; }
   .guide-stock__row, .guide-stock__header {

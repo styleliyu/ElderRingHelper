@@ -6,6 +6,7 @@ import { entryHash } from "../router";
 import { recipeNote } from "./cookbook-recipes";
 import type { RecipeContext } from "./recipe-reading";
 import { recipeCalculator } from "./guide-recipes";
+import { rememberRecipeChoice } from "./guide-recipes-list";
 import { loadVanillaRecipe } from "./vanilla-recipe";
 
 export async function mountVanillaPlanner(
@@ -33,6 +34,7 @@ export async function mountVanillaPlanner(
   const panel = element("details", "vanilla-recipe");
   const title = grease ? "制作所选油脂" : "计算用量与缺料";
   panel.append(element("summary", "text-link", title));
+  rememberRecipeChoice(recipe, panel);
   panel.ontoggle = () => {
     if (!panel.open || !active() || panel.childElementCount > 1) return;
     if (grease && recipe.unlock) {

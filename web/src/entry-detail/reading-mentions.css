@@ -20,7 +20,6 @@
   align-items: center;
   margin-block: .7rem .5rem;
 }
-.reading-mentions [hidden] { display: none; }
 .reading-mentions__filters input { flex: 2 1 13rem; }
 .reading-mentions__filters select { flex: 1 1 8rem; width: auto; max-width: 100%; }
 .reading-mentions__filters button { flex: none; }
@@ -68,15 +67,6 @@
 }
 .reading-mentions__nav { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
 .reading-mentions__nav:not(:empty) { margin-top: .65rem; }
-.reading-mentions__expand {
-  display: inline-flex;
-  align-items: center;
-  gap: .5rem;
-  cursor: pointer;
-  color: var(--color-muted);
-  font-size: .9rem;
-}
-.reading-mentions__expand:hover button { text-decoration: underline; }
 .reading-mentions__nav [aria-expanded="true"] { margin-inline-start: auto; }
 @media (min-width: 960px) {
   .reading-mentions ul {
@@ -95,9 +85,15 @@
   .reading-mentions :is(button, select, input) { min-height: 2.75rem; }
   .reading-mentions__source a { display: inline-flex; align-items: center; min-height: 2.4rem; }
   .reading-mentions__source .entry-thumbnail { width: 2rem; height: 2rem; }
+  .reading-mention-pair {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
   .reading-mention-peek {
-    display: inline-grid;
-    position: relative;
+    display: grid;
+    flex: none;
     width: 1.7em;
     height: 1.7em;
     border: 0;
@@ -105,7 +101,6 @@
     place-items: center;
     background: transparent;
     color: var(--color-accent);
-    vertical-align: middle;
   }
   .reading-mention-peek::before, .reading-mention-peek::after {
     content: "";

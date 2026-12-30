@@ -102,43 +102,69 @@ function groups(items: QuestPlaceStep[]) {
   return sections;
 }
 
+export function mountQuestClues<T>(
+  kind: "places" | "rewards", title: string, empty: string, failed: string,
+  attach: Options["attach"], current: () => boolean, read: () => Promise<T>, render: (data: T) => Node[] | undefined,
+  combine?: (section: HTMLElement) => boolean,
+) {
+  const area = node("section", "detail-section quest-" + kind);
+  area.dataset.sectionKind = "quest_" + kind;
+  const body = node("div", "quest-" + kind + "__body");
+  area.append(node("h2", undefined, title), body);
+  let registered = false;
+  async function load(): Promise<void> {
+    if (!current() || area.hasAttribute("aria-busy")) return;
+    area.setAttribute("aria-busy", "true");
+    const retry = body.querySelector("button");
+    if (retry) {
+      retry.ariaDisabled = "true";
+      retry.textContent = t("重试中…", "Retrying…");
+    }
+    let contents: Node[];
+    try {
+      const data = await read();
+      if (!current()) return;
+      const rows = render(data);
+      if (!rows || (!rows.length && !retry)) return;
+      contents = rows.length ? rows : [node("p", "muted", empty)];
+    } catch {
+      if (!current()) return;
+      const message = node("p", "muted", failed);
+      message.setAttribute("role", "status");
+      contents = [message, button(t("重试", "Retry"), load)];
+    } finally {
+      area.removeAttribute("aria-busy");
+      if (retry) {
+        retry.ariaDisabled = null;
+        retry.textContent = t("重试", "Retry");
+      }
+    }
+    const focused = retry === document.activeElement;
+    body.replaceChildren(...contents);
+    if (!combine?.(area) && !registered) {
+      attach(area);
+      registered = true;
+    }
+    if (focused) {
+      const target = body.querySelector<HTMLElement>("button,a") ?? body;
+      if (target === body) body.tabIndex = -1;
+      target.focus();
+    }
+  }
+  void load();
+}
+
 export function mountQuestPlaces({ api, detail, signal, attach }: Options): void {
   const dataset = api.datasetId, build = detail.build_id, id = detail.entry.entity_id;
   const current = () => !signal.aborted && api.datasetId === dataset && detail.build_id === build
     && detail.profile === "local-full" && detail.entry.entity_type === "location" && detail.entry.entity_id === id;
   if (dataset !== "eldenring" || typeof build !== "string" || !build.trim() || !isQuestPlaceId(id) || !current()) return;
-  const area = node("section", "detail-section quest-places");
-  area.dataset.sectionKind = "quest_places";
-  const body = node("div", "quest-places__body");
-  area.append(node("h2", undefined, t("相关支线步骤", "Related quest steps")), body);
-  let attached = false;
-
-  async function load(): Promise<void> {
-    if (!current() || area.hasAttribute("aria-busy")) return;
-    area.setAttribute("aria-busy", "true");
-    try {
-      const result = await api.questPlaces(id, build, signal);
-      if (!current() || !isQuestPlaces(result, dataset, id, build)) return;
+  mountQuestClues("places", t("相关支线步骤", "Related quest steps"),
+    t("暂未找到相关步骤。", "No related steps are available."), t("相关支线加载失败。", "Could not load related quests."),
+    attach, current, () => api.questPlaces(id, build, signal), result => {
+      if (!isQuestPlaces(result, dataset, id, build)) return;
       const items = result.items.filter(item => item.relation !== "stage_location"
         || showTrackerRegion(item.stage_id, item.location_id));
-      if (result.availability !== "available" || !items.length) {
-        if (!attached) return;
-        body.replaceChildren(node("p", "muted", t("暂未找到相关步骤。", "No related steps are available.")));
-      } else {
-        body.replaceChildren(groups(items));
-      }
-    } catch {
-      if (!current()) return;
-      const message = node("p", "muted", t("相关支线加载失败。", "Could not load related quests."));
-      message.setAttribute("role", "status");
-      body.replaceChildren(message, button(t("重试", "Retry"), load));
-    } finally {
-      area.removeAttribute("aria-busy");
-    }
-    if (!attached) {
-      attach(area);
-      attached = true;
-    }
-  }
-  void load();
+      return result.availability === "available" && items.length ? [groups(items)] : [];
+    });
 }

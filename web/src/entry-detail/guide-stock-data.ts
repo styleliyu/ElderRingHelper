@@ -7,7 +7,8 @@ export interface StockDetail {
   mod_item?: Pick<ModItem, "facts" | "sources"> | null;
 }
 
-const MERCHANTS = "https://err.fandom.com/wiki/Merchants#";
+export const MERCHANTS = "https://err.fandom.com/wiki/Merchants#";
+export const MERCHANT_ID = /^er:npc:reforged-guide-merchant-[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const PACK = "仅限 Tarnished Pack 扩展";
 const CONDITIONS = new Map([
   [PACK, "Tarnished Pack only"],
@@ -37,12 +38,23 @@ function single(facts: ModItemFact[], zh: string, en: string): ModItemFact | und
   return matches.length === 1 && row?.label_zh === zh && row.label_en === en ? row : undefined;
 }
 
+export function stockNameKey(name: string) {
+  return name.normalize("NFKC").toLowerCase().replace(/[’‘]/gu, "'").replace(/[\s【】[\]]/gu, "");
+}
+
+export function inventoryVersion(facts: ModItemFact[]) {
+  if (!Array.isArray(facts) || !facts.every(f => f && [f.label_zh, f.label_en, f.value_zh, f.value_en]
+    .every(value => typeof value === "string"))) return;
+  const edition = single(facts, "商店版本", "Inventory version");
+  const version = edition?.value_zh.match(/^重铸 (\d+(?:\.\d+){1,5}) 商店清单。$/u)?.[1];
+  if (version && edition?.value_en === "Reforged " + version + " shop inventory.") return version;
+}
+
 function shopEvidence({ entry, mod_item: item }: StockDetail) {
   if (!item || !entry.name_en?.trim() || !entry.name_zh?.trim() || !Array.isArray(item.sources)
     || !item.sources.every(s => s && typeof s.locator === "string" && typeof s.url === "string")) return;
-  const edition = single(item.facts, "商店版本", "Inventory version");
-  const version = edition?.value_zh.match(/^重铸 (\d+(?:\.\d+){1,5}) 商店清单。$/u)?.[1];
-  if (!version || edition?.value_en !== "Reforged " + version + " shop inventory.") return;
+  const version = inventoryVersion(item.facts);
+  if (!version) return;
   const inventories = item.sources.filter(s => s.locator?.includes(" · inventory "));
   const source = inventories[0];
   if (inventories.length !== 1 || !source?.url?.startsWith(MERCHANTS)
@@ -106,9 +118,7 @@ function parseGroup(fact: ModItemFact) {
 export function inventory(detail: StockDetail, dataset: string) {
   const { entry, mod_item: item } = detail;
   if (dataset !== "reforged-guide" || entry.entity_type !== "npc" || detail.status !== "found"
-    || !/^er:npc:reforged-guide-merchant-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.entity_id)
-    || !Array.isArray(item?.facts) || !item.facts.every(f => f && [f.label_zh, f.label_en, f.value_zh, f.value_en]
-      .every(value => typeof value === "string"))) return;
+    || !MERCHANT_ID.test(entry.entity_id) || !item) return;
   const evidence = shopEvidence(detail);
   if (!evidence) return;
   const raw = item.facts.filter(f => /^(?:不?限量商品)/u.test(f.label_zh.trim())

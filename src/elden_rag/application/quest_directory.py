@@ -7,8 +7,7 @@ from threading import Lock
 from typing import Literal
 
 from elden_rag.application.catalog import CatalogService
-from elden_rag.application.quest_items import _article
-from elden_rag.application.quest_places import QuestDetailReader
+from elden_rag.application.quest_places import QuestDetailReader, quest_article
 from elden_rag.application.topic_quest_choices import _character, _label, _text
 from elden_rag.application.wiki_topics import TopicUnavailable
 from elden_rag.domain.entry_detail import QuestlineData, QuestStageData
@@ -107,7 +106,7 @@ def _quest(catalog: CatalogService, binding: DirectoryBinding, read_detail: Ques
         actor = _character(catalog, member)
         if not actor:
             continue
-        article = _article(read_detail, catalog.build_id, member)
+        article = quest_article(read_detail, catalog.build_id, member)
         if not article or article.quest_id != quest.quest_id or article.scope != quest.scope:
             continue
         name = _display(quest, article, "name")

@@ -1,4 +1,4 @@
-import { button, element } from "../dom";
+import { button, element, statusElement } from "../dom";
 import { datasetIds } from "../dataset-selection";
 import { STAT_FILTER_LABELS_ZH, t } from "../i18n";
 import { resolveRoute } from "../router";
@@ -147,8 +147,7 @@ export function suspensionNotice(
     [...keys.keys()].some(key => ["offset", "show", "per"].includes(key) || key.startsWith("page."))
       && t("浏览位置", "Page position"),
   ].filter(Boolean).join(t("、", ", "));
-  const text = element("span");
-  text.setAttribute("role", "status");
+  const text = statusElement("span");
   text.textContent = t("已暂存" + names + "，切回可恢复。", "Paused " + names + ". Return to restore.");
   const resume = button(sourceName ? t("切回" + sourceName, "Back to " + sourceName)
     : state.libraries.length === 1 ? t("切回原库", "Back to library") : t("切回原组合", "Return to selection"));

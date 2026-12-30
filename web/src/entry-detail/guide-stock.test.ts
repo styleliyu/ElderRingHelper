@@ -69,9 +69,13 @@ it("keeps price tiers and sets separate and never counts the pledge threshold as
   setQuantity(inputs[4]!, "1");
   buttons[1]!.click();
   expect(status.textContent).toBe("合计 346 卢恩");
+  document.body.append(element);
+  buttons.at(-1)!.focus();
   buttons.at(-1)!.click();
   expect(inputs.every(input => input.value === "0")).toBe(true);
   expect(status.textContent).toBe("合计 0 卢恩");
+  expect(document.activeElement).toBe(status);
+  element.remove();
 });
 
 it("keeps the reference price and conditions visible in English and withholds invalid totals", () => {

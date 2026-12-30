@@ -35,14 +35,7 @@ const GROUP_LABELS: Record<CompareGroup, readonly [string, string]> = {
   class: ["职业", "Classes"],
 };
 
-const TYPE_LABELS_ZH: Record<string, string> = Object.fromEntries(
-  Object.values(GROUP_TYPES).flat().map(type => [type, ENTRY_TYPE_LABELS_ZH[type]!]),
-);
-
-const AFFINITY_CANONICAL_EN: Record<string, string> = Object.fromEntries(
-  AFFINITIES.map(([key, zh]) => [zh, key]),
-);
-
+const affinityKeys = new Map<string, string>(AFFINITIES.map(([key, zh]) => [zh, key]));
 
 export function compareGroupForType(type: string | null | undefined): CompareGroup | null {
   if (!type) return null;
@@ -53,24 +46,28 @@ export function compareGroupForType(type: string | null | undefined): CompareGro
   return null;
 }
 
+export function scopeLabel(context: DetailStat["context"]): string {
+  if (!context) return "";
+  return context === "shared" ? t("通用", "Shared") : context === "pvp" ? "PvP" : "PvE";
+}
+
 export function isComparableType(type: string | null | undefined): boolean {
   return compareGroupForType(type) !== null;
 }
 
 export function compareGroupLabel(group: CompareGroup): string {
-  const pair = GROUP_LABELS[group];
-  return isEn() ? pair[1] : pair[0];
+  return t(...GROUP_LABELS[group]);
 }
 
 export function canonicalAffinity(value: string | null | undefined): string {
   if (!value) return "standard";
   const key = value.replace(/^affinity:/, "").trim();
-  return AFFINITY_CANONICAL_EN[key] ?? key;
+  return affinityKeys.get(key) ?? key;
 }
 
 export function affinityName(value: string): string {
   const name = localizeAffinity(value);
-  return /[_:]/u.test(name) ? t("其他质变", "Other affinity") : name;
+  return typeof name !== "string" || /[_:]/u.test(name) ? t("其他质变", "Other affinity") : name;
 }
 
 export function matchedContext(left: DetailStat, right: DetailStat, context: string): boolean {
@@ -85,7 +82,7 @@ export { element as node } from "./dom";
 
 export function typeDisplayLabel(type: string | null | undefined): string {
   if (!type) return "";
-  const labels = isEn() ? ENTITY_TYPE_LABELS_EN : TYPE_LABELS_ZH;
+  const labels = isEn() ? ENTITY_TYPE_LABELS_EN : ENTRY_TYPE_LABELS_ZH;
   return Object.hasOwn(labels, type) ? labels[type]! : t("其他类别", "Other type");
 }
 

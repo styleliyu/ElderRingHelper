@@ -6,7 +6,6 @@
   min-width: 0;
 }
 
-.entry-replacements[hidden] { display: none; }
 .entry-replacements__choices {
   min-width: 0;
   max-width: 100%;

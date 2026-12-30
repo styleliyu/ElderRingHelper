@@ -337,7 +337,7 @@ def install_search_route(
                 normalized.to_domain()
                 return search_game_titles(
                     state.catalog_service, normalized, build_id=require_facade().build_id, dataset_id=dataset_id,
-                    resolved=resolved, scope=scope,
+                    resolved=resolved, scope=scope, service=state.search_service,
                 )
             except CursorError:
                 raise

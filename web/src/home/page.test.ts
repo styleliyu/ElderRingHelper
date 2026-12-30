@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { ApiClient } from "../api/client";
+import { ApiClient, ApiClientError } from "../api/client";
 import { fixtureEntryDetail } from "../api/fixtures";
 import type { DatasetChoice, EntrySummaryItem } from "../api/types";
 import { createApp } from "../app";
@@ -7,6 +7,7 @@ import { libraryTools } from "../atlas-header";
 import { setLocale } from "../i18n";
 import { entryHash, selectionHref } from "../router";
 import { mountHome } from "./page";
+import { homePosition } from "./position";
 import { forgetVisits, readingLink, recentVisits, recordVisit } from "./reading";
 
 const choice: DatasetChoice = {
@@ -41,11 +42,14 @@ it("routes a bare visit through the Wiki home, then mounts search on submit", as
   expect(document.querySelector(".wiki-home__edition p")?.textContent).toBe("原版图鉴 · 1.17.1");
   expect(document.querySelector('.wiki-home__edition button[aria-haspopup="dialog"]')?.textContent).toBe("收录范围");
   expect(document.querySelector('.wiki-home a[href="#/search?category=weapons"]')?.textContent).toBe("武器");
+  expect(document.querySelector(".wiki-directory")?.textContent).not.toMatch(/\d/);
+  expect(document.querySelector(".wiki-directory [title],.wiki-directory [aria-label*='条']")).toBeNull();
   expect(document.querySelector(".wiki-home__directory li small")).toBeNull();
   expect(document.querySelector('.wiki-home a[href*="category=armor"]')).toBeNull();
   const input = document.querySelector<HTMLInputElement>(".wiki-home input")!;
   expect(input.form?.getAttribute("role")).toBe("search");
-  expect(input.placeholder).toBe("词条名称或描述");
+  expect(input.placeholder).toBe("名称或描述");
+  expect(input.ariaDescription).toBe("词条名称或描述");
   expect(input.getAttribute("aria-keyshortcuts")).toBe("/");
   expect(input.form?.querySelector("kbd")?.getAttribute("aria-hidden")).toBe("true");
   document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
@@ -91,6 +95,27 @@ function follow(source: Element, options: MouseEventInit = {}) {
   document.body.addEventListener("click", event => event.preventDefault(), { once: true });
   source.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...options }));
 }
+
+it("restores the selected Mod index row even if the same entry is recommended above it", async () => {
+  history.replaceState({ p10Navigation: 7 }, "", "/ui/?dataset=convergence#/home");
+  const home = document.createElement("main");
+  document.body.append(home);
+  const controller = new AbortController();
+  dispose = () => controller.abort();
+  const mount = () => {
+    home.innerHTML = '<input><section class="mod-mechanics-shelf"><a href="#/entry/er%3Amechanic%3Aone">推荐</a>'
+      + '<details open class="mechanics-directory"><a href="#/entry/er%3Amechanic%3Aone">完整目录</a></details></section>';
+    homePosition(home, home.querySelector("input")!, controller.signal);
+    return home.querySelector<HTMLAnchorElement>(".mechanics-directory a")!;
+  };
+  follow(mount());
+  controller.abort();
+  const next = new AbortController();
+  dispose = () => next.abort();
+  homePosition(home, home.querySelector("input")!, next.signal);
+  await Promise.resolve();
+  expect(document.activeElement).toBe(home.querySelector(".mechanics-directory a"));
+});
 
 it("keeps links inside nested dialogs out of the home history entry", () => {
   history.replaceState({ p10Navigation: 7 }, "", "/ui/#/home");
@@ -153,6 +178,50 @@ it("restores the original home link even when a dialog offers the same destinati
   await Promise.resolve();
   expect(document.activeElement).toBe(link);
 });
+
+it.each(["ready", "stale", "missing", "offline"])(
+  "reserves local recent reading only for matching builds and shows a count only during filtering (%s)", async state => {
+    const api = new ApiClient({ mode: "fixture" });
+    const detail = fixtureEntryDetail("er:weapon:dark-moon-greatsword");
+    const book = { ...choice, capabilities: { detail: true, batch_icon_build: state === "stale" ? "other" : detail.build_id } };
+    const items = new Map<string, EntrySummaryItem>();
+    for (let i = 1; i <= 6; i++) {
+      const item = { ...detail.entry, entity_id: "er:weapon:" + i, name_zh: "长剑" + i };
+      items.set(item.entity_id, item);
+      recordVisit(choice.id, { ...detail, entry: item }, new URLSearchParams());
+    }
+    let finish!: () => void;
+    vi.spyOn(api, "entrySummaries").mockImplementation(() => new Promise((resolve, reject) => {
+      finish = () => state === "offline" ? reject(new Error()) : resolve(state === "ready" ? items : new Map());
+    }));
+    dispose = mountHome(document.body, api, [book], [choice.id], vi.fn());
+    const panel = () => document.querySelector<HTMLElement>(".wiki-home__recent")!;
+    expect(panel().hidden).toBe(state === "stale");
+    expect(panel().querySelector("a,button")).toBeNull();
+    finish();
+    if (state !== "ready") {
+      await vi.waitFor(() => expect(panel().hidden).toBe(true));
+      expect(recentVisits()).toHaveLength(6);
+      return;
+    }
+    await vi.waitFor(() => expect(panel().querySelectorAll("a")).toHaveLength(4));
+    const more = panel().querySelector("button")!;
+    expect(more.textContent).toBe("全部记录");
+    more.click();
+    const status = panel().querySelector<HTMLElement>("[role=status]")!;
+    const input = panel().querySelector("input")!;
+    expect(status.hidden).toBe(true);
+    input.dispatchEvent(new Event("compositionstart"));
+    input.value = "jian";
+    input.dispatchEvent(new InputEvent("input", { isComposing: true }));
+    expect(panel().querySelectorAll("a")).toHaveLength(6);
+    input.value = "剑2";
+    input.dispatchEvent(new Event("compositionend"));
+    expect(status.hidden).toBe(false);
+    expect(status.textContent).toBe("匹配 1");
+    expect(panel().querySelector("a")?.textContent).toContain("长剑2");
+  },
+);
 
 it.each(["none", "wheel", "touchstart", "keydown", "scroll"])(
   "keeps the category in place as recent reading arrives unless the user intervenes (%s)", async action => {
@@ -497,6 +566,62 @@ function recentHome() {
   return { detail, id, ids, other, summaries, open, mount, links };
 }
 
+it.each([403, 408, 429, 503])("only retries a temporary history error, once per request (%s)", async status => {
+  const { detail, id, summaries, mount, links } = recentHome();
+  recordVisit(choice.id, detail, new URLSearchParams());
+  summaries.mockRejectedValueOnce(new ApiClientError("failed", "http", status));
+  mount();
+  const retry = () => document.querySelector<HTMLButtonElement>(".wiki-home__recent > button");
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(recentVisits()).toHaveLength(1);
+  expect(links()).toHaveLength(0);
+  if (status === 403) {
+    expect(retry()).toBeNull();
+    expect(document.querySelector<HTMLElement>(".wiki-home__recent")!.hidden).toBe(true);
+    return;
+  }
+  const action = retry()!;
+  expect(action.textContent).toBe("重新加载阅读记录");
+  action.focus();
+  summaries.mockRejectedValueOnce(new ApiClientError("offline", "network"));
+  action.click();
+  action.click();
+  expect(summaries).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(action.ariaDisabled).toBeNull());
+  expect(document.activeElement).toBe(action);
+  action.click();
+  await vi.waitFor(() => expect(links()).toHaveLength(1));
+  expect(retry()).toBeNull();
+  expect(links()[0]!.hash).toContain(encodeURIComponent(id));
+  expect(document.activeElement).toBe(links()[0]);
+});
+
+it("retries only the missing library and preserves an active filter and held link", async () => {
+  const { detail, summaries, mount, links, other } = recentHome();
+  recordVisit(choice.id, detail, new URLSearchParams());
+  recordVisit(choice.id, { ...detail, entry: { ...detail.entry, entity_id: "er:weapon:98" } }, new URLSearchParams());
+  recordVisit(other.id, { ...detail, entry: { ...detail.entry, entity_id: "er:weapon:99" } }, new URLSearchParams());
+  const read = summaries.getMockImplementation()!;
+  summaries.mockImplementationOnce(read).mockRejectedValueOnce(new ApiClientError("network", "network"));
+  mount();
+  await vi.waitFor(() => expect(links()).toHaveLength(2));
+  document.querySelector<HTMLButtonElement>(".recent-more")!.click();
+  const filter = document.querySelector<HTMLInputElement>(".recent-filter input")!;
+  filter.value = "同名";
+  filter.dispatchEvent(new Event("input"));
+  document.querySelector<HTMLButtonElement>(".wiki-home__recent > button")!.click();
+  const held = links()[1]!;
+  held.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerId: 2 }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(links()[1]).toBe(held);
+  window.dispatchEvent(new Event("pointercancel"));
+  expect(summaries).toHaveBeenCalledTimes(3);
+  expect(summaries.mock.calls[2]![0]).toEqual(["er:weapon:99"]);
+  expect(filter.value).toBe("同名");
+  expect(document.activeElement).toBe(filter);
+  expect(links()).toHaveLength(3);
+});
+
 it("restores the same library, edition and article at its new position with its latest configuration", async () => {
   const { detail, id, ids, other, open, mount, links } = recentHome();
   await open();
@@ -675,6 +800,19 @@ function imageHome(books: DatasetChoice[], ids = books.map(book => book.id)) {
   return { api, navigate, actions, upload, input: document.querySelector<HTMLInputElement>(".wiki-home [name=query]")!,
     trigger: document.querySelector<HTMLButtonElement>(".wiki-home .icon-trigger") };
 }
+
+it.each([[indexed], [indexed, overlay]].map(books => ({ books })))("returns to image search after opening a result ($books.length libraries)", async ({ books }) => {
+  const first = imageHome(books);
+  first.input.value = "你好";
+  first.trigger!.click();
+  expect(history.state.homeView.key).toBe("image");
+  dispose?.();
+  document.body.replaceChildren();
+  const back = imageHome(books);
+  await Promise.resolve();
+  expect(document.activeElement).toBe(back.trigger);
+  expect(back.input.value).toBe("你好");
+});
 
 it("positions the home lookup button without taking focus from the returned dialog", async () => {
   const mount = () => {

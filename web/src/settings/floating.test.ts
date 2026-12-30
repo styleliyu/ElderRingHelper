@@ -4,6 +4,25 @@ import { mountFloatingSettings } from "./floating";
 import { BrowserPreferences } from "./preferences";
 
 describe("floating settings", () => {
+  it("restores the inline settings trigger when opened directly with no previous focus", () => {
+    const preferences = new BrowserPreferences(null);
+    const host = document.createElement("div");
+    const inline = document.createElement("button");
+    inline.setAttribute("aria-controls", "site-settings");
+    document.body.prepend(inline, host);
+    (document.activeElement as HTMLElement)?.blur();
+    const settings = mountFloatingSettings(host, {
+      api: new ApiClient({ mode: "fixture" }), preferences, background: () => null, onAnsweringChange: vi.fn(),
+    });
+    settings.open();
+    settings.close();
+    expect(document.activeElement).toBe(inline);
+    settings.dispose();
+    preferences.dispose();
+    inline.remove();
+    host.remove();
+  });
+
   it("opens general settings offline and restores focus, scrolling and background interaction", () => {
     const api = new ApiClient({ mode: "fixture" });
     const diagnostics = vi.spyOn(api, "diagnostics");

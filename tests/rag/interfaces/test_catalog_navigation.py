@@ -1,5 +1,6 @@
 """Public reading links retain their filters and roam through the full matching catalogue."""
 from contextlib import closing
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -11,6 +12,7 @@ from elden_rag.interfaces.catalog_navigation import catalog_navigation
 
 def _navigation(kind: str, *categories: str, **facets: list[str]):
     catalog = Mock(spec=CatalogService, build_id="demo", article_names={"source": "示例"}, article_names_en={})
+    catalog.repository = SimpleNamespace(build_id="demo", public_only=True, verified_public_release=True)
     catalog.article_for_member.return_value = "source"
     catalog.member_ids = {"source": ("source",)}
     catalog.facets_for_query.return_value = {
@@ -26,6 +28,19 @@ def _navigation(kind: str, *categories: str, **facets: list[str]):
     assert navigation is not None
     assert catalog.nearby_articles.call_args.args[0] == "source"
     return [(link.facet, link.value) for link in navigation.filters], catalog.nearby_articles.call_args.args[1]
+
+
+def test_missing_repository_exposes_only_bound_titles_and_never_derived_filters():
+    catalog = Mock(spec=CatalogService, build_id="demo", article_names={"source": "示例"}, article_names_en={})
+    catalog.repository = None
+    catalog.member_ids = {"source": ("source",)}
+    catalog.article_for_member.return_value = "source"
+    catalog.nearby_articles.return_value = iter(())
+    assert catalog_navigation(catalog, "source", "demo") is None
+    catalog.article_types = {"source": ("item",)}
+    nav = catalog_navigation(catalog, "source", "demo")
+    assert [(link.facet, link.value) for link in nav.filters] == [("types", "item")]
+    catalog.facets_for_query.assert_not_called()
 
 
 @pytest.mark.parametrize(("kind", "category"), [
@@ -83,6 +98,16 @@ class _Repository:
 
     def iter_stats(self):
         return iter(())
+
+
+@pytest.mark.parametrize("all_terms", [False, True])
+def test_eligibility_uses_visible_members_after_an_article_is_withdrawn(all_terms):
+    with closing(CatalogService(_Repository())) as catalog:
+        query = CatalogQuery(query="示例", types=["skill"], require_all_terms=all_terms)
+        expected = frozenset(str(index) for index in range(21))
+        assert catalog.eligible_entity_ids(query) == expected
+        del catalog.member_ids["6"]
+        assert catalog.eligible_entity_ids(query) == expected - {"6"}
 
 
 @pytest.mark.parametrize("source", ["names_only", "guide", "game"])

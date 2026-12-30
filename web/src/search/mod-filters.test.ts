@@ -37,6 +37,31 @@ afterEach(() => {
   setLocale("zh", false);
 });
 
+it("keeps the original game’s location example out of other libraries and categories", () => {
+  const state = parseSearchState(new URLSearchParams("category=locations"));
+  const original = createSearchForm(state, "eldenring");
+  document.body.append(original);
+  const input = original.querySelector<HTMLInputElement>("[name=query]")!;
+  expect(input.placeholder).toContain("小黄金树");
+  original.querySelector<HTMLInputElement>('[name=category][value=weapons]')!.click();
+  expect(input.placeholder).toBe("武器名称或描述");
+  const mod = createSearchForm(state, "convergence");
+  expect(mod.querySelector<HTMLInputElement>("[name=query]")!.placeholder).toBe("地点名称或描述");
+});
+
+it("describes only the current library’s available category when its metadata arrives", () => {
+  const form = createSearchForm(parseSearchState(new URLSearchParams("category=spells")), "convergence");
+  document.body.append(form);
+  const input = form.querySelector<HTMLInputElement>("[name=query]")!;
+  expect(input.placeholder).toBe("法术名称或描述");
+  update(form);
+  expect(input.placeholder).toBe("祷告名称或描述");
+  form.querySelector<HTMLInputElement>('[name=category][value=mechanics]')!.click();
+  expect(input.placeholder).toBe("机制名称或描述");
+  form.querySelector<HTMLInputElement>('[name=category][value=all]')!.click();
+  expect(input.placeholder).toContain("名称或描述，例如");
+});
+
 describe("public name-only catalogs", () => {
   it("keeps only categories and types, even after late detailed facets and a reset", () => {
     const params = new URLSearchParams("q=Star&mode=name&type=weapon&illustrated=1&weapon_types=3&context=pve&theme=fire");

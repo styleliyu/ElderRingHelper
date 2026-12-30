@@ -1,10 +1,11 @@
 import type { ApiClient } from "./api/client";
 import { button, element as el, textLink } from "./dom";
 import { datasetDisplayLabel, ENTRY_TYPE_LABELS_ZH, t } from "./i18n";
+import { modList, modOptions, modPageSelect } from "./mod-list";
 import { mechanicsDirectory } from "./mod-mechanics";
 import { entryHash } from "./router";
+import { onSearchInput } from "./search/interaction";
 import { playerName, playerText } from "./search/player-display";
-import "./mod-changes.css";
 
 const labels = {
   all: "全部改动", added: "新增词条", modified: "修改词条", skill: "战技", scaling: "能力补正",
@@ -38,7 +39,7 @@ function readFilters(query: URLSearchParams): Filters {
   return {
     kind: Object.hasOwn(labels, kind) ? kind as Kind : "all",
     entity_type: Object.hasOwn(ENTRY_TYPE_LABELS_ZH, type) ? type : "all",
-    q: (query.get("q") ?? "").trim().slice(0, 64),
+    q: (query.get("q") ?? "").trim().replace(/\s+/g, " ").slice(0, 64),
     offset: Number.isSafeInteger(offset) && offset > 0 && offset <= 100000 ? offset - offset % size : 0,
   };
 }
@@ -75,47 +76,55 @@ function checkedTotals(data: ModChanges, filters: Filters): Totals | undefined {
   return { ...filters, total, limit: size, entity_types, entity_type_counts, kind_counts };
 }
 
-function selector(label: string, values: string[], titles: Record<string, string>, selected: string, counts?: Counts) {
-  const control = el("select");
-  control.setAttribute("aria-label", label);
-  for (const value of values) {
-    if (!Object.hasOwn(titles, value)) continue;
-    const count = counts?.[value];
-    const option = value !== selected && count !== undefined && Number.isSafeInteger(count) && count >= 0
-      ? titles[value] + " · " + count : titles[value];
-    control.append(new Option(option, value, false, value === selected));
-  }
-  return control;
-}
-
-function controls(data: ModChanges, filters: Filters, totals?: Totals) {
+function controls(filters: Filters, change: (values: Filters) => void) {
   const form = el("form");
   form.setAttribute("role", "search");
-  const kind = selector("改动类型", data.kinds, labels, filters.kind, totals?.kind_counts);
-  const type = totals && selector(
-    "词条类型", ["all", ...Object.keys(ENTRY_TYPE_LABELS_ZH).filter(key => totals.entity_types.includes(key))],
-    { all: "全部类型", ...ENTRY_TYPE_LABELS_ZH }, filters.entity_type, totals.entity_type_counts,
-  );
+  const kind = el("select");
+  const type = el("select");
+  kind.ariaLabel = "改动类型";
+  type.ariaLabel = "词条类型";
+  const types = { all: "全部类型", ...ENTRY_TYPE_LABELS_ZH };
+  modOptions(kind, Object.keys(labels), labels, filters.kind);
+  modOptions(type, Object.keys(types), types, filters.entity_type);
+  type.disabled = kind.disabled = true;
   const name = el("input");
   name.type = "search";
   name.maxLength = 64;
-  name.placeholder = totals ? "搜 Mod 或原版词条名" : "搜词条名";
-  name.setAttribute("aria-label", name.placeholder);
+  name.placeholder = name.ariaLabel = "原版或 Mod 名称";
   name.value = filters.q;
-  const go = () => {
-    location.hash = address({ kind: kind.value as Kind, entity_type: type?.value ?? "all", q: name.value.trim(), offset: 0 });
-  };
+  const go = () => change({
+    kind: kind.value as Kind, entity_type: type.value, q: name.value.trim().replace(/\s+/g, " "), offset: 0,
+  });
   const submit = button("查找", undefined, "button button--primary");
   submit.type = "submit";
   form.onsubmit = event => { event.preventDefault(); go(); };
-  kind.onchange = go;
-  name.addEventListener("search", () => { if (!name.value && filters.q) go(); });
-  if (type) {
-    type.onchange = go;
-    form.append(type);
-  }
-  form.append(kind, name, submit);
-  return form;
+  kind.onchange = type.onchange = go;
+  onSearchInput(name, () => { if (!name.value && filters.q) go(); });
+  form.append(type, kind, name, submit);
+  const reset = button("清除筛选", () => {
+    name.value = "";
+    name.focus();
+    change(readFilters(new URLSearchParams()));
+  }, "text-link");
+  return {
+    form, reset, name,
+    start(next: Filters) {
+      filters = next;
+      type.value = filters.entity_type;
+      kind.value = filters.kind;
+    },
+    update(data: ModChanges, filtered: boolean, totals?: Totals) {
+      type.disabled = kind.disabled = false;
+      modOptions(kind, data.kinds, labels, filters.kind, filtered ? totals?.kind_counts : undefined);
+      if (totals) {
+        const keys = Object.keys(ENTRY_TYPE_LABELS_ZH).filter(key => totals.entity_types.includes(key));
+        modOptions(type, ["all", ...keys], types, filters.entity_type, filtered ? totals.entity_type_counts : undefined);
+      } else {
+        type.remove();
+        name.placeholder = name.ariaLabel = "搜词条名";
+      }
+    },
+  };
 }
 
 function example(label: string, before: string, after: string, arrow = "→") {
@@ -148,72 +157,76 @@ function row(item: Change, kind: Kind) {
   return link;
 }
 
-function pages(filters: Filters, next: number | null, total?: number) {
+function pages(filters: Filters, go: (filters: Filters) => void, next: number | null, total?: number) {
   const { offset } = filters;
   const nav = el("nav");
   nav.setAttribute("aria-label", "改动翻页");
-  const toPage = (start: number) => address({ ...filters, offset: start });
+  const toPage = (start: number, label: string) => {
+    const target = { ...filters, offset: start };
+    const link = textLink(address(target), label);
+    link.onclick = event => {
+      if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      go(target);
+    };
+    nav.append(link);
+  };
   if (total !== undefined && offset > 0 && offset >= total) {
-    nav.append(textLink(toPage(0), "回到第一页"));
+    toPage(0, "回到第一页");
     return nav;
   }
-  if (offset > 0) nav.append(textLink(toPage(offset - size), "上一页"));
+  if (offset > 0) toPage(offset - size, "上一页");
   if (offset > 0 || next != null) {
     if (total !== undefined) {
-      const choose = el("select");
-      choose.setAttribute("aria-label", "选择页码");
-      const count = Math.ceil(total / size);
-      for (let i = 0; i < count; i++) {
-        choose.append(new Option((i + 1) + " / " + count + " 页", String(i * size), false, offset === i * size));
-      }
-      choose.onchange = () => { location.hash = toPage(Number(choose.value)); };
-      nav.append(choose);
+      nav.append(modPageSelect(Math.ceil(total / size), offset, value => go({ ...filters, offset: value }), size));
     } else nav.append(el("span", "muted", "第 " + (1 + offset / size) + " 页"));
   }
-  if (next != null && next > offset) nav.append(textLink(toPage(next), "下一页"));
+  if (next != null && next > offset) toPage(next, "下一页");
   return nav;
 }
 
-export function mountChanges(host: HTMLElement, api: ApiClient, build: unknown, query: URLSearchParams, ids: string[] = [api.datasetId]) {
+export function mountChanges(
+  host: HTMLElement, api: ApiClient, build: unknown, query: URLSearchParams, ids: string[], push: (hash: string) => void,
+) {
   const owner = api.datasetId;
-  const stop = new AbortController();
-  const source = location.href;
-  const filters = readFilters(query);
-  const request = params(filters);
-  const page = el("div", "mod-list mod-changes");
-  const reading = el("div");
-  reading.append(textLink("#/home", t("返回首页", "Home")));
-  const heading = el("header");
-  const status = el("span", "muted", "正在查找改动…");
-  status.setAttribute("role", "status");
-  heading.append(el("h1", "page-title", datasetDisplayLabel(owner) + " · 浏览改动"), status);
-  if (filters.q || filters.kind !== "all" || filters.entity_type !== "all") reading.append(textLink(directory, "清除筛选"));
-  heading.append(reading);
-  page.append(heading);
-  host.replaceChildren(page);
-  request.set("limit", String(size));
-  const active = () => !stop.signal.aborted && api.datasetId === owner && source === location.href;
-  async function load() {
-    status.textContent = "正在查找改动…";
+  let pending: AbortController | undefined;
+  const initial = readFilters(query);
+  const page = modList("mod-changes", datasetDisplayLabel(owner).replace(/ Mod$/, "") + "改动");
+  page.reading.prepend(textLink(mechanicsDirectory(owner, ids), t("本库机制", "Library mechanics")));
+  const navigate = (next: Filters, jump = false) => {
+    const hash = address(next);
+    if (hash !== location.hash) push(hash);
+    void load(next, jump);
+  };
+  const fields = controls(initial, navigate);
+  page.root.append(fields.form, page.results);
+  host.replaceChildren(page.root);
+  async function load(filters: Filters, jump = false) {
+    pending?.abort();
+    const { signal } = pending = new AbortController();
+    const source = location.href;
+    const active = () => !signal.aborted && api.datasetId === owner && source === location.href;
+    const request = params(filters);
+    request.set("limit", String(size));
+    const filtered = !!filters.q || filters.kind !== "all" || filters.entity_type !== "all";
+    if (filtered) page.reading.append(fields.reset);
+    else fields.reset.remove();
+    fields.start(filters);
+    page.loading(jump);
     try {
       const local = api.localReader?.();
       if (!local || local.datasetId !== owner || (owner !== "convergence" && owner !== "the-hollow-throne") || !build) throw new Error();
-      const data = await local.modChanges(request, stop.signal);
+      const data = await local.modChanges(request, signal);
       if (!active()) return;
       if (data.dataset_id !== owner || data.build_id !== build) throw new Error();
       const totals = checkedTotals(data, filters);
       const list = el("ul");
-      const spot = history.state?.changeRow;
-      let target: HTMLAnchorElement | undefined;
+      const paging = pages(filters, next => navigate(next, true), data.next_offset, totals?.total);
+      const bind = page.position(paging, active, owner, build);
       for (const item of data.items) {
         const li = el("li");
         const link = row(item, filters.kind);
-        link.onclick = event => {
-          if (!active() || event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-          const changeRow = { source, owner, build, id: item.entity_id, top: link.getBoundingClientRect().top };
-          history.replaceState({ ...history.state, changeRow }, "");
-        };
-        if (spot?.source === source && spot.owner === owner && spot.build === build && spot.id === item.entity_id) target = link;
+        bind(link, item.entity_id);
         li.append(link);
         list.append(li);
       }
@@ -221,25 +234,15 @@ export function mountChanges(host: HTMLElement, api: ApiClient, build: unknown, 
       if (list.querySelector(".mod-changes__example")) {
         columns.append(el("span", "", "词条"), example("改动项", "改动前", "改动后", ""));
       }
-      const paging = pages(filters, data.next_offset, totals?.total);
-      page.append(controls(data, filters, totals), columns, list, paging);
-      reading.prepend(textLink(mechanicsDirectory(owner, ids), t("本库机制", "Library mechanics")));
-      status.textContent = !data.items.length ? totals?.total ? "本页没有改动。" : "未找到相关改动。"
-        : totals ? "共 " + totals.total + " 条" : "";
-      if (spot) {
-        const state = { ...history.state };
-        delete state.changeRow;
-        history.replaceState(state, "");
-      }
-      if (target?.offsetHeight && Number.isFinite(spot.top)
-        && (document.activeElement === document.body || document.activeElement?.id === "main-content")) {
-        target.focus({ preventScroll: true });
-        window.scrollBy?.({ top: target.getBoundingClientRect().top - spot.top, behavior: "instant" });
-      }
+      fields.update(data, filtered, totals);
+      const label = !data.items.length ? totals?.total ? "本页为空" : "未找到改动"
+        : filtered && totals ? "共 " + totals.total + " 条" : "";
+      page.show(label, columns, list, paging);
     } catch {
-      if (active()) status.replaceChildren("暂时无法查看改动。", button("重试", load, "text-link"));
+      if (!active()) return;
+      page.failed(fields.name, filters.q, () => void load(filters));
     }
   }
-  void load();
-  return () => stop.abort();
+  void load(initial);
+  return () => { pending?.abort(); page.dispose(); };
 }
