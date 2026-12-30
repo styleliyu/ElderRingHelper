@@ -5,6 +5,7 @@ import argparse
 from collections import Counter
 import hashlib
 import json
+import math
 from pathlib import Path
 from time import perf_counter_ns
 from typing import Any, Literal
@@ -12,8 +13,11 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from elden_rag.answering import AnswerPrompt, AnswerService, EvidenceBundleBuilder
+from elden_rag.answering.answer_service import _response_from_generation
+from elden_rag.answering.fallback import build_structured_fallback
+from elden_rag.answering.provenance import available_search_page, verify_search_scope
 from elden_rag.application.search_service import EvidenceView, ResultGroup, ResultView, SearchResponse
-from elden_rag.domain.answer import AnswerClaim, EvidenceBundle, ModelMetadata
+from elden_rag.domain.answer import AnswerClaim, AnswerResponse, EvidenceBundle, ModelMetadata
 from elden_rag.retrieval.base import SearchRequest, normalize_query
 
 from .answer_metrics import evaluate_answer_case
@@ -103,6 +107,66 @@ class _RecordedClaim:
         return {"status": "ok", "answer": self.claim.text, "claims": [self.claim.model_dump(mode="json")]}
 
 
+def _recorded_observations(case: _Scenario) -> bool:
+    """Recognize the old two-observation format without consulting the claim or expected result."""
+    if case.retrieval != "ok" or case.configurations or len(case.evidence) != 2:
+        return False
+    fields = {"damage", "weight"}
+    ids: set[str] = set()
+    for item in case.evidence:
+        fact = item.structured_fact or {}
+        if (item.evidence_type != "stat" or not item.evidence_id.strip()
+                or item.model_dump(exclude_defaults=True).keys() - {
+                    "evidence_id", "evidence_type", "structured_fact", "game_version",
+                }
+                or set(fact) != {"field", "value", "context", "upgrade_level", "affinity"}
+                or not isinstance(fact["field"], str) or fact["field"] not in fields
+                or not all(isinstance(fact[k], str) and fact[k].strip() for k in ("context", "affinity"))
+                or type(fact["value"]) not in (int, float) or not math.isfinite(fact["value"])
+                or type(fact["upgrade_level"]) is not int or fact["upgrade_level"] < 0):
+            return False
+        fields.remove(fact["field"])
+        ids.add(item.evidence_id)
+    return not fields and len(ids) == 2
+
+
+def _audit_observations(
+    search: _FixtureSearch, service: AnswerService, bundle: EvidenceBundle,
+) -> AnswerResponse:
+    """Replay the recorded claim at generation, without inventing a named search hit or a shared stat_id."""
+    verify_search_scope(search.response, search.serving_dataset_id)
+    if available_search_page(search.response, public_only=False) != search.response:
+        raise ValueError("recorded observations are unavailable")
+    scoped = bundle.model_copy(update={
+        "diagnostics": {**bundle.diagnostics, "dataset_id": search.serving_dataset_id},
+    })
+    return _response_from_generation(
+        scoped, service.generator.run(scoped), citation_policy=service.citation_policy,
+        fallback_for=lambda reason: build_structured_fallback(scoped, reason=reason, bundle=scoped),
+    )
+
+
+def _check_observation_search(live: AnswerResponse, audit: AnswerResponse, calls: int, audit_calls: int) -> bool:
+    """A successful replay cannot compensate for a failed or mismatched search."""
+    diagnostics = live.retrieval_diagnostics
+    if (live.query != audit.query or live.build_id != audit.build_id
+            or diagnostics.get("dataset_id") != audit.retrieval_diagnostics.get("dataset_id")):
+        return False
+    if diagnostics.get("scoped_fallback") is True:
+        return (
+            live.status == "no_evidence" and not live.evidence and not live.claims
+            and not live.answer and not live.error and bool(live.fallback) and not calls
+            and not diagnostics.get("citation_targets")
+        )
+    return (
+        calls == audit_calls and live.status == audit.status and live.answer == audit.answer
+        and live.evidence == audit.evidence and live.claims == audit.claims
+        and live.error == audit.error and bool(live.fallback) == bool(audit.fallback)
+        and diagnostics.get("citation_targets") == audit.retrieval_diagnostics.get("citation_targets")
+        and live.generation_diagnostics.get("citation_audit") == audit.generation_diagnostics.get("citation_audit")
+    )
+
+
 def _evaluate(case: _Scenario) -> dict[str, Any]:
     search = _FixtureSearch(case)
     provider = _RecordedClaim(case.claim)
@@ -112,7 +176,23 @@ def _evaluate(case: _Scenario) -> dict[str, Any]:
     )
     bundle = service.bundle_builder.build(search.response)
     start = perf_counter_ns()
-    response = service.answer(case.query)
+    # The v0.6 observations have no named owner. Keep the search decision visible
+    # independently of the recorded claim audit, including when search refuses.
+    recorded = _recorded_observations(case)
+    search_check = None
+    if recorded:
+        probe = _RecordedClaim(case.claim)
+        live = AnswerService(
+            probe, search_service=search, bundle_builder=service.bundle_builder,
+            citation_policy=service.citation_policy,
+        ).answer(case.query)
+        response = _audit_observations(search, service, bundle)
+        search_check = {
+            "status": live.status, "provider_calls": probe.calls, "evidence_count": len(live.evidence),
+            "verified": _check_observation_search(live, response, probe.calls, provider.calls),
+        }
+    else:
+        response = service.answer(case.query)
     elapsed_ms = (perf_counter_ns() - start) / 1_000_000
     evaluated = evaluate_answer_case({
         "case_id": case.case_id, "query": case.query, "expected_status": case.expected_status,
@@ -128,6 +208,7 @@ def _evaluate(case: _Scenario) -> dict[str, Any]:
     expected_calls = int(case.expected_status in ("ok", "provider_error"))
     passed = (
         evaluated.passed and provider.calls == expected_calls and error == case.expected_error
+        and (search_check is None or search_check["verified"])
         and (not case.expected_failure or case.expected_failure in codes)
         and (not case.expected_gate or gate == case.expected_gate)
         and set(targets) == set(case.expected_citations)
@@ -135,6 +216,8 @@ def _evaluate(case: _Scenario) -> dict[str, Any]:
     )
     return {
         "case_id": case.case_id, "language": case.language, "passed": passed,
+        "stage": "recorded_stat_audit" if recorded else "search",
+        **({"search_check": search_check} if search_check else {}),
         "expected_status": case.expected_status, "status": response.status, "provider_calls": provider.calls,
         "error_category": error, "failure_codes": codes, "gate": gate,
         "verified_links": len(targets), "citation_coverage": evaluated.citation_coverage,
@@ -152,6 +235,11 @@ def run_scenarios(path: Path) -> dict[str, Any]:
         "schema_version": 1, "evaluation": "synthetic_answer_regression", "suite_sha256": hashlib.sha256(data).hexdigest(),
         "model_requests": 0, "api_cost": 0, "semantic_accuracy": None,
         "total": len(rows), "failed": sum(not row["passed"] for row in rows),
+        "stage_counts": dict(Counter(row["stage"] for row in rows)),
+        "search_status_counts": dict(Counter(row.get("search_check", row)["status"] for row in rows)),
+        "search_expected_status_matches": sum(
+            row.get("search_check", row)["status"] == row["expected_status"] for row in rows
+        ),
         "status_counts": dict(Counter(row["status"] for row in rows)), "cases": rows,
     }
 

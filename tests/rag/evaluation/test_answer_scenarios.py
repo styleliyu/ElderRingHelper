@@ -62,3 +62,19 @@ def test_failed_expectation_returns_nonzero_and_preserves_existing_report(tmp_pa
     assert report["failed"] == 1
     with pytest.raises(FileExistsError):
         main(args)
+
+
+def test_report_distinguishes_recorded_observations_from_search_answers() -> None:
+    result = run_scenarios(SUITE)
+    assert result["stage_counts"] == {"recorded_stat_audit": 6, "search": 26}
+    checked = [row for row in result["cases"] if row["stage"] == "recorded_stat_audit"]
+    assert all(row["search_check"]["verified"] for row in checked)
+    assert result["search_expected_status_matches"] == result["total"] - 3
+    for row in checked:
+        if row["language"] == "zh":
+            assert row["search_check"] == {
+                "status": "no_evidence", "provider_calls": 0, "evidence_count": 0, "verified": True,
+            }
+        else:
+            assert row["search_check"]["status"] == row["expected_status"]
+    assert sum(result["search_status_counts"].values()) == result["total"]
