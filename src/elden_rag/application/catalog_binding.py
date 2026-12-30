@@ -18,6 +18,9 @@ _COMPATIBLE_WRITERS = (_PLAYER_V4_RULES, _REGION_READER, _LAST_MONOLITH)
 _PLACE_RULES = "4a3d51cab0caca216a054acde2aa8c9c32acbcdb36f34deb517f4a69f2c6e8df"
 # numeric_sql now rejects non-numeric JSON on read. It did not change the stored rows.
 _NUMERIC_READER = "457cbfbe0e66081f1f19cc431294b28e72a4945010b0f001581b3c26db79e94b"
+# clean_location_name and its two constants moved unchanged into domain.location_names.
+# Both modules now participate in the fingerprint. Stored names and metadata are identical.
+_SHARED_LOCATION_RULES = "e786283e3d9f7557b47ba669de386e420b61b2bdff3faeaa47268763c1f94528"
 
 # Only these immutable files were compared with fresh projections. The binding
 # inside the file must independently match the selected repository and policy.
@@ -30,7 +33,8 @@ _HOVEL = "er:place:6815901"
 
 
 def reviewed_game_catalog(path: Path, stored: object, expected: dict[str, Any]) -> bool:
-    if (expected.get("rules") != _NUMERIC_READER or expected.get("public_only") is not False
+    if (expected.get("rules") not in (_NUMERIC_READER, _SHARED_LOCATION_RULES)
+            or expected.get("public_only") is not False
             or not isinstance(stored, dict) or stored.get("rules") not in (_WRITER_RULES, _PLAYER_V4_RULES)
             or not matches_catalog_binding(stored, {**expected, "rules": _WRITER_RULES})):
         return False
@@ -91,6 +95,10 @@ def matches_catalog_binding(
     writer = expected.get("rules")
     if expected.get("version") != 3 or {**stored, "rules": writer} != expected:
         return False
+    if writer == _SHARED_LOCATION_RULES:
+        if stored["rules"] == _NUMERIC_READER:
+            return True
+        writer = _NUMERIC_READER
     if writer == _NUMERIC_READER and stored["rules"] == _PLACE_RULES:
         return True
     if writer in (_PLACE_RULES, _NUMERIC_READER) and guide_places_verified is True:

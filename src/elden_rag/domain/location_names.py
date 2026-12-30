@@ -27,6 +27,7 @@ _LEGACY_REGION_PAREN_NAMES: frozenset[str] = frozenset({
     "地下区域",
 })
 
+
 def clean_location_name(
     name_zh: str | None,
     name_en: str | None = None,

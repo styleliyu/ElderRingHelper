@@ -41,6 +41,31 @@ def test_read_time_numeric_validation_reuses_only_identical_location_rows():
         assert not matches_catalog_binding({**old, **change}, current)
 
 
+def test_shared_location_rules_reuse_only_the_unchanged_writer(monkeypatch):
+    from pathlib import Path
+
+    from elden_rag.application.catalog import _projection_rules
+    from elden_rag.application.catalog_binding import matches_catalog_binding
+
+    current = dict(version=3, build_id="test", public_only=False, database_sha256="source", rules=_projection_rules())
+    previous = dict(current, rules="457cbfbe0e66081f1f19cc431294b28e72a4945010b0f001581b3c26db79e94b")
+    assert current["rules"] != previous["rules"]
+    assert matches_catalog_binding(previous, current)
+    for change in ({"public_only": True}, {"build_id": "other"}, {"database_sha256": "changed"}, {"version": 4}):
+        assert not matches_catalog_binding({**previous, **change}, current)
+
+    read_text = Path.read_text
+
+    def changed_normalizer(path, *args, **kwargs):
+        text = read_text(path, *args, **kwargs)
+        return text + "\n# changed\n" if path.name == "location_names.py" else text
+
+    monkeypatch.setattr(Path, "read_text", changed_normalizer)
+    changed = dict(current, rules=_projection_rules())
+    for old in (current, previous):
+        assert not matches_catalog_binding(old, changed, guide_places_verified=True)
+
+
 def test_changed_place_names_cannot_reuse_a_game_or_an_unverified_catalogue():
     from elden_rag.application.catalog import _projection_rules
     from elden_rag.application.catalog_binding import matches_catalog_binding

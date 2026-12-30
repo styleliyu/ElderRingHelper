@@ -64,6 +64,7 @@ SEARCH_CODE_PATHS = (
     "src/elden_rag/domain/equipment_evidence.py",
     "src/elden_rag/domain/evidence_priority.py",
     "src/elden_rag/domain/guide.py",
+    "src/elden_rag/domain/location_names.py",
     "src/elden_rag/domain/mod_items.py",
     "src/elden_rag/domain/p0.py",
     "src/elden_rag/domain/weapon_scaling.py",

@@ -127,6 +127,7 @@ def _projection_rules() -> str:
         Path(__file__).with_name('location_disambiguation.py'),
         Path(__file__).with_name('mechanic_presentation.py'),
         Path(__file__).parents[1] / 'domain/item_categories.py',
+        Path(__file__).parents[1] / 'domain/location_names.py',
     )
     sources = [path.read_text(encoding='utf-8') for path in paths]
     sources.append(inspect.getsource(normalize_query))
