@@ -2,15 +2,15 @@
 
 [返回 Wiki 总纲](README.md) · [来源边界](SOURCES.md) · [数据口径](DATA.md)
 
-**原版专题已扩至 95 篇，本次扩编尚未发布。** 当前工作树含 81 篇玩法、10 篇主题阅读、4 篇本篇传说收集。追忆兑换表、支线分歧与错过是本机独立索引，另计。以下链接供本机查阅，可见内容取决于所选资料库、版次和权限。已交付版本见[历史基线](#历史基线)。
+**[原版在线专题](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections)共 95 篇**，含 81 篇玩法、10 篇主题阅读、4 篇本篇传说收集。追忆兑换表、支线分歧与错过是本机独立索引，另计。下方专题链接可在线打开。两张独立索引使用本机完整库，路径相对于本机阅读页。各批次见[历史基线](#历史基线)。
 
-想把盾掷出去，可以从[盾牌进攻与投掷](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=shield-offense)找到[流纹盾](http://127.0.0.1:8985/ui/?dataset=eldenring#/entry/er%3Aweapon%3A30510000)。在词条里打开[流纹武器投掷技巧](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=throwing-blades&pick=er%3Aweapon%3A30510000)，可对照流纹盾的「飞盘投掷」与流纹斧的跳投。
+想把盾掷出去，可以从[盾牌进攻与投掷](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=shield-offense)找到[流纹盾](https://rag.still-fantasy.com/ui/?dataset=eldenring#/entry/er%3Aweapon%3A30510000)。在词条里打开[流纹武器投掷技巧](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=throwing-blades&pick=er%3Aweapon%3A30510000)，可对照流纹盾的「飞盘投掷」与流纹斧的跳投。
 
 ## 怎样找专题
 
-- [原版首页](http://127.0.0.1:8985/ui/?dataset=eldenring#/home)的「玩法精选」从可读分组取代表篇目，每页最多三篇。可换到近战兵器、主题阅读或收集一览等分组，翻页后点「本组目录」继续看这一类。追忆兑换表与人物支线按本机索引可用情况单列。多库首页须包含原版，返回时保留来时选库。
+- [原版首页](https://rag.still-fantasy.com/ui/?dataset=eldenring#/home)的「玩法精选」从可读分组取代表篇目，每页最多三篇。可换到近战兵器、主题阅读或收集一览等分组，翻页后点「本组目录」继续看这一类。追忆兑换表与人物支线按本机索引可用情况单列。多库首页须包含原版，返回时保留来时选库。
 - 在首页输入「伤龙斩」可以同时找战技和《大刀与伤龙斩》。专题建议只从当前可见目录的标题、明确别名和标题词组中选取，最多两篇。在本机原版单库勾选部分清单后，首页的「继续收集」可直达首个未勾项。
-- 点「全部专题」进入[专题目录](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections)。可见作者稿件超过四篇时，目录显示搜索框和分类按钮。可按标题、导语、章节名和章节导读查找。本机完整库还可用同版主条名查询。用空格分开多个词时须在同一篇命中，明确的完整主条名各自要在篇内出现。只命中一个具体主条时，点卡片可直接定位。两张索引按标题匹配。选择分类可进一步缩小范围，点「全部」清除关键词和分类。空分类不设按钮。
+- 点「全部专题」进入[专题目录](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections)。可见作者稿件超过四篇时，目录显示搜索框和分类按钮。可按标题、导语、章节名和章节导读查找。本机完整库还可用同版主条名查询。用空格分开多个词时须在同一篇命中，明确的完整主条名各自要在篇内出现。只命中一个具体主条时，点卡片可直接定位。两张索引按标题匹配。选择分类可进一步缩小范围，点「全部」清除关键词和分类。空分类不设按钮。
 - [本机原版单库搜索](../../../web/src/search/topic-shortcut.ts)可用「风暴流」「防反流」「法杖怎么选」「发狂怎么解」等问法找专题。「黑焰专题」保留神皮主题阅读，「黑焰祷告专题」进入祷告玩法。普通搜索同时包含本篇和 DLC、未限定词条类型且只命中一篇时，才显示对应的作者专题链接。仅搜名称或按外观搜索时不显示。
 - [专题正文](../../../web/src/topics/collections.ts)有多个章节时，可用「在本专题内查找」搜词条，也可选择章节。若全篇有词条名包含关键词，只显示名称命中的词条。否则查章节名和章节导读，显示命中章节下的词条。同时收录本篇和 DLC 词条时可筛范围，有多类词条时可筛类别，箭和弩箭同归「弹药」。有获取记录时也可按方式筛选。条件可以叠加，点「重置」只清空筛选。
 - 在本机原版正文展开「清单进度」，可逐条勾选、只看未勾项。进度按版次、专题和主条分别保留，不会添加收藏，也不表示游戏里已经取得。收藏页的「专题清单进度」只列本版有勾选的专题，可直达第一个未勾主条，全部勾完仍能回看。
@@ -24,87 +24,87 @@
 
 | 分类 | 本机专题 | 代表图标 | 可以查什么 |
 | --- | --- | --- | --- |
-| 近战兵器 | [盾牌进攻与投掷](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=shield-offense) | 流纹盾 | 举盾撞人、边防边刺或掷盾远攻 |
-| 近战兵器 | [软鞭与变形兵器](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=whip-tricks) | 巨人红发鞭 | 对比火焰舞的横扫和流体锤的下砸 |
-| 近战兵器 | [石鞘剑的光暗转换](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=sheathed-swords) | 石鞘剑 | 光明剑加强圣攻，黑暗剑削弱敌方圣防 |
-| 近战兵器 | [双头剑与多段连击](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=twinblades) | 双头剑 | 血刃乱舞连斩后撤，艾珀莉亚持续命中蓄光 |
-| 近战兵器 | [反手剑与死角一击](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=backhand-blades) | 反手剑 | 死角一击绕过防御，迅斩蓄力突进 |
-| 近战兵器 | [兽爪钩爪与突进](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=beast-claws) | 野兽爪 | 近身扑抓、快速追击或投出黑夜爪 |
-| 近战兵器 | [刀与居合](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=katanas) | 打刀 | 辨认自带居合的刀和可更换的战灰 |
-| 近战兵器 | [大刀与伤龙斩](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=great-katanas) | 猎龙大刀 | 比较蓄力跃斩与连续横扫 |
-| 近战兵器 | [轻大剑与单翼架式](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=light-greatswords) | 仕女剑 | 用单翼架式接三连斩或跳跃突刺 |
-| 近战兵器 | [大剑与狮子斩](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=greatswords-lions-claw) | 大剑 | 区分大剑自带的狮子斩与巨剑可换的战灰 |
-| 近战兵器 | [刺剑与贯穿](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=thrusting-swords) | 细剑 | 查贯穿的适用兵器，分清固定招式和可换战灰 |
-| 近战兵器 | [战斧与蓄力重击](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=charged-axes) | 巨斧 | 查战斧的蓄力用法、斧护符与大刺破露滴 |
-| 近战兵器 | [长矛与突击](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=spears-charge-forth) | 长矛 | 按矛和大矛查看突击的战灰限制 |
-| 近战兵器 | [锤与大锤的祈祷一击](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=hammers-prayerful-strike) | 巨星锤 | 比较巨星锤和大角槌的回血条件 |
-| 近战兵器 | [戟与回旋斩](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=halberds-spinning-slash) | 剑刃戟 | 分清回旋斩与回旋击的追击，辨别固定战技的戟 |
-| 近战兵器 | [特大剑与狩猎巨人](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=colossal-swords-giant-hunt) | 双手巨剑 | 比较五把可换狩猎巨人的特大剑和自带固定追击的武器 |
-| 近战兵器 | [特大武器与主教冲锋](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=colossal-weapons-prelates-charge) | 主教大火槌 | 从冲锋衔接震地，辨认能用普通锻造石但战技固定的兵器 |
-| 近战兵器 | [镰刀绕防与剑舞](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=reapers-sword-dance) | 大镰刀 | 用大镰刀绕防，分清两种光环和展翼镰刀的限制 |
-| 近战兵器 | [连枷与回旋锁链](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=flails-spinning-chain) | 连枷 | 比较回旋锁链、格挡限制与追忆兑换选项 |
-| 近战兵器 | [直剑与准备架式](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=straight-swords-square-off) | 长剑 | 从轻重两种攻击到盾牌搭配，对照固定战技和可换战灰的直剑。 |
-| 近战兵器 | [曲剑与连续攻击](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=curved-swords-successive-hits) | 流水曲剑 | 按曲剑动作和战技选连续攻击装备，另列容易混淆的大曲剑。 |
-| 近战兵器 | [短剑与致命一击](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=daggers-critical-hits) | 慈悲短剑 | 区分短剑类与同名直剑，对照处决装备、左手匕首和胁差。 |
-| 战技与身法 | [风暴战技](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=storm-skills) | 战灰：唤起风暴 | 风暴刃远射，风暴足解围 |
-| 战技与身法 | [咆哮战技与重攻击](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=roars-and-cries) | 战灰：野蛮咆哮 | 战吼让重攻击突进，野蛮咆哮让重攻击连击 |
-| 战技与身法 | [拳脚格斗与踢击](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=kicks-and-fists) | 战灰：落叶旋风脚 | 格斗术自带发劲，也可换成连环旋踢 |
-| 战技与身法 | [弹反与处决](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=parry-counters) | 小圆盾 | 小圆盾格挡出手快，黄金格挡可隔开一段距离 |
-| 战技与身法 | [防御反击与盾刺](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=guard-counters) | 黑铁大锤 | 挡下攻击后接重击，或举盾用矛刺击 |
-| 战技与身法 | [跳跃攻击与跳劈](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=jump-attacks) | 猛禽黑羽 | 用胸甲或钩爪护符加强跳跃攻击 |
-| 异常状态 | [猩红腐败武器与祷告](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=scarlet-rot) | 猩红艾奥尼亚 | 近身用蚁刺细剑，远处用腐败壶或吐息 |
-| 异常状态 | [中毒武器与追击战技](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=poison-in-bloom) | 毒雾 | 比较双吻毒蛾与双刺毒花的追击条件 |
-| 异常状态 | [冻伤武器与冰系魔法](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=frostbite) | 萨米尔冰风暴 | 区分弯刀自带战技和可蓄力的同名魔法 |
-| 异常状态 | [出血武器与切腹战灰](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=blood-loss) | 战灰：切腹 | 打刀换上切腹，或保留居合并选血属性 |
-| 远攻与投掷 | [弓弩与箭矢制作](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=bows-and-crossbows) | 短弓 | 比较兽骨箭和兽骨弩箭的用料 |
-| 远攻与投掷 | [流纹武器投掷技巧](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=throwing-blades) | 战灰：多重投掷 | 短剑连掷、斧头跳投与盾牌飞掷 |
-| 远攻与投掷 | [大弓、弩炮与重型弹药](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=greatbows-and-ballistae) | 壶大炮 | 贯穿射击可穿透一列敌人，拉巴斯大炮让弩炮箭追踪目标 |
-| 远攻与投掷 | [箭矢制作与附箭羽](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=arrow-fletching) | 兽骨箭（附箭羽） | 从成品回查制作笔记、用量和附羽款 |
-| 远攻与投掷 | [弩箭制作与连弩备弹](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=crossbow-bolts) | 兽骨弩箭 | 对照弩箭、弩炮箭、每批产量和店售补给 |
-| 道具与召唤 | [调香瓶武器与香药制作](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=perfume-bottles) | 火花调香瓶 | 反复挥洒的瓶装武器与消耗香药的配方 |
-| 道具与召唤 | [骨灰召唤与强化](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=spirit-summons) | 离群野狼的骨灰 | 按前排防守、远射和牵制选骨灰，再查调灵材料 |
-| 道具与召唤 | [投掷壶制作与使用](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=explosive-pots) | 火焰壶 | 按容器找配方，附绳壶可以投向身后 |
-| 道具与召唤 | [武器油脂与附魔](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=weapon-greases) | 火油脂 | 查普通油脂、附绳款和盾牌油脂的条件与配方 |
-| 道具与召唤 | [飞刀、扇形暗器与廓尔喀弯刀](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=throwing-daggers) | 兽骨飞刀 | 对照制作飞刀和其他投掷道具的取得方式 |
-| 道具与召唤 | [解异常苔药与抗性装备](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=status-boluses) | 腐败苔药 | 区分降低异常量表、解除已发作状态和提高抗性 |
-| 道具与召唤 | [肉干、腌制肝与属性防护](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=defensive-provisions) | 珍珠腌制肝 | 区分肝脏的属性减伤与肉干提高的异常抵抗 |
-| 道具与召唤 | [金银鸟爪、卢恩与观察力](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=pickled-fowl-feet) | 腌制黄金鸟爪 | 分清击败后增加卢恩、命中获卢恩与提高观察力 |
-| 魔法与祷告 | [指头魔法与指头武器](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=finger-sorceries) | 辉石繁指爪 | 辉石指爪远射，守护指头拨开来箭 |
-| 魔法与祷告 | [龙飨祷告与龙心脏](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=dragon-communion) | 龙焰 | 龙心脏换祷告，龙飨印记加强吐息 |
-| 魔法与祷告 | [箭雨、星雨与火焰雨](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=raining-magic) | 创星雨 | 创星雨持续落下，流星雨追踪目标 |
-| 魔法与祷告 | [黑夜魔法与隐身](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=night-sorceries) | 黑夜彗星 | 奇袭魔砾从背后出手，化为无形隐匿身影 |
-| 魔法与祷告 | [熔岩魔法与火山官邸](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=magma-sorceries) | 熔岩球 | 熔岩球命中即爆，滚烫熔岩延迟爆炸 |
-| 魔法与祷告 | [黄金律法基本主义祷告](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=golden-order) | 拉达冈的光环 | 对比折返的光环与向四周展开的光环 |
-| 魔法与祷告 | [圣属性与死诞者克制](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=holy-undead) | 黄金墓碑 | 区分圣属性伤害与阻止死诞者复活的手段 |
-| 魔法与祷告 | [灵火与死亡魔法](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=ghostflame) | 迸发灵火 | 对照迸发灵火与灵火吐息的能力要求 |
-| 魔法与祷告 | [野兽祷告与死根](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=bestial-incantations) | 兽石 | 查死根、野兽祷告和爪痕圣印记，不推断交付次序 |
-| 魔法与祷告 | [辉石魔法与学院卷轴](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=glintstone-sorceries) | 辉石魔砾 | 按卷轴和施法要求选辉石魔法 |
-| 魔法与祷告 | [结晶人魔法与结晶杖](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=crystalian-sorceries) | 爆散结晶 | 核对结晶人魔法与适用法杖 |
-| 魔法与祷告 | [满月魔法与暗月大剑](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=full-moon-sorceries) | 菈妮的暗月 | 区分满月魔法、暗月大剑的战技与同名法术 |
-| 魔法与祷告 | [恢复祷告与持续回血](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=healing-incantations) | 恢复 | 比较范围恢复、持续回血与施法条件 |
-| 魔法与祷告 | [黄金树立誓与强化祷告](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=golden-vow) | 黄金树立誓（祷告） | 分开看祷告、战技、战灰和道具的使用方式 |
-| 魔法与祷告 | [法杖与魔法加成](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=sorcery-staves) | 陨石杖 | 按需求与流派挑选法杖，分清卡利亚辉剑杖和卡利亚辉石杖 |
-| 魔法与祷告 | [圣印记与祷告加成](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=sacred-seals) | 指头圣印记 | 按祷告种类、属性门槛和强化材料选择圣印记 |
-| 魔法与祷告 | [癫火祷告与发狂](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=frenzy-incantations) | 划空癫火 | 区分施法者与受影响对象，按发狂累积、触发条件、理智和补给选装备。 |
-| 魔法与祷告 | [黑焰祷告与狩猎神祇](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=black-flame-incantations) | 黑焰刀刃 | 区分祷告、附魔与战技，对照自带黑焰漩涡的武器和可装战灰的兵器。 |
-| 魔法与祷告 | [巨人火焰与火焰祷告](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=giantsflame-incantations) | 感受巨人火焰吧 | 从祷告书与追忆兑换找招式，核对记忆格、信仰与圣印记。 |
-| 魔法与祷告 | [荆棘魔法与施法代价](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=thorn-sorceries) | 罪恶荆棘 | 按本篇和幽影之地对照四道荆棘魔法的门槛、消耗和施法代价。 |
-| 强化与调配 | [灵药调配与结晶露滴](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=crystal-tears) | 灵药圣杯瓶 | 红蓝露滴恢复血量与专注值，油光露滴配合火攻 |
-| 强化与调配 | [砥石刀与质变选择](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=whetblades) | 砥石小刀 | 按战灰查属性，区分火焰与焰术 |
-| 强化与调配 | [锻造石与矿工铃珠](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=smithing-bells) | 锻造石矿工的铃珠【１】 | 分清普通与失色强化路线，按等级找铃珠 |
-| 强化与调配 | [墓地铃兰与灵依墓地铃兰](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=gloveworts) | 墓地铃兰【１】 | 按骨灰种类选铃兰和铃珠 |
-| 强化与调配 | [黄金种子与圣杯露滴](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=flask-upgrades) | 黄金种子 | 区分提高使用次数和每次恢复量的材料 |
-| 强化与调配 | [记忆石与法术槽位](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=memory-slots) | 记忆石 | 扩充记忆空格并查询占用多格的法术 |
-| 强化与调配 | [幽影树碎片与幽影树庇佑](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=scadutree-blessing) | 幽影树碎片 | 在赐福强化角色，按区域查阅碎片线索和生效范围。 |
-| 强化与调配 | [灵灰庇佑能强化谁](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=revered-spirit-ash) | 灵灰 | 对照灵魂与灵马的强化条件，区分灵灰庇佑和用铃兰强化骨灰。 |
-| 负重与生存 | [装备重量与翻滚](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=equip-load) | 大壶众武护符 | 比较提高负重上限和更换轻装的选择 |
-| 负重与生存 | [韧性护符与重甲](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=poise) | 大山羊护符 | 按重量和强韧度选配重甲与护符 |
-| 负重与生存 | [精力恢复与减耗](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=stamina) | 双首龟护符 | 区分回精速度、精力上限与防御消耗 |
-| 负重与生存 | [龙徽护符怎么选](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=dragoncrest-talismans) | 龙徽大盾护符 | 按物理或属性伤害选减伤护符，区分格挡耗精和受击减伤 |
-| 负重与生存 | [异常抵抗护符、盾牌与防具](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=status-resistance-gear) | 斑斓项链 | 按免疫力、健壮度、理智度和抗死度选择防具与护符 |
-| 挑战玩法 | [雷电羊球与翻滚攻击](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=lightning-ram) | 雷电羊球 | 战技带电连滚，铁棘防具让普通翻滚也能伤敌 |
-| 挑战玩法 | [自伤战技与低血量增益](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=self-damage) | 切腹 | 比较切腹强化、低血量增伤和王骸套装回血 |
-| 挑战玩法 | [后撤步攻击与闪避战技](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=backstep-attacks) | 回击交错树 | 熔炉薄翼护符改善后跃闪避，回击交错树强化后跃攻击 |
+| 近战兵器 | [盾牌进攻与投掷](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=shield-offense) | 流纹盾 | 举盾撞人、边防边刺或掷盾远攻 |
+| 近战兵器 | [软鞭与变形兵器](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=whip-tricks) | 巨人红发鞭 | 对比火焰舞的横扫和流体锤的下砸 |
+| 近战兵器 | [石鞘剑的光暗转换](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=sheathed-swords) | 石鞘剑 | 光明剑加强圣攻，黑暗剑削弱敌方圣防 |
+| 近战兵器 | [双头剑与多段连击](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=twinblades) | 双头剑 | 血刃乱舞连斩后撤，艾珀莉亚持续命中蓄光 |
+| 近战兵器 | [反手剑与死角一击](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=backhand-blades) | 反手剑 | 死角一击绕过防御，迅斩蓄力突进 |
+| 近战兵器 | [兽爪钩爪与突进](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=beast-claws) | 野兽爪 | 近身扑抓、快速追击或投出黑夜爪 |
+| 近战兵器 | [刀与居合](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=katanas) | 打刀 | 辨认自带居合的刀和可更换的战灰 |
+| 近战兵器 | [大刀与伤龙斩](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=great-katanas) | 猎龙大刀 | 比较蓄力跃斩与连续横扫 |
+| 近战兵器 | [轻大剑与单翼架式](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=light-greatswords) | 仕女剑 | 用单翼架式接三连斩或跳跃突刺 |
+| 近战兵器 | [大剑与狮子斩](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=greatswords-lions-claw) | 大剑 | 区分大剑自带的狮子斩与巨剑可换的战灰 |
+| 近战兵器 | [刺剑与贯穿](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=thrusting-swords) | 细剑 | 查贯穿的适用兵器，分清固定招式和可换战灰 |
+| 近战兵器 | [战斧与蓄力重击](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=charged-axes) | 巨斧 | 查战斧的蓄力用法、斧护符与大刺破露滴 |
+| 近战兵器 | [长矛与突击](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=spears-charge-forth) | 长矛 | 按矛和大矛查看突击的战灰限制 |
+| 近战兵器 | [锤与大锤的祈祷一击](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=hammers-prayerful-strike) | 巨星锤 | 比较巨星锤和大角槌的回血条件 |
+| 近战兵器 | [戟与回旋斩](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=halberds-spinning-slash) | 剑刃戟 | 分清回旋斩与回旋击的追击，辨别固定战技的戟 |
+| 近战兵器 | [特大剑与狩猎巨人](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=colossal-swords-giant-hunt) | 双手巨剑 | 比较五把可换狩猎巨人的特大剑和自带固定追击的武器 |
+| 近战兵器 | [特大武器与主教冲锋](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=colossal-weapons-prelates-charge) | 主教大火槌 | 从冲锋衔接震地，辨认能用普通锻造石但战技固定的兵器 |
+| 近战兵器 | [镰刀绕防与剑舞](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=reapers-sword-dance) | 大镰刀 | 用大镰刀绕防，分清两种光环和展翼镰刀的限制 |
+| 近战兵器 | [连枷与回旋锁链](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=flails-spinning-chain) | 连枷 | 比较回旋锁链、格挡限制与追忆兑换选项 |
+| 近战兵器 | [直剑与准备架式](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=straight-swords-square-off) | 长剑 | 从轻重两种攻击到盾牌搭配，对照固定战技和可换战灰的直剑。 |
+| 近战兵器 | [曲剑与连续攻击](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=curved-swords-successive-hits) | 流水曲剑 | 按曲剑动作和战技选连续攻击装备，另列容易混淆的大曲剑。 |
+| 近战兵器 | [短剑与致命一击](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=daggers-critical-hits) | 慈悲短剑 | 区分短剑类与同名直剑，对照处决装备、左手匕首和胁差。 |
+| 战技与身法 | [风暴战技](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=storm-skills) | 战灰：唤起风暴 | 风暴刃远射，风暴足解围 |
+| 战技与身法 | [咆哮战技与重攻击](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=roars-and-cries) | 战灰：野蛮咆哮 | 战吼让重攻击突进，野蛮咆哮让重攻击连击 |
+| 战技与身法 | [拳脚格斗与踢击](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=kicks-and-fists) | 战灰：落叶旋风脚 | 格斗术自带发劲，也可换成连环旋踢 |
+| 战技与身法 | [弹反与处决](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=parry-counters) | 小圆盾 | 小圆盾格挡出手快，黄金格挡可隔开一段距离 |
+| 战技与身法 | [防御反击与盾刺](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=guard-counters) | 黑铁大锤 | 挡下攻击后接重击，或举盾用矛刺击 |
+| 战技与身法 | [跳跃攻击与跳劈](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=jump-attacks) | 猛禽黑羽 | 用胸甲或钩爪护符加强跳跃攻击 |
+| 异常状态 | [猩红腐败武器与祷告](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=scarlet-rot) | 猩红艾奥尼亚 | 近身用蚁刺细剑，远处用腐败壶或吐息 |
+| 异常状态 | [中毒武器与追击战技](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=poison-in-bloom) | 毒雾 | 比较双吻毒蛾与双刺毒花的追击条件 |
+| 异常状态 | [冻伤武器与冰系魔法](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=frostbite) | 萨米尔冰风暴 | 区分弯刀自带战技和可蓄力的同名魔法 |
+| 异常状态 | [出血武器与切腹战灰](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=blood-loss) | 战灰：切腹 | 打刀换上切腹，或保留居合并选血属性 |
+| 远攻与投掷 | [弓弩与箭矢制作](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=bows-and-crossbows) | 短弓 | 比较兽骨箭和兽骨弩箭的用料 |
+| 远攻与投掷 | [流纹武器投掷技巧](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=throwing-blades) | 战灰：多重投掷 | 短剑连掷、斧头跳投与盾牌飞掷 |
+| 远攻与投掷 | [大弓、弩炮与重型弹药](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=greatbows-and-ballistae) | 壶大炮 | 贯穿射击可穿透一列敌人，拉巴斯大炮让弩炮箭追踪目标 |
+| 远攻与投掷 | [箭矢制作与附箭羽](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=arrow-fletching) | 兽骨箭（附箭羽） | 从成品回查制作笔记、用量和附羽款 |
+| 远攻与投掷 | [弩箭制作与连弩备弹](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=crossbow-bolts) | 兽骨弩箭 | 对照弩箭、弩炮箭、每批产量和店售补给 |
+| 道具与召唤 | [调香瓶武器与香药制作](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=perfume-bottles) | 火花调香瓶 | 反复挥洒的瓶装武器与消耗香药的配方 |
+| 道具与召唤 | [骨灰召唤与强化](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=spirit-summons) | 离群野狼的骨灰 | 按前排防守、远射和牵制选骨灰，再查调灵材料 |
+| 道具与召唤 | [投掷壶制作与使用](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=explosive-pots) | 火焰壶 | 按容器找配方，附绳壶可以投向身后 |
+| 道具与召唤 | [武器油脂与附魔](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=weapon-greases) | 火油脂 | 查普通油脂、附绳款和盾牌油脂的条件与配方 |
+| 道具与召唤 | [飞刀、扇形暗器与廓尔喀弯刀](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=throwing-daggers) | 兽骨飞刀 | 对照制作飞刀和其他投掷道具的取得方式 |
+| 道具与召唤 | [解异常苔药与抗性装备](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=status-boluses) | 腐败苔药 | 区分降低异常量表、解除已发作状态和提高抗性 |
+| 道具与召唤 | [肉干、腌制肝与属性防护](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=defensive-provisions) | 珍珠腌制肝 | 区分肝脏的属性减伤与肉干提高的异常抵抗 |
+| 道具与召唤 | [金银鸟爪、卢恩与观察力](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=pickled-fowl-feet) | 腌制黄金鸟爪 | 分清击败后增加卢恩、命中获卢恩与提高观察力 |
+| 魔法与祷告 | [指头魔法与指头武器](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=finger-sorceries) | 辉石繁指爪 | 辉石指爪远射，守护指头拨开来箭 |
+| 魔法与祷告 | [龙飨祷告与龙心脏](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=dragon-communion) | 龙焰 | 龙心脏换祷告，龙飨印记加强吐息 |
+| 魔法与祷告 | [箭雨、星雨与火焰雨](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=raining-magic) | 创星雨 | 创星雨持续落下，流星雨追踪目标 |
+| 魔法与祷告 | [黑夜魔法与隐身](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=night-sorceries) | 黑夜彗星 | 奇袭魔砾从背后出手，化为无形隐匿身影 |
+| 魔法与祷告 | [熔岩魔法与火山官邸](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=magma-sorceries) | 熔岩球 | 熔岩球命中即爆，滚烫熔岩延迟爆炸 |
+| 魔法与祷告 | [黄金律法基本主义祷告](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=golden-order) | 拉达冈的光环 | 对比折返的光环与向四周展开的光环 |
+| 魔法与祷告 | [圣属性与死诞者克制](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=holy-undead) | 黄金墓碑 | 区分圣属性伤害与阻止死诞者复活的手段 |
+| 魔法与祷告 | [灵火与死亡魔法](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=ghostflame) | 迸发灵火 | 对照迸发灵火与灵火吐息的能力要求 |
+| 魔法与祷告 | [野兽祷告与死根](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=bestial-incantations) | 兽石 | 查死根、野兽祷告和爪痕圣印记，不推断交付次序 |
+| 魔法与祷告 | [辉石魔法与学院卷轴](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=glintstone-sorceries) | 辉石魔砾 | 按卷轴和施法要求选辉石魔法 |
+| 魔法与祷告 | [结晶人魔法与结晶杖](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=crystalian-sorceries) | 爆散结晶 | 核对结晶人魔法与适用法杖 |
+| 魔法与祷告 | [满月魔法与暗月大剑](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=full-moon-sorceries) | 菈妮的暗月 | 区分满月魔法、暗月大剑的战技与同名法术 |
+| 魔法与祷告 | [恢复祷告与持续回血](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=healing-incantations) | 恢复 | 比较范围恢复、持续回血与施法条件 |
+| 魔法与祷告 | [黄金树立誓与强化祷告](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=golden-vow) | 黄金树立誓（祷告） | 分开看祷告、战技、战灰和道具的使用方式 |
+| 魔法与祷告 | [法杖与魔法加成](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=sorcery-staves) | 陨石杖 | 按需求与流派挑选法杖，分清卡利亚辉剑杖和卡利亚辉石杖 |
+| 魔法与祷告 | [圣印记与祷告加成](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=sacred-seals) | 指头圣印记 | 按祷告种类、属性门槛和强化材料选择圣印记 |
+| 魔法与祷告 | [癫火祷告与发狂](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=frenzy-incantations) | 划空癫火 | 区分施法者与受影响对象，按发狂累积、触发条件、理智和补给选装备。 |
+| 魔法与祷告 | [黑焰祷告与狩猎神祇](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=black-flame-incantations) | 黑焰刀刃 | 区分祷告、附魔与战技，对照自带黑焰漩涡的武器和可装战灰的兵器。 |
+| 魔法与祷告 | [巨人火焰与火焰祷告](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=giantsflame-incantations) | 感受巨人火焰吧 | 从祷告书与追忆兑换找招式，核对记忆格、信仰与圣印记。 |
+| 魔法与祷告 | [荆棘魔法与施法代价](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=thorn-sorceries) | 罪恶荆棘 | 按本篇和幽影之地对照四道荆棘魔法的门槛、消耗和施法代价。 |
+| 强化与调配 | [灵药调配与结晶露滴](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=crystal-tears) | 灵药圣杯瓶 | 红蓝露滴恢复血量与专注值，油光露滴配合火攻 |
+| 强化与调配 | [砥石刀与质变选择](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=whetblades) | 砥石小刀 | 按战灰查属性，区分火焰与焰术 |
+| 强化与调配 | [锻造石与矿工铃珠](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=smithing-bells) | 锻造石矿工的铃珠【１】 | 分清普通与失色强化路线，按等级找铃珠 |
+| 强化与调配 | [墓地铃兰与灵依墓地铃兰](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=gloveworts) | 墓地铃兰【１】 | 按骨灰种类选铃兰和铃珠 |
+| 强化与调配 | [黄金种子与圣杯露滴](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=flask-upgrades) | 黄金种子 | 区分提高使用次数和每次恢复量的材料 |
+| 强化与调配 | [记忆石与法术槽位](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=memory-slots) | 记忆石 | 扩充记忆空格并查询占用多格的法术 |
+| 强化与调配 | [幽影树碎片与幽影树庇佑](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=scadutree-blessing) | 幽影树碎片 | 在赐福强化角色，按区域查阅碎片线索和生效范围。 |
+| 强化与调配 | [灵灰庇佑能强化谁](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=revered-spirit-ash) | 灵灰 | 对照灵魂与灵马的强化条件，区分灵灰庇佑和用铃兰强化骨灰。 |
+| 负重与生存 | [装备重量与翻滚](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=equip-load) | 大壶众武护符 | 比较提高负重上限和更换轻装的选择 |
+| 负重与生存 | [韧性护符与重甲](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=poise) | 大山羊护符 | 按重量和强韧度选配重甲与护符 |
+| 负重与生存 | [精力恢复与减耗](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=stamina) | 双首龟护符 | 区分回精速度、精力上限与防御消耗 |
+| 负重与生存 | [龙徽护符怎么选](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=dragoncrest-talismans) | 龙徽大盾护符 | 按物理或属性伤害选减伤护符，区分格挡耗精和受击减伤 |
+| 负重与生存 | [异常抵抗护符、盾牌与防具](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=status-resistance-gear) | 斑斓项链 | 按免疫力、健壮度、理智度和抗死度选择防具与护符 |
+| 挑战玩法 | [雷电羊球与翻滚攻击](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=lightning-ram) | 雷电羊球 | 战技带电连滚，铁棘防具让普通翻滚也能伤敌 |
+| 挑战玩法 | [自伤战技与低血量增益](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=self-damage) | 切腹 | 比较切腹强化、低血量增伤和王骸套装回血 |
+| 挑战玩法 | [后撤步攻击与闪避战技](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=backstep-attacks) | 回击交错树 | 熔炉薄翼护符改善后跃闪避，回击交错树强化后跃攻击 |
 
 ## 主题阅读与收集一览
 
@@ -112,23 +112,23 @@
 
 | 主题阅读 | 代表图标 |
 | --- | --- |
-| [古龙雷电祷告与武器](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=ancient-dragon-lightning) | 古龙雷枪 |
-| [卡利亚辉剑与剑术魔法](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=carian-glintblades) | 魔法辉剑 |
-| [神皮黑焰祷告与武器](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=godskin-black-flame) | 黑焰 |
-| [重力魔法与碎星武器](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=gravity-and-stars) | 岩石球 |
-| [癫火祷告与海妲支线](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=frenzied-flame) | 癫火 |
-| [熔炉百相与熔炉骑士装备](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=aspects-of-the-crucible) | 熔炉百相之角 |
-| [托莉娜的催眠与永眠](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=saint-trinas-sleep) | 托莉娜睡莲 |
-| [战士壶亚历山大与壶村](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=warrior-jars) | 壶头罩 |
-| [蒙格温王朝的出血武器与祷告](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=mohgwyn-bloodboon) | 蒙格温圣矛 |
-| [火焰骑士武器与梅瑟莫战技](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=messmer-fire-knights) | 火焰骑士大剑 |
+| [古龙雷电祷告与武器](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=ancient-dragon-lightning) | 古龙雷枪 |
+| [卡利亚辉剑与剑术魔法](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=carian-glintblades) | 魔法辉剑 |
+| [神皮黑焰祷告与武器](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=godskin-black-flame) | 黑焰 |
+| [重力魔法与碎星武器](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=gravity-and-stars) | 岩石球 |
+| [癫火祷告与海妲支线](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=frenzied-flame) | 癫火 |
+| [熔炉百相与熔炉骑士装备](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=aspects-of-the-crucible) | 熔炉百相之角 |
+| [托莉娜的催眠与永眠](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=saint-trinas-sleep) | 托莉娜睡莲 |
+| [战士壶亚历山大与壶村](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=warrior-jars) | 壶头罩 |
+| [蒙格温王朝的出血武器与祷告](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=mohgwyn-bloodboon) | 蒙格温圣矛 |
+| [火焰骑士武器与梅瑟莫战技](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=messmer-fire-knights) | 火焰骑士大剑 |
 
 | 收集一览 | 代表图标 | 本篇名单 |
 | --- | --- | ---: |
-| [传说武器](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=legendary-armaments) | 暗月大剑 | 9 件 |
-| [传说护符](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=legendary-talismans) | 龙徽大盾护符 | 8 件 |
-| [传说魔法与祷告](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=legendary-spells) | 彗星亚兹勒 | 7 件 |
-| [传说骨灰](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=legendary-spirit-ashes) | “黑刀”狄希 | 6 件 |
+| [传说武器](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=legendary-armaments) | 暗月大剑 | 9 件 |
+| [传说护符](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=legendary-talismans) | 龙徽大盾护符 | 8 件 |
+| [传说魔法与祷告](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=legendary-spells) | 彗星亚兹勒 | 7 件 |
+| [传说骨灰](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=legendary-spirit-ashes) | “黑刀”狄希 | 6 件 |
 
 ## 作者清单与版本口径
 
@@ -145,7 +145,7 @@
 
 ## 同节阅读
 
-从[模拟公开版专题目录](http://127.0.0.1:8957/ui/?dataset=eldenring#/topic/collections)进入提供目录导读的原版词条，可在导读下方按章节顺序继续阅读。例如[希德的骨灰](http://127.0.0.1:8957/ui/?dataset=eldenring#/entry/er%3Agoods%3A2203000)在火焰骑士篇与昆兰的骨灰、两种覆眼膜同节，[王室卷轴](http://127.0.0.1:8957/ui/?dataset=eldenring#/entry/er%3Agoods%3A8851)在卡利亚篇与卡利亚迅剑、卡利亚大剑和卡利亚贯刺同节。同节只表示导读关联。例如王室卷轴收录辉剑圆阵与卡利亚迅剑，同节的卡利亚大剑和卡利亚贯刺另有来源。掉落、兑换和装备关系也要另查依据。
+从[公开专题目录](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections)进入提供目录导读的原版词条，可在导读下方按章节顺序继续阅读。例如[希德的骨灰](https://rag.still-fantasy.com/ui/?dataset=eldenring#/entry/er%3Agoods%3A2203000)在火焰骑士篇与昆兰的骨灰、两种覆眼膜同节，[王室卷轴](https://rag.still-fantasy.com/ui/?dataset=eldenring#/entry/er%3Agoods%3A8851)在卡利亚篇与卡利亚迅剑、卡利亚大剑和卡利亚贯刺同节。同节只表示导读关联。例如王室卷轴收录辉剑圆阵与卡利亚迅剑，同节的卡利亚大剑和卡利亚贯刺另有来源。掉落、兑换和装备关系也要另查依据。
 
 按来源与目标主条编号组成的有序对去重并排除自身，95 篇稿件可组成 31,182 对同节关系。实际链接仍须通过同版可见性和摘要检查。[交互页](../../../web/src/entry-detail/topic-links.ts)直接展示前两篇入口，从第三篇起收进「更多相关专题」。公开阅读中，带 `catalog_navigation` 的词条才附章节导读与同节链接。若同节摘要缺失，收起该组链接，保留导读。核对名称、类别与顺序时可参考[静态页回归](../../../tests/rag/interfaces/test_seo_entry_reading.py)和[交互页回归](../../../web/src/entry-detail/topic-links.test.ts)。
 
@@ -160,14 +160,14 @@
 
 ## 主题阅读的复核示例
 
-- [蒙格温王朝的出血武器与祷告](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=mohgwyn-bloodboon)中，梵雷的花束归在锤类，圣矛归在大矛类，都自带出血积累。自带战技分别为鲜血征收和授血仪式。鲜血君王的追忆可换蒙格温圣矛或祷告授血。立誓布、勋章的线索在湖之利耶尼亚，鲜血君王的欢愉指向王城。王朝庙入口、中段和神人坠眠之茧各有独立地点归属。
-- [火焰骑士武器与梅瑟莫战技](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/collections?set=messmer-fire-knights)中，昆兰的大剑属于重刺剑，火焰骑士大剑属于特大剑。昆兰的人物和骨灰同名，按主条和类别分别打开。火焰穿刺见于昆兰支线第 2 步的双语指引，缺少已核实的发放条件。火焰枪战灰另有指向幽影城的获取记录。穿刺者的追忆可换「穿刺者矛」或祷告「梅瑟莫的火球」。前者归在大矛类，自带战技「梅瑟莫的强攻」。
+- [蒙格温王朝的出血武器与祷告](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=mohgwyn-bloodboon)中，梵雷的花束归在锤类，圣矛归在大矛类，都自带出血积累。自带战技分别为鲜血征收和授血仪式。鲜血君王的追忆可换蒙格温圣矛或祷告授血。立誓布、勋章的线索在湖之利耶尼亚，鲜血君王的欢愉指向王城。王朝庙入口、中段和神人坠眠之茧各有独立地点归属。
+- [火焰骑士武器与梅瑟莫战技](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections?set=messmer-fire-knights)中，昆兰的大剑属于重刺剑，火焰骑士大剑属于特大剑。昆兰的人物和骨灰同名，按主条和类别分别打开。火焰穿刺见于昆兰支线第 2 步的双语指引，缺少已核实的发放条件。火焰枪战灰另有指向幽影城的获取记录。穿刺者的追忆可换「穿刺者矛」或祷告「梅瑟莫的火球」。前者归在大矛类，自带战技「梅瑟莫的强攻」。
 
 [实库回归](../../../tests/rag/application/test_topic_motifs.py)分别读取同版目录分类、装备数值、默认战技、追忆兑换的双向记录、支线文本和地点关系。仅有同名战灰和战技时不推断具体武器能否安装。概述与双语导读、地点参照、任务文字和确切发放条件需分开核实。
 
 ## 独立索引
 
-本机可查的两张索引独立计数，均不计入作者稿件总数。[追忆兑换表](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/remembrances)归入「收集一览」，排在传说名单前，用接肢的追忆作图标。[支线分歧与错过](http://127.0.0.1:8985/ui/?dataset=eldenring#/topic/quest-choices)归入「支线查阅」，筛选按钮为「支线」，用文字入口。兑换表列出有材料依据的 25 份追忆，能直达正文的奖励和仍缺独立记录的定制组合分开计数。玩家是否已满足兑换条件仍须在游戏里核实。
+本机可查的两张索引独立计数，均不计入作者稿件总数。追忆兑换表（`#/topic/remembrances`）归入「收集一览」，排在传说名单前，用接肢的追忆作图标。支线分歧与错过（`#/topic/quest-choices`）归入「支线查阅」，筛选按钮为「支线」，用文字入口。兑换表列出有材料依据的 25 份追忆，能直达正文的奖励和仍缺独立记录的定制组合分开计数。玩家是否已满足兑换条件仍须在游戏里核实。
 
 | 数据索引 | `total` 分组数 | `article_total` 去重主条 | `relation_total` 关系数 |
 | --- | ---: | ---: | ---: |

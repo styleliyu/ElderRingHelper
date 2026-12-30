@@ -7,7 +7,7 @@
 主工作树的 `main` 汇总代码和维护文档。Git 共享提交历史，各工作树独立保存未提交文件、私有输入和运行状态。先用 `git worktree list` 确认实际登记，再分别执行 `git status -sb`。
 
 - 位于主目录内的开发树要同时检查本机 `.git/info/exclude` 和仓库 `.dockerignore`。前者让主树跳过嵌套目录，后者防止将其中的输入和生成物发送到构建上下文。
-- 2026-12-30 的本机合并记录位于 `artifacts/rag/integration-1230/INDEX.md`。其中的校验程序从主工作区读取三份归档，源工作树移除后仍可复核。目录和清单均为本机私有，未纳入应用包。
+- 2026-12-30 已移除三个开发工作树。本机从 `artifacts/rag/INDEX.md` 进入。合并时的三份资料清单、截图和 Git 备份由 `integration-1230/verify.py --deep` 复核，后续清理与发布记录单列在 `maintenance-20261230/`。这些文件均保留在本机。
 - 去重分支前检查其独有提交、工作树登记、暂存记录和恢复副本。保留未完成的独立人物图谱分支，见[架构说明](../architecture/OVERVIEW.md)。旧归档草稿与本轮功能分开保管。
 - 需要回收空间时，优先清理已停用的临时预览索引与可重建缓存。核对端口、进程引用与文件内容，保留运行目录、登记文件、反馈和独立复核依据。已忽略的目录中也可能存有唯一副本。
 
@@ -26,7 +26,7 @@
 | `docs/project/` | [当前状态](../project/CURRENT-STATE.md)、[项目待办](../project/BACKLOG.md)、[容量基准](../project/SERVER-CAPACITY.md)（另原址保留供旧评测引用的 `DESIGN.md`、`EXECUTION.md`） |
 | `docs/plans/` | 资料库与图标契约、标准库构建和多模态设计记录 |
 | `docs/project/wiki/` | [设计与维护](../project/wiki/README.md)、[本机进度](../project/wiki/PROGRESS.md)、[逐项核对](../project/wiki/CHECKLIST.md)与[任务依赖](../project/wiki/DELIVERY.md) |
-| `docs/releases/` | [v0.9.0 Wiki 阅读版](../releases/v0.9.0/EXECUTION.md)及各版本实际交付记录 |
+| `docs/releases/` | [v0.15.0 应用版](../releases/v0.15.0/EXECUTION.md)及各版本实际交付记录 |
 | `docs/guides/`、`docs/architecture/` | 图鉴与指南维护、检索和页面验收、工作区说明与系统架构 |
 | `docs/archive/` | 已结束版本与专项调查档案。因程序引用保留原位的历史文件见[档案说明](../archive/README.md#因程序引用保留原位的历史文件) |
 | `docs/licenses/` | 第三方来源许可与约束 |

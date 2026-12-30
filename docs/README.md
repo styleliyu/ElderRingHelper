@@ -1,6 +1,6 @@
 # ElderRingHelper 文档与交接
 
-**2026-12-29** · [v0.15.0 应用交付范围与检查](releases/v0.15.0/EXECUTION.md) · [上一版记录](releases/v0.9.0/EXECUTION.md) · [十库和公开限制](project/CURRENT-STATE.md)。
+**2026-12-30** · [v0.15.0 应用更新](releases/v0.15.0/EXECUTION.md#12-月-30-日应用更新) · [十库和公开限制](project/CURRENT-STATE.md) · [工作区与恢复](guides/WORKSPACE.md) · [上一版记录](releases/v0.9.0/EXECUTION.md)
 
 ## 使用与查阅
 

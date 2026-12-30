@@ -1,6 +1,12 @@
 # v0.15.0 应用发布记录
 
-2026-12-29 · [在线阅读](https://rag.still-fantasy.com/ui/) · [资料库](https://rag.still-fantasy.com/v1/datasets?include_unavailable=true) · [部署任务](https://github.com/styleliyu/ElderRingHelper/actions/workflows/deploy.yml?query=branch%3Amain)
+2026-12-29 至 12-30 · [在线阅读](https://rag.still-fantasy.com/ui/) · [资料库](https://rag.still-fantasy.com/v1/datasets?include_unavailable=true) · [部署任务](https://github.com/styleliyu/ElderRingHelper/actions/workflows/deploy.yml?query=branch%3Amain)
+
+## 12 月 30 日应用更新
+
+本次在 `030a2f9` 基础上整合首页、词条阅读、切库返回和窄屏交互，合并目录批量读取、检索与故障恢复改动。检索和详情共用地点名称规则。应用版本仍为 v0.15.0，服务器沿用原有十库、模型、图像、反馈及配置。新增采集候选留在本机。
+
+合并后的[本机检查](../../project/wiki/PROGRESS.md#合并后的本机检查)与下方首次候选分开记录。复核部署时先比对工作流与服务器的提交号，再确认十库均可访问、七份图鉴沿用公开图片限制、原版专题为 95 篇。恢复步骤见[切换及恢复](#切换及恢复)。
 
 ## 交付范围
 

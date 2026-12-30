@@ -1,6 +1,6 @@
 # 当前项目状态
 
-**2026-12-29 · [v0.15.0 程序与网页](../releases/v0.15.0/EXECUTION.md)**　公开范围、可用资料和本机功能分开记录。
+**2026-12-30 · [v0.15.0 程序与网页](../releases/v0.15.0/EXECUTION.md#12-月-30-日应用更新)**　公开范围、可用资料和本机功能分开记录。
 
 | 范围 | 已有内容 | 适用边界 |
 |---|---|---|
@@ -12,7 +12,7 @@
 
 ## 接下来的工作
 
-2026-12-30 已在本地 `main` 合并界面、检索和服务优化，详见[本机进度](wiki/PROGRESS.md)。十库新增采集记录仍待内容核准和入库审核。本轮未更新公开数据或部署。后续按[项目交接](../HANDOFF.md)核实候选提交、资料版次、公开许可和恢复点。具体缺口见[项目待办](BACKLOG.md)，阶段安排见[版本路线](../ROADMAP.md)。
+十库新增的 223 条获取方法及其他采集记录仍待内容核准和入库审核，未计入公开数据库。主工作树的[复核记录](wiki/PROGRESS.md)列出原始测试结果和缺失的历史输入。具体缺口见[项目待办](BACKLOG.md)，阶段安排见[版本路线](../ROADMAP.md)。
 
 ## 十库的收录范围
 
@@ -33,7 +33,9 @@
 
 ## 生产交付记录
 
-v0.15.0 按[应用发布说明](../releases/v0.15.0/EXECUTION.md)更新源码。生产是否切换以 [main 的部署任务](https://github.com/styleliyu/ElderRingHelper/actions/workflows/deploy.yml?query=branch%3Amain) 和 [在线专题目录](https://rag.still-fantasy.com/v1/reading/collections)为准。
+2026-12-30 的[应用更新](../releases/v0.15.0/EXECUTION.md#12-月-30-日应用更新)沿用 v0.15.0 版本号和既有数据挂载。核对当前服务时，在 [main 的部署任务](https://github.com/styleliyu/ElderRingHelper/actions/workflows/deploy.yml?query=branch%3Amain)中确认服务器返回的 `published` 和完整提交号，再查[服务健康状态](https://rag.still-fantasy.com/v1/health)、[十库](https://rag.still-fantasy.com/v1/datasets?include_unavailable=true)与[专题目录](https://rag.still-fantasy.com/v1/reading/collections)。
+
+2026-12-29 的 [v0.15.0 主线部署](https://github.com/styleliyu/ElderRingHelper/actions/runs/52489080767)对应 `030a2f9`，已提供 95 篇原版专题。
 
 2026-12-27 发布的 v0.9.0 更新了程序和网页，沿用 v0.8.0 的十库、模型、索引、图像挂载和反馈目录。按[部署手册](../deployment-linux.md)核对 [GitHub Actions](https://github.com/styleliyu/ElderRingHelper/actions/workflows/deploy.yml) 的部署步骤与服务器的 `result.json`，确认实际运行提交和恢复点。
 
