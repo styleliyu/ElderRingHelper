@@ -11,6 +11,7 @@ from collections import Counter
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -77,6 +78,35 @@ def destination(books: dict[str, dict], source: str, target: str, detail: dict) 
     return links[0]["entity_id"]
 
 
+def citation(source: str, target: str, detail: dict) -> str | None:
+    """A Mod comparison can cite the base article without establishing a replacement."""
+    if source not in GAMES[1:] or target != BASE:
+        return None
+    diffs = [row for row in detail.get("sections") or [] if row.get("kind") == "dataset_diff"]
+    if len(diffs) > 1:
+        raise Unverified("ambiguous_citation")
+    if not diffs or diffs[0].get("availability") not in ("available", "partial"):
+        return None
+    data = diffs[0].get("data") or {}
+    if (data.get("dataset_id") != source or data.get("paired_dataset_id") != BASE
+            or data.get("status") not in ("modified", "unchanged", "partial")):
+        return None
+    key = data.get("paired_entity_id")
+    if (not isinstance(key, str) or not re.fullmatch(r"er:[a-z_]+:[0-9]+", key)
+            or not all(isinstance(data.get(field), str) and data[field].strip()
+                       for field in ("paired_name_zh", "paired_name_en"))):
+        return None
+    return key
+
+
+def no_match_message(book: dict) -> str:
+    if book["capabilities"].get("catalog_names_only") is True:
+        return "所选库只提供名称，已保留原文。"
+    if book["id"] in GUIDES and book.get("scope") == "excerpt":
+        return "图鉴暂无已核实的替换记录，已保留原文。"
+    return "暂无可靠的对应词条，已保留当前阅读位置。"
+
+
 def catalog(p: smoke.Probe, owner: str) -> Locator:
     first = p.page.locator(f'.app-shell[data-dataset="{owner}"] .catalog-results a.result-link').first
     first.wait_for()
@@ -87,6 +117,44 @@ def catalog(p: smoke.Probe, owner: str) -> Locator:
     p.check(p.requests[f"{prefix(owner)}/v1/catalog"] > 0, "missing_catalog_read")
     p.viewport()
     return first
+
+
+def source_reads_only(reads: Counter[str], owner: str, sample: str) -> bool:
+    """One article plus at most three distinct, same-book mechanics for further reading."""
+    base = f"{prefix(owner)}/v1/entries/"
+    details = {path: count for path, count in reads.items() if path.endswith("/detail")}
+    if details.pop(base + sample + "/detail", None) != 1:
+        return False
+    if not details:
+        return True
+    if owner == BASE and sample.startswith("er:weapon:"):
+        rules = {base + "er:mechanic:vanilla-" + rule + "/detail" for rule in ("equip-load", "weapon-scaling")}
+        return details.keys() <= rules and all(count == 1 for count in details.values())
+    if owner == BASE or not sample.startswith("er:mechanic:") or len(details) > 3:
+        return False
+    namespace = {"convergence": "conv", "the-hollow-throne": "tht"}.get(owner, owner)
+    pattern = re.escape(base + "er:mechanic:" + namespace + "-") + r"[a-z0-9]+(?:-[a-z0-9]+)*/detail"
+    return all(count == 1 and re.fullmatch(pattern, path) for path, count in details.items())
+
+
+def check_source(
+    p: smoke.Probe, owner: str, sample: str, before: Counter[str], links: tuple[str, ...] = (),
+) -> None:
+    p.check_detail(sample, owner)
+    # Finish and account for this article's own suggestions before measuring
+    # the picker. No further detail request is allowed while the picker is open.
+    if links:
+        # Hash navigation does not start a new document load. Networkidle may
+        # still describe the previous article, so require these links to return.
+        p.page.wait_for_function(
+            """expected => {
+                const links = [...document.querySelectorAll(".mod-rules a")];
+                return links.length === expected.length && links.every((link, i) => link.hash === expected[i]);
+            }""", arg=list(links),
+        )
+    elif sample.startswith("er:mechanic:") or (owner == BASE and sample.startswith("er:weapon:")):
+        p.page.wait_for_load_state("networkidle")
+    p.check(source_reads_only(p.requests - before, owner, sample), "unexpected_source_detail")
 
 
 def read_source(p: smoke.Probe, source: str, sample: str | None) -> tuple[dict, dict, str]:
@@ -109,6 +177,7 @@ def read_source(p: smoke.Probe, source: str, sample: str | None) -> tuple[dict, 
         p.check(href == smoke.entry(sample) and sample.startswith("er:"), "bad_catalog_link")
     p.step = "source_detail"
     path = f"{prefix(source)}/v1/entries/{sample}/detail"
+    before = p.requests.copy()
     with page.expect_response(lambda r: unquote(urlsplit(r.url).path) == path) as detail:
         if link is not None:
             link.click()
@@ -117,7 +186,7 @@ def read_source(p: smoke.Probe, source: str, sample: str | None) -> tuple[dict, 
     current = detail.value.json()
     p.check(current.get("profile") == "local-full" and current.get("status") == "found"
             and current.get("build_id") and current.get("entry", {}).get("entity_id") == sample, "invalid_source")
-    p.check_detail(sample, source)
+    check_source(p, source, sample, before)
     return books, current, sample
 
 
@@ -139,12 +208,14 @@ def switch(p: smoke.Probe, books: dict, detail: dict, source: str, target: str, 
 
     p.step = "evidence"
     match = destination(books, source, target, detail)
+    cited = citation(source, target, detail)
     if case != "pair":
         p.check(match == next(row[-1] for row in CONTROLS if row[0] == case), "control_mismatch")
     page = p.page
     sample = detail["entry"]["entity_id"]
     p.step = "switch"
     origin = page.url
+    links = tuple(page.locator(".mod-rules a").evaluate_all("links => links.map(link => link.hash)"))
     y = page.evaluate("""() => {
       window.scrollTo({top: 110, behavior:'instant'});
       return scrollY;
@@ -165,27 +236,36 @@ def switch(p: smoke.Probe, books: dict, detail: dict, source: str, target: str, 
     p.check(sum(n for path, n in p.requests.items() if path.endswith("/detail")) == before, "premature_detail")
     candidate = page.locator(".entry-switch__candidate")
     status = page.locator(".entry-switch__status")
-    if match:
-        p.step = "explicit_replacement"
-        expect(status).to_contain_text("存在替换关系")
+    requested = match or cited
+    if requested:
+        p.step = "explicit_replacement" if match else "explicit_citation"
         expect(candidate).to_have_count(1)
-        path = f"{prefix(target)}/v1/entries/{match}/detail"
+        if match:
+            expect(status).to_have_text("替换物使用自己的数据，原配置留在原文。")
+            expect(candidate).to_contain_text("替换为" if source == BASE else "原版物品")
+        else:
+            expect(status).to_have_text("本篇引用了以下原版词条，尚未确认同物。")
+            expect(candidate).to_contain_text("查看原版引用")
+        path = f"{prefix(target)}/v1/entries/{requested}/detail"
         reads = p.requests[path]
         activate(p, candidate)
-        p.check_detail(match, target)
+        p.check_detail(requested, target)
         p.check(p.requests[path] == reads + 1, "replacement_detail_count")
     else:
-        expect(status).to_contain_text("暂无可靠的对应词条")
+        expect(status).to_have_text(no_match_message(books[target]))
         expect(candidate).to_have_count(0)
         p.step = "browse_target"
         activate(p, browse)
         catalog(p, target)
     p.step = "return_source"
+    previous = p.requests.copy()
     page.go_back()
-    p.check_detail(sample, source)
+    check_source(p, source, sample, previous, links)
     p.check(page.url == origin, "wrong_return_route")
     p.step = "return_position"
     page.wait_for_function("y => Math.abs(scrollY - y) <= 3", arg=y)
+    if cited:
+        return "explicit_citation"
     return "explicit_replacement" if match else "retained_no_verified_match"
 
 
@@ -278,16 +358,19 @@ def summary(rows: list[dict], widths: list[int], port: int) -> dict:
             "sample": "First catalog article per source. Pair counts do not measure all articles.",
             "retained_no_verified_match": "No verified match for this sample. Original stays open, browse target, back.",
             "explicit_replacement": "Direction and edition checked. Open only after click, then back.",
+            "explicit_citation": "Check base-game reference and names. Open only after click, then back.",
             "return": "URL, active library, article and scroll restored. Source catalog focus checked separately.",
             "unverified": "No verdict. Disabled capabilities, partial editions and ambiguous evidence are not matches.",
         },
     }
 
 
-def report_directory() -> Path:
-    root = smoke.ROOT / "artifacts/rag/wiki-dev-8288"
-    output = root / datetime.now(timezone.utc).strftime("switches-%Y%m%dT%H%M%S%fZ")
-    if output.resolve() != output:
+def report_directory(path: Path | None = None) -> Path:
+    root = smoke.ROOT / "artifacts/rag"
+    output = (root / "wiki-dev-8288" / datetime.now(timezone.utc).strftime("switches-%Y%m%dT%H%M%S%fZ")
+              if path is None else smoke.ROOT / path)
+    if (not output.is_relative_to(root) or output == root or ".." in output.parts
+            or output.resolve() != output or output.exists()):
         raise ValueError("report path must stay in the local artifact directory")
     output.mkdir(parents=True, exist_ok=False)
     return output
@@ -296,7 +379,8 @@ def report_directory() -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--chromium", type=Path)
-    parser.add_argument("--port", type=int, choices=(5198, 8937, 8941), default=5198)
+    parser.add_argument("--port", type=int, choices=(5198, 8937, 8941, 8971, 8972, 8973), default=5198)
+    parser.add_argument("--report-directory", type=Path, help="New directory under artifacts/rag")
     parser.add_argument("--timeout", type=int, default=15)
     parser.add_argument("--width", action="append", type=int, choices=(320, 390, 959, 960, 1440))
     parser.add_argument("--source", action="append", choices=LIBRARIES)
@@ -310,7 +394,10 @@ def main(argv: list[str] | None = None) -> int:
     widths = list(dict.fromkeys(args.width or [1440, 390]))
     from playwright.sync_api import Error, expect, sync_playwright
 
-    output = report_directory()
+    try:
+        output = report_directory(args.report_directory)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
     print(output.relative_to(smoke.ROOT).as_posix(), flush=True)
     rows = []
     timeout = args.timeout * 1000

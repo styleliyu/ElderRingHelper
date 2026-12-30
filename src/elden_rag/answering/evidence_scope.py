@@ -33,27 +33,45 @@ def _subject(item: Evidence) -> tuple[str, ...]:
     return tuple(sorted(set(item.entity_ids))) if item.entity_ids else (item.entity_id or "",)
 
 
+def same_measurement(displayed: Any, observed: Any) -> bool:
+    if isinstance(displayed, Mapping):
+        return (
+            isinstance(observed, Mapping) and displayed.keys() == observed.keys()
+            and all(same_measurement(value, observed[key]) for key, value in displayed.items())
+        )
+    return type(displayed) is type(observed) and displayed == observed
+
+
 def matches_stat_configuration(
     item: Evidence, entity_id: str | None, configurations: Sequence[Mapping[str, Any]],
 ) -> bool:
     """A filtered stat needs a matching row, never a guessed join to detail data."""
+    fact = item.structured_fact or {}
     if item.evidence_id.startswith(CONFIGURATION_PREFIX):
-        return matches_detail_configuration(item, configurations)
+        # Reconstruct the complete fingerprint only for possible matches. Multiple
+        # rows can share these coordinates, so retain all of them for verification.
+        candidates = [
+            row for row in configurations
+            if isinstance(row, Mapping) and row.get("entity_id") == item.entity_id
+            and all(row.get(key) == fact.get(key) for key in ("context", "affinity", "upgrade_level"))
+        ]
+        return matches_detail_configuration(item, candidates)
     if not configurations or item.evidence_type != "stat":
         return True
-    fact = item.structured_fact or {}
     stat_id = fact.get("stat_id")
     if not stat_id or not item.entity_id:
         return False
     axes = ("form_id", "configuration_id", "context", "affinity", "upgrade_level", "game_version")
     return any(
         isinstance(row, Mapping)
-        and row.get("stat_id") == stat_id
+        and not row.get("unknown") and row.get("stat_id") == stat_id
         and row.get("entity_id", entity_id) == item.entity_id
         and all(
-            row[key] == fact.get(key, item.game_version if key == "game_version" else None)
+            same_measurement(row[key], fact.get(key, item.game_version if key == "game_version" else None))
             for key in axes if key in row
         )
+        and isinstance(values := row.get("values", {}), Mapping)
+        and all(same_measurement(value, fact.get(key)) for key, value in values.items())
         for row in configurations
     )
 

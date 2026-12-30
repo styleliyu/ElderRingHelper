@@ -1,10 +1,10 @@
 """Explicit dataset applications with independent services and session stores."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack
-from dataclasses import replace
-from functools import cache
+from dataclasses import dataclass, replace
+from functools import partial
 import json
 import logging
 import os
@@ -30,9 +30,14 @@ from elden_rag.domain.dataset import Publication
 from elden_rag.domain.mod_items import GuideOutfit, GuideSmithing, ModReplacement, ModRoute
 from elden_rag.interfaces.catalog_counts import public_catalog_counts
 from elden_rag.interfaces.comparison_routes import install_comparisons
-from elden_rag.interfaces.entry_access import bind_guide_reading, entry_capabilities
+from elden_rag.interfaces.entry_access import (
+    DatasetBinding, bind_guide_reading, entry_capabilities, public_only_reader,
+)
 from elden_rag.interfaces.catalog_routes import batch_icon_build
-from elden_rag.interfaces.public_read import GAME_DATASETS, is_release_state, names_only, public_read, show_media
+from elden_rag.interfaces.public_read import (
+    GAME_DATASETS, current_entry_images, is_release_state, names_only, public_read, public_titles_only, show_media,
+)
+from elden_rag.interfaces.seo_urls import listed_article
 from elden_rag.interfaces.visual_setup import release_visual_services
 from elden_rag.retrieval.embedding import EmbeddingError
 from elden_rag.storage.mod_items import check_mod_sources, read_mod_items
@@ -66,7 +71,7 @@ def _dataset_capabilities(app: FastAPI) -> dict[str, Any]:
 
 def _picker_choice(choice: dict[str, Any], app: FastAPI) -> dict[str, Any]:
     catalog = getattr(app.state, "catalog_service", None)
-    if catalog is None:
+    if not callable(getattr(catalog, "summary", None)):
         return choice
     try:
         summary = catalog.summary()
@@ -81,15 +86,74 @@ def _picker_choice(choice: dict[str, Any], app: FastAPI) -> dict[str, Any]:
     return {**choice, "catalog_summary": summary}
 
 
+@dataclass(frozen=True, slots=True)
+class _PickerSource:
+    public: bool
+    released: bool
+    restricted: bool
+    images_unavailable: bool
+    icons: IconSearchService | None
+
+    @classmethod
+    def capture(cls, site: FastAPI, key: str, public: bool) -> _PickerSource:
+        state = site.state
+        public = public or public_only_reader(site)
+        catalog = getattr(state, "catalog_service", None)
+        released = public and is_release_state(state)
+        restricted = public and (
+            public_titles_only(state, key, released=released)
+            if getattr(catalog, "repository", None) is not None else names_only(catalog, key)
+        )
+        # The mounted inventory and the caller's permission are separate.
+        unavailable = hasattr(state, "entry_images") and current_entry_images(state, key, public=False) is None
+        icons = None if restricted or unavailable else getattr(state, "icon_search", None)
+        return cls(public, released, restricted, unavailable, icons)
+
+
 def _request_choice(
     row: dict[str, Any], app: FastAPI | None, request: Request, *, public: bool, picker: bool,
+    sources: dict[str, _PickerSource],
 ) -> dict[str, Any]:
-    # Both cached lists can share the same capability and summary objects.
+    # Registrations share metadata, but grants and live readers can differ per request.
     key = row["id"]
+    if row["available"] and app is None:
+        unavailable = {
+            "id": key, "label": row.get("label", key), "api_prefix": row.get("api_prefix", f"/datasets/{key}"),
+            "available": False,
+            "capabilities": {"hybrid": False, "catalog": False, "detail": False},
+        }
+        if picker:
+            unavailable["capabilities"].update(entry_capabilities(None, request, dataset_id=key))
+        if public and "mod_collection" in row:
+            unavailable["mod_collection"] = {"illustrated": 0}
+        return unavailable
     caps = dict(row["capabilities"])
     choice = {**row, "capabilities": caps}
+    source = sources.get(key)
+    if app is not None:
+        media = _mounted_media(app)
+        if source is not None and source.images_unavailable:
+            media = dict.fromkeys(media, False)
+            for field in ("catalog_summary", "mod_collection"):
+                if field in choice:
+                    choice[field] = {**choice[field], "illustrated": 0}
+        for feature, enabled in media.items():
+            if not enabled:
+                caps.pop(feature, None)
+        if not media["similar_icons"]:
+            caps.pop("indexed_icon_sources", None)
+        view = getattr(app.state, "comparison_view", None)
+        if caps.get("dataset_comparison") and (view is None or not view.available(key)):
+            caps.pop("dataset_comparison")
     if picker:
         caps.update(entry_capabilities(app, request, dataset_id=key))
+    if "indexed_icon_sources" in caps:
+        indexed = getattr(app.state, "indexed_icon_sources", {})
+        caps["indexed_icon_sources"] = [
+            name for name in caps["indexed_icon_sources"]
+            if name in sources and name in indexed and sources[name].icons is indexed[name][0]
+            and show_media(name, public=public or sources[name].public)
+        ]
     if not public:
         if (picker and app is not None and caps.get("catalog") and caps.get("detail")
                 and (caps.get("entry_links") or caps.get("guide_mentions"))
@@ -105,22 +169,17 @@ def _request_choice(
 
         if reading_collections_available(app):
             caps["reading_collections"] = True
-    catalog = getattr(app.state, "catalog_service", None) if app is not None else None
-    restricted = names_only(catalog, key)
+    released = source is not None and source.released
+    restricted = source.restricted if source is not None else names_only(None, key)
     if not restricted and show_media(key, public=True):
-        if (key in GAME_DATASETS and "catalog_summary" in row
-                and (app is None or not is_release_state(app.state))):
-            summary = row["catalog_summary"]
+        if key in GAME_DATASETS and "catalog_summary" in row and not released:
+            summary = choice["catalog_summary"]
             choice["catalog_summary"] = {
                 **summary,
                 "facets": {field: options for field, options in summary.get("facets", {}).items()
                            if field not in {"weapon_types", "armor_slots", "effects", "subcategories"}},
                 "numeric_fields": {}, "category_labels": {},
             }
-        if "indexed_icon_sources" in caps:
-            caps["indexed_icon_sources"] = [
-                source for source in caps["indexed_icon_sources"] if show_media(source, public=True)
-            ]
         return choice
 
     for name in ("visual_search", "similar_icons", "icon_search", "indexed_icon_sources"):
@@ -135,7 +194,7 @@ def _request_choice(
             if field in row:
                 choice[field] = {**row[field], "illustrated": 0}
     if app is not None and row["available"] and key.endswith("-guide"):
-        choice["media_policy"] = {"mode": "guide_text_only_v1", "mounted": _mounted_media(app)}
+        choice["media_policy"] = {"mode": "guide_text_only_v1", "mounted": media}
     return choice
 
 
@@ -289,10 +348,16 @@ def _open_child(app: FastAPI, entry: dict[str, Any], config_path: Path,
             entry_image_mapping_path=location("image_mapping_manifest") if entry.get("image_mapping_manifest") else None,
             source_image_stores=None if guide else source_image_stores,
             visual_encoders=app.state.visual_encoders,
-            mount_context=mount_ctx)
-        for resource in (child.state.detail_projection_service, child.state.catalog_service):
-            if resource is not None:
-                resources.callback(resource.close)
+            mount_context=mount_ctx,
+            **({"mcp_http_enabled": False} if getattr(app.state, "mcp_http_enabled", None) is False else {}))
+        if child.state.detail_projection_service is not None:
+            resources.callback(child.state.detail_projection_service.close)
+        restore = getattr(child.state, "release_service_binding", None)
+        if restore is not None:
+            resources.callback(restore)
+        if child.state.catalog_service is not None:
+            resources.callback(child.state.catalog_service.close)
+        resources.callback(release_visual_services, child)
         if child.state.detail_diagnostics.get("build_id") != entry.get("detail_build_id") or child.state.detail_diagnostics.get("status") != "ready":
             detail_err = str(child.state.detail_diagnostics.get("detail") or "")
             if is_overlay_entry and (
@@ -417,11 +482,76 @@ def _check_ids(entries: list[dict[str, Any]]) -> None:
         seen.add(key)
 
 
+def _close_all(actions: list[Callable[[], None]]) -> None:
+    """Try every release, preserving the first exception and any secondary failures."""
+    errors: list[BaseException] = []
+    for action in actions:
+        try:
+            action()
+        except BaseException as exc:
+            errors.append(exc)
+    if len(errors) > 1:
+        # A child can already carry additional failures from its own readers.
+        secondary = errors[1:]
+        if errors[0].__cause__ is not None:
+            secondary.insert(0, errors[0].__cause__)
+        raise errors[0] from BaseExceptionGroup("Additional dataset cleanup failures", secondary)
+    if errors:
+        raise errors[0]
+
+
 def _close_child(child: FastAPI) -> None:
-    release_visual_services(child)
-    for resource in (child.state.catalog_service, child.state.detail_projection_service, child.state.search_service):
+    release_mounted_readers = getattr(child.state, "release_mounted_readers", None)
+    if release_mounted_readers is not None:
+        release_mounted_readers(child, owned=True)
+        return
+    actions: list[Callable[[], None]] = [partial(release_visual_services, child)]
+    catalog = getattr(child.state, "catalog_service", None)
+    if catalog is not None:
+        actions.append(catalog.close)
+    restore = getattr(child.state, "release_service_binding", None)
+    if restore is not None:
+        actions.append(restore)
+    for name in ("detail_projection_service", "search_service"):
+        resource = getattr(child.state, name, None)
         if resource is not None:
-            resource.close()
+            actions.append(resource.close)
+    _close_all(actions)
+
+
+def close_unstarted_datasets(children: Iterable[FastAPI]) -> None:
+    """Release children whose lifespans never took ownership, in reverse mount order."""
+    _close_all([partial(_close_child, child) for child in reversed(tuple(children))])
+
+
+def release_datasets(app: FastAPI) -> None:
+    """Roll back child readers and comparisons before the root lifespan has taken ownership."""
+    state = app.state
+    owners = getattr(state, "dataset_owners", None)
+    if owners is None:
+        # Installation failed partway through the registry. A binding can
+        # outlive its public entry even before comparison setup has finished.
+        pending = dict(getattr(state, "dataset_apps", {}))
+        for key, binding in getattr(state, "dataset_bindings", {}).items():
+            if key != "eldenring":
+                pending[key] = binding.app
+        children, store = tuple(pending.items()), getattr(state, "comparison_store", None)
+    else:
+        children, store = owners
+    # Detach first so even a failing rollback cannot close the same resources twice.
+    state.dataset_owners = ((), None)
+    state.dataset_apps = {}
+    state.dataset_bindings = {}
+    state.comparison_store = state.comparison_view = None
+    state.indexed_icon_sources = {}
+    state.mod_replacements = {}
+    actions: list[Callable[[], None]] = [store.close] if store is not None else []
+    for key, child in reversed(children):
+        getattr(state, "dataset_publications", {}).pop(key, None)
+        child.state.comparison_view = None
+        child.state.mod_replacements = {}
+        actions.append(partial(_close_child, child))
+    _close_all(actions)
 
 
 def _bind_indexed_icons(app: FastAPI, choices: list[dict[str, Any]]) -> None:
@@ -454,11 +584,56 @@ def _bind_indexed_icons(app: FastAPI, choices: list[dict[str, Any]]) -> None:
         choice["capabilities"]["indexed_icon_sources"] = list(compatible)
 
 
+class _ReplacementLinks(Mapping[str, tuple[ModReplacement, ...]]):
+    """Keep the original reviewed pairs, exposing only their currently mounted endpoints."""
+
+    def __init__(self, owner: DatasetBinding, bindings: dict[str, DatasetBinding],
+                 rows: dict[str, tuple[ModReplacement, ...]]) -> None:
+        self.owner = owner
+        self.bindings = bindings
+        self.rows = rows
+        catalog = owner.app.state.catalog_service
+        # Each row already pins the opposite label. Keep the reviewed source too.
+        self.labels = {eid: (catalog.article_names[eid], catalog.article_names_en[eid]) for eid in rows}
+
+    @staticmethod
+    def _visible(binding: DatasetBinding, eid: str, labels: tuple[str, str]) -> bool:
+        if not binding.catalog_available() or public_only_reader(binding.app):
+            return False
+        catalog = binding.app.state.catalog_service
+        return (
+            getattr(binding.app.state, "detail_enabled", True)
+            and (catalog.article_names.get(eid), catalog.article_names_en.get(eid)) == labels
+            and (not hasattr(catalog, "member_ids") or listed_article(catalog, eid) == eid)
+        )
+
+    def __getitem__(self, eid: str) -> tuple[ModReplacement, ...]:
+        rows = self.rows[eid]
+        if self._visible(self.owner, eid, self.labels[eid]):
+            visible = tuple(
+                row for row in rows
+                if self._visible(self.bindings[row.dataset], row.entity_id, (row.name, row.name_en))
+            )
+            if visible:
+                return visible
+        raise KeyError(eid)
+
+    def __iter__(self) -> Iterator[str]:
+        return (eid for eid in self.rows if self.get(eid))
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
+
+    def __bool__(self) -> bool:
+        return any(self)
+
+
 def _bind_replacements(app: FastAPI) -> None:
     """Join only mounted, versioned catalogs. A replacement never supplies the other item's stats or art."""
     base = getattr(app.state, "catalog_service", None)
     if base is None or "eldenring" not in app.state.dataset_publications:
         return
+    bindings = {"eldenring": DatasetBinding.capture(app, "eldenring", app)}
     reverse: dict[str, list[ModReplacement]] = {}
     for key, child in app.state.dataset_apps.items():
         items = getattr(child.state, "mod_items", None)
@@ -479,8 +654,69 @@ def _bind_replacements(app: FastAPI) -> None:
             reverse.setdefault(original, []).append(ModReplacement(
                 dataset=key, entity_id=eid, name=zh, name_en=en, direction="replaced_by", version=edition,
             ))
-        child.state.mod_replacements = links
-    app.state.mod_replacements = {key: tuple(links) for key, links in reverse.items()}
+        bindings[key] = DatasetBinding.capture(app, key, child)
+        child.state.mod_replacements = _ReplacementLinks(bindings[key], bindings, links)
+    app.state.mod_replacements = _ReplacementLinks(
+        bindings["eldenring"], bindings, {key: tuple(links) for key, links in reverse.items()},
+    )
+
+
+class _MountedDataset:
+    """Starlette retains mounted routes after a registration is withdrawn."""
+
+    def __init__(self, app: Any, *, binding: DatasetBinding) -> None:
+        self.app = app
+        self.binding = binding
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] == "http" and not _active(self.binding):
+            response = Response(status_code=404, headers={"Cache-Control": "private, no-store"})
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+def _active(binding: DatasetBinding) -> bool:
+    if binding.catalog is not None:
+        return binding.catalog_available()
+    if binding.mounted():
+        return True
+    # A facade-only root can receive its first publication after installation.
+    # Never rebind a child or replace a previously registered reader.
+    if (binding.app is not binding.root or binding.key != "eldenring"
+            or binding.publication is not None or binding.search_repository is not None):
+        return False
+    current = DatasetBinding.capture(binding.root, binding.key, binding.app)
+    publication = current.publication
+    return (
+        isinstance(publication, Publication) and publication.identity.dataset == binding.key
+        and current.search_repository is not None and current.repository is not None
+        and current.catalog_available()
+    )
+
+
+def _dataset_rows(
+    app: FastAPI, picker: bool,
+) -> tuple[list[dict[str, Any]], dict[str, FastAPI]]:
+    """Read each summary once, then discard editions lost while another summary was loading."""
+    observed = {}
+    apps = {}
+    rows = []
+    for row in app.state.dataset_choices(picker):
+        key = row["id"]
+        binding = app.state.dataset_bindings.get(key)
+        if row["available"] and binding is not None and _active(binding):
+            apps[key] = binding.app
+            if picker and binding.catalog is not None:
+                observed[key] = binding, binding.app.state.catalog_service
+                row = _picker_choice(row, binding.app)
+        rows.append(row)
+    for key, (binding, catalog) in observed.items():
+        if (app.state.dataset_bindings.get(key) is not binding or apps[key].state.catalog_service is not catalog
+                or not (binding.catalog_attached() if binding.repository is None and binding.publication is None
+                        else binding.catalog_available())):
+            apps.pop(key)
+    return rows, apps
 
 
 def install_datasets(app: FastAPI, path: Path | str | None, *,
@@ -488,7 +724,22 @@ def install_datasets(app: FastAPI, path: Path | str | None, *,
                      optional: frozenset[str] = frozenset()) -> None:
     app.state.dataset_publications = {}
     app.state.dataset_apps = {}
+    app.state.dataset_bindings = {}
     app.state.dataset_mount_errors = {}
+    app.state.dataset_owners = None
+    try:
+        _install_datasets(app, path, create_child, optional)
+    except BaseException as exc:
+        try:
+            release_datasets(app)
+        except BaseException as cleanup_error:
+            raise exc from cleanup_error
+        raise
+
+
+def _install_datasets(
+    app: FastAPI, path: Path | str | None, create_child: Callable[..., FastAPI] | None, optional: frozenset[str],
+) -> None:
     choices: list[dict[str, Any]] = [{
         "id": "eldenring",
         "label": "游戏原版",
@@ -512,7 +763,7 @@ def install_datasets(app: FastAPI, path: Path | str | None, *,
             choices[0].update(_publication(app, "eldenring", base))
             missing_roots = _check_roots(app, config, config_path.parent, optional)
             app.state.dataset_publications["eldenring"] = base
-        with ExitStack() as mounted, OverlayMountContext() as mount_ctx:
+        with OverlayMountContext() as mount_ctx:
             _register_baseline(app, mount_ctx)
             for entry in config["datasets"]:
                 key = entry["id"]
@@ -549,10 +800,12 @@ def install_datasets(app: FastAPI, path: Path | str | None, *,
                                            release=publication.identity.model_dump(), version=publication.identity.release)
                     registered.append(unavailable)
                     continue
-                mounted.callback(_close_child, child)
                 app.state.dataset_apps[key] = child
                 if publication:
                     app.state.dataset_publications[key] = publication
+                child.state.dataset_binding = DatasetBinding.capture(app, key, child)
+                app.state.dataset_bindings[key] = child.state.dataset_binding
+                child.add_middleware(_MountedDataset, binding=child.state.dataset_binding)
                 prefix = f"/datasets/{key}"
                 app.mount(prefix, child, name=f"dataset-{key}")
                 choices.append({
@@ -564,25 +817,18 @@ def install_datasets(app: FastAPI, path: Path | str | None, *,
             _bind_replacements(app)
             install_comparisons(app, choices, os.environ.get("ELDEN_RAG_COMPARISON_ROOT"),
                                 os.environ.get("ELDEN_RAG_COMPARISON_SHA256"))
-            mounted.pop_all()
 
+    # From here on, publication hooks may withdraw a child or replace the
+    # public comparison handle. Rollback always owns the original resources.
+    app.state.dataset_owners = (
+        tuple(app.state.dataset_apps.items()), getattr(app.state, "comparison_store", None),
+    )
+    app.state.dataset_binding = DatasetBinding.capture(app, "eldenring", app)
+    app.state.dataset_bindings["eldenring"] = app.state.dataset_binding
     _bind_indexed_icons(app, choices)
 
-    @cache
-    def child_choices() -> list[dict[str, Any]]:
-        mounted = app.state.dataset_apps
-        return [
-            _picker_choice(row, mounted[row["id"]])
-            if row["available"] and row["id"] in mounted else row
-            for row in registered[1:]
-        ]
-
     def dataset_choices(include_unavailable: bool) -> list[dict[str, Any]]:
-        if not include_unavailable:
-            return choices
-        # Only the base game's filter totals depend on the request's evidence scope.
-        base = registered[0]
-        return [_picker_choice(base, app) if base["available"] else base, *child_choices()]
+        return registered if include_unavailable else choices
 
     # FastAPI can retain endpoint functions beyond the app's lifespan.
     app.state.dataset_choices = dataset_choices
@@ -590,13 +836,17 @@ def install_datasets(app: FastAPI, path: Path | str | None, *,
     @app.get("/v1/datasets")
     def datasets(request: Request, response: Response, include_unavailable: bool = False) -> dict[str, Any]:
         response.headers["Cache-Control"] = "private, no-store"
+        choices, apps = _dataset_rows(request.app, include_unavailable)
+        # Resolve each mounted source once for this request. A source's grant
+        # is intersected with the target reader's own policy below.
         public = public_read(request)
-        apps = {"eldenring": request.app, **request.app.state.dataset_apps}
+        sources = {key: _PickerSource.capture(site, key, public) for key, site in apps.items()}
         rows = [
             _request_choice(
                 row, apps.get(row["id"]) if row["available"] else None, request,
-                public=public, picker=include_unavailable,
+                public=sources[row["id"]].public if row["id"] in sources else public,
+                picker=include_unavailable, sources=sources,
             )
-            for row in request.app.state.dataset_choices(include_unavailable)
+            for row in choices
         ]
         return {"default": "eldenring", "datasets": rows}

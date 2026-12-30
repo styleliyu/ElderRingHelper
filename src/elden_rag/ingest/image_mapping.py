@@ -14,8 +14,13 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
 from typing import Any
+
+from elden_rag.ingest.review_input import load_review_json
 
 IMAGE_MAPPING_SCHEMA_VERSION = 1
 IMAGE_MAPPING_RULES_VERSION = "image-mapping-v2"
@@ -30,6 +35,42 @@ ALLOWED_MAPPING_VERIFICATION_BASES = frozenset({
 
 def manifest_sha256(path: Path) -> str:
     return sha256(path.read_bytes()).hexdigest()
+
+
+def _manifest_identity(path: Path) -> tuple[int, int, int, int]:
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def _read_manifest(path: Path) -> tuple[dict[str, Any], str, tuple[int, int, int, int]]:
+    # The bound digest and the permissions must describe the same bytes.
+    identity = _manifest_identity(path)
+    raw = path.read_bytes()
+    doc = load_review_json(raw.decode("utf-8"))
+    if (not isinstance(doc, dict) or type(doc.get("schema_version")) is not int
+            or doc["schema_version"] != 1):
+        raise ValueError("unsupported source image manifest schema_version")
+    if (not isinstance(doc.get("asset_version"), str)
+            or not re.fullmatch(r"ei-[0-9a-f]{16}", doc["asset_version"])
+            or not isinstance(doc.get("entries"), dict)):
+        raise ValueError("invalid source image manifest")
+    return doc, sha256(raw).hexdigest(), identity
+
+
+def _paired_icon(entry: object, version: str) -> int | None:
+    if not isinstance(entry, Mapping):
+        return None
+    thumb, detail = entry.get("thumbnail"), entry.get("detail")
+    if not isinstance(thumb, Mapping) or not isinstance(detail, Mapping):
+        return None
+    prefix = f"/media/entry-images/{version}/"
+    url = thumb.get("url")
+    if not isinstance(url, str) or not url.startswith(prefix + "thumb/"):
+        return None
+    name = url.removeprefix(prefix + "thumb/")
+    if not re.fullmatch(r"[0-9]{5}\.webp", name) or detail.get("url") != prefix + "detail/" + name:
+        return None
+    return int(name[:5])
 
 
 def _extract_icon_id_from_url(url: str | None) -> int | None:
@@ -330,11 +371,8 @@ def rebind_image_manifest(
     `extra_entries` can supply additional verified entries (e.g. vanilla skill icon bindings)
     that reference existing WebP URLs inside the same `asset_version`.
     """
-    src = json.loads(source_manifest_path.read_text(encoding="utf-8"))
-    if src.get("schema_version") != 1:
-        raise ValueError("unsupported source image manifest schema_version")
-    asset_version = str(src["asset_version"])
-    url_prefix = f"/media/entry-images/{asset_version}/"
+    src, _, identity = _read_manifest(source_manifest_path)
+    asset_version = src["asset_version"]
 
     merged_entries: dict[str, Any] = dict(src["entries"])
     added = 0
@@ -342,11 +380,8 @@ def rebind_image_manifest(
         for eid, binding in sorted(extra_entries.items()):
             if eid in merged_entries:
                 continue
-            # Validate all referenced URLs belong strictly to the same asset_version
-            thumb_url = str((binding.get("thumbnail") or {}).get("url") or "")
-            detail_url = str((binding.get("detail") or {}).get("url") or "")
-            if not thumb_url.startswith(url_prefix) or not detail_url.startswith(url_prefix):
-                raise ValueError(f"extra entry {eid} references foreign asset_version")
+            if not _paired_icon(binding, asset_version):
+                raise ValueError(f"extra entry {eid} references foreign asset_version or mismatched icon")
             merged_entries[eid] = {
                 "thumbnail": dict(binding["thumbnail"]),
                 "detail": dict(binding["detail"]),
@@ -361,10 +396,17 @@ def rebind_image_manifest(
         "entries": dict(sorted(merged_entries.items())),
     }
     output_manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    output_manifest_path.write_text(
-        json.dumps(rebound, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    with TemporaryDirectory(dir=output_manifest_path.parent) as folder:
+        staged = Path(folder) / "manifest.json"
+        with staged.open("w", encoding="utf-8") as fh:
+            json.dump(rebound, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        digest = manifest_sha256(staged)
+        if identity != _manifest_identity(source_manifest_path):
+            raise ValueError("source image manifest changed during rebind")
+        staged.replace(output_manifest_path)
     return {
         "output_manifest_path": output_manifest_path.as_posix(),
         "asset_version": asset_version,
@@ -373,7 +415,7 @@ def rebind_image_manifest(
         "source_entry_count": len(src["entries"]),
         "added_entry_count": added,
         "total_entry_count": len(rebound["entries"]),
-        "manifest_sha256": manifest_sha256(output_manifest_path),
+        "manifest_sha256": digest,
     }
 
 
@@ -401,11 +443,8 @@ def build_cross_dataset_image_mapping(
     4. Unverified `alternatives` from the source manifest are NOT inherited unless
        explicitly listed in `verified_alternatives_by_entity`.
     """
-    src_sha = manifest_sha256(source_manifest_path)
-    src = json.loads(source_manifest_path.read_text(encoding="utf-8"))
-    if src.get("schema_version") != 1:
-        raise ValueError("unsupported source image manifest schema_version")
-    src_version = str(src["asset_version"])
+    src, src_sha, identity = _read_manifest(source_manifest_path)
+    src_version = src["asset_version"]
     src_entries: Mapping[str, Any] = src["entries"]
     native_set = set(native_entity_ids)
 
@@ -431,11 +470,14 @@ def build_cross_dataset_image_mapping(
             continue
         t_icon = (target_icon_ids or {}).get(eid)
         s_icon = (source_icon_ids or {}).get(src_eid)
-        if not t_icon or not s_icon or min(t_icon, s_icon) < 1:
+        if type(t_icon) is not int or type(s_icon) is not int or min(t_icon, s_icon) < 1:
             stats["skipped_missing_icon_id"] += 1
             continue
         if t_icon != s_icon:
             stats["blocked_icon_id_changed"] += 1
+            continue
+        if _paired_icon(src_entries[src_eid], src_version) != s_icon:
+            stats["blocked_source_icon_mismatch"] += 1
             continue
 
         record: dict[str, Any] = {
@@ -469,6 +511,8 @@ def build_cross_dataset_image_mapping(
         "source_manifest_sha256": src_sha,
         "entries": dict(sorted(entries.items())),
     }
+    if identity != _manifest_identity(source_manifest_path):
+        raise ValueError("source image manifest changed during mapping")
     return mapping_manifest, {
         "target_dataset": target_dataset,
         "mapped_total": len(entries),

@@ -1,18 +1,34 @@
 """Match separate words in one visible formal name, optionally qualified by a region."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import re
 from typing import Any
 
+from elden_rag.domain.alias_keys import alias_lookup_key
 from elden_rag.retrieval.acquisition_language import region_names
-from elden_rag.retrieval.base import SearchRequest, content_scope_allows, normalize_query
+from elden_rag.retrieval.base import SearchRequest, content_scope_allows, current_reader, current_record, normalize_query
 
 
 _CJK = re.compile(r"[\u3400-\u9fff]+")
 _WORD = re.compile(r"[a-z]+(?:['’-][a-z]+)*")
 _Finder = Callable[..., tuple[dict[str, Any], ...]]
+
+
+def current_alias(repository: Any, match: Mapping[str, Any]) -> bool:
+    """Check the original posting before reducing it to a title or mention."""
+    eid = match.get("entity_id")
+    entity = match.get("entity")
+    if (not eid or not current_record(repository, match, eid) or not current_record(repository, entity, eid)
+            or any(match.get(k) is not None and match[k] != entity.get(k) for k in ("entity_type", "is_dlc"))):
+        return False
+    field = match.get("alias_type")
+    if field in ("name_zh", "name_en") and field in entity:
+        title, alias = entity[field], match.get("alias")
+        return bool(isinstance(title, str) and isinstance(alias, str) and title and alias
+                    and (alias == title or alias_lookup_key(alias) == alias_lookup_key(title)))
+    return True
 
 
 def _matches(title: str, terms: tuple[str, ...]) -> bool:
@@ -33,9 +49,13 @@ def _matches(title: str, terms: tuple[str, ...]) -> bool:
     return True
 
 
-def title_matches(request: SearchRequest, finder: _Finder, terms: tuple[str, ...]) -> list[dict[str, Any]]:
+def title_matches(
+    request: SearchRequest, finder: _Finder, terms: tuple[str, ...], *, repository: Any = None,
+) -> list[dict[str, Any]]:
     """Fetch one scoped name posting, then verify all words on that same member."""
-    if not terms or len(terms) > 10 or len(set(terms)) != len(terms):
+    if repository is None:
+        repository = getattr(finder, "__self__", None)
+    if not terms or len(terms) > 10 or len(set(terms)) != len(terms) or not current_reader(repository):
         return []
     if len(terms) == 1 and len(terms[0]) < 3:
         return []
@@ -48,6 +68,8 @@ def title_matches(request: SearchRequest, finder: _Finder, terms: tuple[str, ...
     matches = []
     for match in finder(seed, limit=10000, entity_types=request.entity_types,
                         content_scope=request.content_scope, **scope):
+        if not current_alias(repository, match):
+            continue
         entity, eid = match["entity"], match["entity_id"]
         if (entity.get("entity_id") != eid or (allowed is not None and eid not in allowed)
                 or (request.entity_types and entity.get("entity_type") not in request.entity_types)
@@ -59,7 +81,7 @@ def title_matches(request: SearchRequest, finder: _Finder, terms: tuple[str, ...
                 matches.append({"entity_id": eid, "entity": entity, "alias": title, "alias_type": field,
                                 "match_kind": "contains", "name_terms": terms})
                 break
-    return matches
+    return matches if current_reader(repository) else []
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +92,7 @@ class RegionalTitle:
     ids: frozenset[str]
 
 
-def regional_title(request: SearchRequest, finder: _Finder) -> RegionalTitle | None:
+def regional_title(request: SearchRequest, finder: _Finder, *, repository: Any = None) -> RegionalTitle | None:
     """Require one standalone region and a separate title before narrowing retrieval."""
     words = tuple(request.normalized_query.split())
     if not 2 <= len(words) <= 15:
@@ -91,7 +113,7 @@ def regional_title(request: SearchRequest, finder: _Finder) -> RegionalTitle | N
     if len(regions) != 1:
         return None
     label, region, terms = regions[0]
-    matches = title_matches(request, finder, terms)
+    matches = title_matches(request, finder, terms, repository=repository)
     if label and any(_matches(row["alias"], words) for row in matches):
         # A region in a title does not imply the item is obtained there.
         return None

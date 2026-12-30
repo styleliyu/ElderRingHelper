@@ -5,8 +5,13 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 import json
+import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Literal
+
+from elden_rag.domain.dataset import Release
+from elden_rag.ingest.review_input import active_review, placeholder
 
 IdentityRelation = Literal["same_entity", "replaced", "added", "removed", "unresolved"]
 ReviewStatus = Literal["approved", "pending", "rejected"]
@@ -34,6 +39,21 @@ class IdentityDecision:
         return data
 
 
+def _review_baseline(review: Mapping[str, Any], dataset: str, release: str, mode: str) -> Release | None:
+    if not active_review(review) or review.get("mode", mode) != mode:
+        raise ValueError("inactive identity review or wrong mode")
+    if "target_release" in review:
+        owner = Release.model_validate(review["target_release"])
+        if (owner.dataset, owner.release) != (dataset, release):
+            raise ValueError("identity review belongs to another target release")
+    if "base_release" not in review:
+        return None
+    base = Release.model_validate(review["base_release"])
+    if base.dataset != "eldenring":
+        raise ValueError("expected a vanilla identity baseline")
+    return base
+
+
 def build_identity_decisions(
     *,
     dataset: str,
@@ -50,18 +70,24 @@ def build_identity_decisions(
     Primary identity equality never proves all child upgrade/affinity rows match;
     variants lacking an exact same-granularity baseline remain `unresolved`.
     """
-    vanilla_by_id = {str(e["entity_id"]): dict(e) for e in vanilla_entities}
+    base = _review_baseline(review, dataset, release, mode)
+    raw_check = f"vanilla_{base.release}_raw_check" if base else None
+    vanilla_ids = {str(e["entity_id"]) for e in vanilla_entities}
     vanilla_var_set = {(str(eid), str(vkey)) for eid, vkey in vanilla_variants}
     review_entities: Mapping[str, Mapping[str, Any]] = review.get("entities") or {}
 
     decisions: list[IdentityDecision] = []
-    primary_relation_by_id: dict[str, tuple[IdentityRelation, str | None]] = {}
+    primary_by_id: dict[str, IdentityDecision] = {}
 
     # 1. Explicit removed tombstones
     for tomb in review.get("removed_tombstones") or ():
         tomb_id = str(tomb["tombstone_id"])
         orig_id = str(tomb["original_entity_id"])
-        reason = str(tomb.get("reason") or "reviewed_removed_tombstone")
+        if tomb_id in primary_by_id:
+            raise ValueError("duplicate primary identity")
+        reason = tomb.get("reason")
+        reason = reason.strip() if isinstance(reason, str) else ""
+        removed = bool(reason and not placeholder(reason) and orig_id in vanilla_ids and active_review(tomb))
         decisions.append(
             IdentityDecision(
                 dataset=dataset,
@@ -69,16 +95,19 @@ def build_identity_decisions(
                 mode=mode,
                 entity_id=tomb_id,
                 variant_key="primary",
-                base_id=orig_id,
-                relation="removed",
+                base_id=orig_id if removed else None,
+                relation="removed" if removed else "unresolved",
                 evidence=(f"review:tombstone:{reason}",),
-                review_status="approved",
+                review_status="approved" if removed else "pending",
             )
         )
+        primary_by_id[tomb_id] = decisions[-1]
 
     # 2. Live Mod entities
     for ent in sorted(mod_entities, key=lambda row: str(row["entity_id"])):
         eid = str(ent["entity_id"])
+        if eid in primary_by_id:
+            raise ValueError("duplicate primary identity")
         rmeta = review_entities.get(eid) or {}
         m_status = str(rmeta.get("mapping_status") or "unknown")
         d_status = str(rmeta.get("diff_status") or "unknown")
@@ -91,41 +120,49 @@ def build_identity_decisions(
         if rmeta.get("reason"):
             ev.append(f"review:reason={rmeta['reason']}")
 
-        relation: IdentityRelation
+        relation: IdentityRelation = "unresolved"
         base_id: str | None = None
         r_status: ReviewStatus = "pending"
 
-        if replaced_str or (
-            m_status == "new"
-            and (
-                (orig_str and orig_str in vanilla_by_id)
-                or (eid in vanilla_by_id and str(rmeta.get("reason") or "").lower().find("replac") >= 0)
-            )
-        ):
-            relation = "replaced"
-            base_id = replaced_str or orig_str or (eid if eid in vanilla_by_id else None)
-            r_status = "approved"
-        elif m_status == "new" or d_status == "added":
-            if eid in vanilla_by_id:
-                # Reused vanilla ID marked as new/added -> explicit replacement
-                relation = "replaced"
-                base_id = eid
-                ev.append("id_reused_from_vanilla_as_new")
+        dimensions = rmeta.get("compared_dimensions")
+        checks = dimensions if isinstance(dimensions, (tuple, list)) else ()
+        reused = "reused_id_review" in checks
+        unused_slot = "vanilla_placeholder_audit" in checks
+        if not active_review(rmeta):
+            ev.append("review:inactive")
+        elif m_status == "new" and d_status == "added":
+            # The THT adapter distinguishes a reviewed replacement from a new
+            # entry occupying a previously unused slot. A shared ID proves neither.
+            target = replaced_str or (eid if reused else None)
+            if any(isinstance(check, str) and check.startswith("vanilla_")
+                   and check.endswith(("_raw_check", "_raw_presence_check")) and check != raw_check
+                   for check in checks):
+                ev.append("review:conflicting_baseline_check")
+            elif (target in vanilla_ids and orig_str in (None, target) and not unused_slot
+                    and (not reused or target == eid)):
+                relation, base_id = "replaced", target
+                ev.append("review:reused_id_review" if reused else "review:replacement_of")
                 r_status = "approved"
-            else:
+            elif target is None and orig_str is None and (eid not in vanilla_ids or unused_slot):
                 relation = "added"
-                base_id = None
-                r_status = "approved"
-        elif m_status == "matched" and orig_str and orig_str in vanilla_by_id:
+                if unused_slot:
+                    ev.append("review:vanilla_placeholder_audit")
+                    r_status = "approved"
+                elif raw_check and raw_check in checks:
+                    ev.append(f"review:{raw_check}")
+                    r_status = "approved"
+                elif rmeta.get("reviewed") is True or rmeta.get("review_status") == "approved":
+                    r_status = "approved"
+                else:
+                    ev.append("review:missing_baseline_absence_check")
+        elif (m_status == "matched" and orig_str in vanilla_ids and d_status != "added"
+              and not (replaced_str or reused or unused_slot)):
             relation = "same_entity"
             base_id = orig_str
             r_status = "approved" if d_status in ("unchanged", "modified") else "pending"
-        else:
-            relation = "unresolved"
-            base_id = orig_str if (orig_str and orig_str in vanilla_by_id) else None
-            r_status = "pending"
+        elif orig_str in vanilla_ids:
+            base_id = orig_str
 
-        primary_relation_by_id[eid] = (relation, base_id)
         decisions.append(
             IdentityDecision(
                 dataset=dataset,
@@ -139,10 +176,15 @@ def build_identity_decisions(
                 review_status=r_status,
             )
         )
+        primary_by_id[eid] = decisions[-1]
 
     # 3. Equipment / spirit-ash variants (affinity + upgrade level)
     for eid, vkey in sorted({(str(e), str(v)) for e, v in mod_variants}):
-        p_rel, p_base = primary_relation_by_id.get(eid, ("unresolved", None))
+        if vkey == "primary":
+            raise ValueError("reserved identity variant key")
+        primary = primary_by_id.get(eid)
+        p_rel = primary.relation if primary and primary.review_status == "approved" else "unresolved"
+        p_base = primary.base_id if primary else None
         if p_rel == "same_entity" and p_base and (p_base, vkey) in vanilla_var_set:
             decisions.append(
                 IdentityDecision(
@@ -157,7 +199,7 @@ def build_identity_decisions(
                     review_status="approved",
                 )
             )
-        elif p_rel in ("added", "replaced"):
+        elif p_rel == "added" or (p_rel == "replaced" and (p_base, vkey) in vanilla_var_set):
             decisions.append(
                 IdentityDecision(
                     dataset=dataset,
@@ -204,7 +246,12 @@ def summarize_identity_decisions(decisions: Sequence[IdentityDecision]) -> dict[
 
 def write_identity_table(path: Path, decisions: Sequence[IdentityDecision]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="\n") as fh:
-        for decision in decisions:
-            fh.write(json.dumps(decision.to_dict(), ensure_ascii=False, sort_keys=True) + "\n")
+    with TemporaryDirectory(dir=path.parent) as stage:
+        temporary = Path(stage) / path.name
+        with temporary.open("x", encoding="utf-8", newline="\n") as fh:
+            for decision in decisions:
+                fh.write(json.dumps(decision.to_dict(), ensure_ascii=False, sort_keys=True) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        temporary.replace(path)
     return path

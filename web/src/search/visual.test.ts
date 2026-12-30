@@ -79,6 +79,52 @@ it("does not display cards from a different dataset", async () => {
   } finally { view.dispose(); }
 });
 
+it.each([
+  { build_id: undefined }, { build_id: "" }, { build_id: "  " }, { build_id: 1 },
+  { cards: null }, { cards: {} }, { cards: [], build_id: undefined },
+])("retries a malformed appearance response before showing cards or an empty result %j", async patch => {
+  const view = mount(true);
+  view.visualSearch.mockResolvedValueOnce({ ...response, ...patch });
+  try {
+    await vi.waitFor(() => expect(view.visualSearch).toHaveBeenCalledOnce());
+    expect(view.container.querySelector(".visual-grid")).toBeNull();
+    const retry = view.container.querySelector<HTMLButtonElement>(".search-results .button--secondary");
+    expect(retry?.textContent).toBe("重试");
+    retry!.click();
+    await vi.waitFor(() => expect(view.container.querySelectorAll(".visual-grid .result-link")).toHaveLength(2));
+    expect(view.visualSearch).toHaveBeenCalledTimes(2);
+    expect(view.search).not.toHaveBeenCalled();
+  } finally { view.dispose(); }
+});
+
+it.each([false, true])("ignores a late appearance failure after a library switch (return=%s)", async back => {
+  const container = document.createElement("main");
+  document.body.append(container);
+  let finish!: () => void;
+  const fetcher = vi.fn(async () => {
+    const pending = new Response(JSON.stringify(response));
+    pending.json = () => new Promise(resolve => { finish = () => resolve(response); });
+    return pending;
+  });
+  const api = new ApiClient({ fetcher });
+  const cleanup = mountSearchPage(container, {
+    api: { get datasetId() { return api.datasetId; }, search: api.search.bind(api),
+      visualSearch: api.visualSearch.bind(api) },
+    visualAvailable: Promise.resolve(true), navigate: vi.fn(), currentUrl: () => "",
+    query: new URLSearchParams("mode=visual&q=剑"),
+  });
+  try {
+    await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+    const before = container.innerHTML;
+    api.setDataset("convergence");
+    if (back) api.setDataset("eldenring");
+    finish();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(container.textContent).not.toContain("重试");
+    expect(container.innerHTML).toBe(before);
+  } finally { cleanup(); container.remove(); }
+});
+
 it.each([true, false])("checks upload and similar icons independently of the text encoder (available=%s)", async available => {
   history.replaceState(null, "", "/ui/#/search?mode=visual&q=blade");
   const api = new ApiClient({ mode: "fixture" });

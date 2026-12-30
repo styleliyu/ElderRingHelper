@@ -14,17 +14,17 @@ Design invariants:
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from contextlib import closing
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path, PureWindowsPath
 import re
 import sqlite3
+import tempfile
 import threading
 from typing import Any
-from urllib.parse import quote
 
 from elden_rag.storage.repository import RepositoryVersionError
 
@@ -411,8 +411,13 @@ def load_overlay_field_defaults(connection: sqlite3.Connection) -> dict[str, dic
     return out
 
 
-def overlay_linked_acquisitions_select_sql(build_id_expr: str, base_build_id_expr: str) -> str:
+def overlay_linked_acquisitions_select_sql(
+    build_id_expr: str, base_build_id_expr: str, *, by_entity: bool = False,
+) -> str:
     """Single source of truth for reconstructing `ov_acquisitions_linked` in pure native SQLite."""
+    # In a bounded IN query, start with the requested overlay links. Without
+    # the join order constraint SQLite may first walk every base acquisition.
+    join = "CROSS JOIN" if by_entity else "JOIN"
     return f"""
     SELECT
         ln.acquisition_id AS acquisition_id,
@@ -462,14 +467,17 @@ def overlay_linked_acquisitions_select_sql(build_id_expr: str, base_build_id_exp
         'verified_param_row' AS verification_status,
         COALESCE(sp.payload_json, '[]') AS source_refs_json
     FROM main.ov_acquisitions_linked AS ln
-    JOIN base.acquisitions AS ba
+    {join} base.acquisitions AS ba
       ON ba.build_id = {base_build_id_expr} AND ba.acquisition_id = ln.base_acquisition_id
     LEFT JOIN main.ov_source_pool AS sp ON sp.ref_id = ln.source_ref_id
     """
 
 
-def overlay_linked_acquisitions_v2_select_sql(build_id_expr: str, base_build_id_expr: str) -> str:
+def overlay_linked_acquisitions_v2_select_sql(
+    build_id_expr: str, base_build_id_expr: str, *, by_entity: bool = False,
+) -> str:
     """Native SQLite v2 route inheritance with explicit per-field inherit/set/clear/uncovered masks."""
+    join = "CROSS JOIN" if by_entity else "JOIN"
     return f"""
     SELECT
         ln.acquisition_id AS acquisition_id,
@@ -520,7 +528,7 @@ def overlay_linked_acquisitions_v2_select_sql(build_id_expr: str, base_build_id_
         COALESCE(ln.verification_status, ba.verification_status) AS verification_status,
         COALESCE(sp.payload_json, ba.source_refs_json, '[]') AS source_refs_json
     FROM main.ov_acquisitions_linked_v2 AS ln
-    JOIN base.acquisitions AS ba
+    {join} base.acquisitions AS ba
       ON ba.build_id = {base_build_id_expr} AND ba.acquisition_id = ln.base_acquisition_id
     LEFT JOIN main.ov_source_pool AS sp ON sp.ref_id = ln.source_ref_id
     """
@@ -788,9 +796,10 @@ def _verify_file_digest(
     label: str,
     *,
     mount_context: OverlayMountContext | None = None,
-) -> None:
+) -> tuple[int, int, int, int]:
     if not path.is_file():
         raise OverlayBaselineError(f"missing {label}: {path}")
+    identity = file_identity(path)
     actual = (
         mount_context.verified_file_sha256(path)
         if mount_context is not None
@@ -800,6 +809,9 @@ def _verify_file_digest(
         raise OverlayBaselineError(
             f"{label} SHA-256 mismatch: expected {expected_sha256[:16]}, got {actual[:16]}"
         )
+    if identity != file_identity(path):
+        raise OverlayBaselineError(f"{label} changed while verifying its digest")
+    return identity
 
 
 def resolve_and_verify_overlay_base(
@@ -829,7 +841,9 @@ def resolve_and_verify_overlay_base(
         raise OverlayBaselineError("overlay_base missing exact release identity")
 
     base_db_path = resolve_base_path(raw_db, manifest_root)
-    _verify_file_digest(base_db_path, expected_sha, "overlay base database", mount_context=mount_context)
+    identity = _verify_file_digest(
+        base_db_path, expected_sha, "overlay base database", mount_context=mount_context,
+    )
 
     raw_bm = overlay_base.get("baseline_manifest_path")
     expected_bm_sha = overlay_base.get("baseline_manifest_sha256")
@@ -846,7 +860,7 @@ def resolve_and_verify_overlay_base(
         )
 
     if expected_schema_version is not None:
-        uri = f"file:{quote(base_db_path.as_posix(), safe='/:%')}?mode=ro"
+        uri = base_db_path.as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as check_db:
             check_db.row_factory = sqlite3.Row
             row = check_db.execute(
@@ -865,6 +879,7 @@ def resolve_and_verify_overlay_base(
 
     return {
         "database_path": base_db_path,
+        "database_identity": identity,
         "database_sha256": expected_sha,
         "build_id": expected_build,
         "release": dict(base_release),
@@ -978,9 +993,11 @@ def attach_overlay_runtime_db(
         expected_schema_version=schema_version,
         mount_context=mount_context,
     )
-    base_uri = f"file:{quote(resolved['database_path'].as_posix(), safe='/:%')}?mode=ro"
+    base_uri = resolved['database_path'].as_uri() + "?mode=ro"
     resolved["base_uri"] = base_uri
     connection.execute("ATTACH DATABASE ? AS base", (base_uri,))
+    if file_identity(resolved["database_path"]) != resolved["database_identity"]:
+        raise OverlayBaselineError("overlay base database changed during attachment")
 
     # Double-check attached base build_manifest
     b_row = connection.execute("SELECT build_id, schema_version FROM base.build_manifest").fetchone()
@@ -2185,7 +2202,7 @@ def build_overlay_runtime_db(
     db_path.parent.mkdir(parents=True, exist_ok=False)
 
     # Read base chunk IDs/entity map so inherited chunks bind strictly to base.chunks
-    base_uri = f"file:{quote(base_db_resolved.as_posix(), safe='/:%')}?mode=ro"
+    base_uri = base_db_resolved.as_uri() + "?mode=ro"
     base_chunks_by_entity: dict[str, list[dict[str, Any]]] = {}
     base_entities_set: set[str] = set()
     with closing(sqlite3.connect(base_uri, uri=True)) as bdb:
@@ -3226,6 +3243,34 @@ CREATE VIEW routes AS SELECT * FROM ov_routes_local;
 """
 
 
+@contextmanager
+def _standard_output(
+    target: Path, stage: sqlite3.Connection, release: str,
+) -> Iterator[sqlite3.Connection]:
+    from .overlay_standard_validation import verify_standard_rows
+
+    # Keep relative base paths valid while opening the candidate through the
+    # actual read-only views. A failed build must leave the target reusable.
+    fd, name = tempfile.mkstemp(dir=target.parent, prefix=".standard-", suffix=".sqlite3")
+    os.close(fd)
+    candidate = Path(name)
+    previous_factory = stage.row_factory
+    try:
+        stage.row_factory = sqlite3.Row
+        with closing(sqlite3.connect(candidate)) as db, db:
+            yield db
+        with closing(open_overlay_standard_store(candidate)) as effective:
+            verify_standard_rows(stage, effective, release)
+        # Preserve the create-only contract even if two builders race.
+        if os.name == "nt":
+            candidate.rename(target)
+        else:
+            target.hardlink_to(candidate)
+    finally:
+        stage.row_factory = previous_factory
+        candidate.unlink(missing_ok=True)
+
+
 def build_overlay_standard_db(
     *,
     output_path: Path,
@@ -3248,12 +3293,14 @@ def build_overlay_standard_db(
     output_path = output_path.resolve()
     if output_path.exists():
         raise FileExistsError(f"overlay standard store already exists: {output_path}")
+    for eid, plan in member_plans.items():
+        if plan["storage_mode"] in ("inherited_full", "field_override") and plan.get("base_entity_id") != eid:
+            raise ValueError("standard overlay cannot inherit child rows from a different entity")
     base_resolved = base_standard_path.resolve()
     base_sha = sha256_file(base_resolved)
     rel_base = relative_base_path(base_resolved, output_path.parent)
 
-    staging_db.row_factory = sqlite3.Row
-    with closing(sqlite3.connect(output_path)) as db, db:
+    with _standard_output(output_path, staging_db, mod_release_id) as db:
         db.executescript(_OVERLAY_STANDARD_DDL)
         db.execute(
             "INSERT INTO ov_std_binding VALUES(?,?,?,?,?,?,?,?,?,?,?)",
@@ -3564,10 +3611,10 @@ def open_overlay_standard_store(
     mod_path = mod_standard_path.resolve()
     if not mod_path.is_file():
         raise OverlayBaselineError(f"overlay standard store missing: {mod_path}")
-    uri = f"file:{quote(mod_path.as_posix(), safe='/:%')}?mode=ro"
+    uri = mod_path.as_uri() + "?mode=ro"
     db = sqlite3.connect(uri, uri=True, check_same_thread=False)
-    db.row_factory = sqlite3.Row
     try:
+        db.row_factory = sqlite3.Row
         row = db.execute("SELECT * FROM ov_std_binding LIMIT 1").fetchone()
         if row is None:
             raise OverlayBaselineError("not an overlay standard store (missing ov_std_binding)")
@@ -3577,9 +3624,11 @@ def open_overlay_standard_store(
             if base_standard_path is not None
             else resolve_base_path(str(binding["base_standard_path"]), mod_path.parent)
         )
-        _verify_file_digest(resolved_base, str(binding["base_standard_sha256"]), "base standard store")
-        base_uri = f"file:{quote(resolved_base.as_posix(), safe='/:%')}?mode=ro"
+        base_identity = _verify_file_digest(resolved_base, str(binding["base_standard_sha256"]), "base standard store")
+        base_uri = resolved_base.as_uri() + "?mode=ro"
         db.execute("ATTACH DATABASE ? AS base", (base_uri,))
+        if file_identity(resolved_base) != base_identity:
+            raise OverlayBaselineError("base standard store changed during attachment")
 
         mod_rel_lit = "'" + str(binding["release_id"]).replace("'", "''") + "'"
         base_rel_lit = "'" + str(binding["base_release_id"]).replace("'", "''") + "'"
@@ -3854,7 +3903,7 @@ def open_overlay_standard_store(
         """)
         db.execute("PRAGMA query_only = ON")
         return db
-    except Exception:
+    except BaseException:
         db.close()
         raise
 
@@ -3862,7 +3911,7 @@ def open_overlay_standard_store(
 def open_standard_store_ro(path: Path) -> sqlite3.Connection:
     """Open either a legacy standalone standard.sqlite3 or an overlay standard.sqlite3 read-only."""
     resolved = path.resolve()
-    uri = f"file:{quote(resolved.as_posix(), safe='/:%')}?mode=ro"
+    uri = resolved.as_uri() + "?mode=ro"
     probe = sqlite3.connect(uri, uri=True, check_same_thread=False)
     try:
         is_ov = probe.execute(
@@ -3873,9 +3922,13 @@ def open_standard_store_ro(path: Path) -> sqlite3.Connection:
     if is_ov:
         return open_overlay_standard_store(resolved)
     db = sqlite3.connect(uri, uri=True, check_same_thread=False)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA query_only = ON")
-    return db
+    try:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA query_only = ON")
+        return db
+    except BaseException:
+        db.close()
+        raise
 
 
 def create_overlay_runtime_db(
@@ -4105,10 +4158,10 @@ def open_overlay_runtime_connection(
 ) -> tuple[sqlite3.Connection, dict[str, Any]]:
     """Open an overlay runtime SQLite DB read-only, verify its binding, and install TEMP VIEWs."""
     resolved = db_path.resolve()
-    uri = f"file:{quote(resolved.as_posix(), safe='/:%')}?mode=ro"
+    uri = resolved.as_uri() + "?mode=ro"
     con = sqlite3.connect(uri, uri=True, check_same_thread=False)
-    con.row_factory = sqlite3.Row
     try:
+        con.row_factory = sqlite3.Row
         bm = con.execute("SELECT build_id, schema_version, manifest_json FROM build_manifest LIMIT 1").fetchone()
         if bm is None:
             raise OverlayBaselineError("overlay database is missing build_manifest")
@@ -4123,6 +4176,6 @@ def open_overlay_runtime_connection(
         )
         con.execute("PRAGMA query_only = ON")
         return con, meta
-    except Exception:
+    except BaseException:
         con.close()
         raise

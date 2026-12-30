@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import shutil
 import sqlite3
 import tempfile
@@ -49,6 +48,8 @@ from elden_rag.storage.sqlite_builder import (
     _content_input_manifest,
     _file_hash,
     _json,
+    _publish_immutable_build,
+    _select_build,
 )
 
 
@@ -284,6 +285,10 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         character_reviews = projection.character_reviews
         enrichment_manifest = projection.enrichment_manifest
         p0_input_manifest = _content_input_manifest(assets.snapshot.report.input_manifest)
+        schema_bytes = self.schema_sql_path.read_bytes()
+        schema_sha256 = hashlib.sha256(schema_bytes).hexdigest()
+        rag_baseline = self._rag_baseline(assets)
+        lexical = self._lexical_options()
         build_id = self._detail_build_id(
             assets.build_id,
             detail_import,
@@ -295,7 +300,11 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             character_review_input_manifest=(
                 character_reviews.input_manifest if character_reviews is not None else None
             ),
-            schema_sql_sha256=_file_hash(self.schema_sql_path),
+            schema_sql_sha256=schema_sha256,
+            rag_baseline=rag_baseline,
+            lexical_config=lexical,
+            contexts=projection.contexts,
+            include_pvp=self.include_pvp,
             enrichment_input_manifest=enrichment_manifest,
         )
         build_snapshot = replace(assets.snapshot, entities=projection.entities)
@@ -363,7 +372,6 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             name: hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
             for name, value in sorted(rows.items())
         }
-        rag_baseline = self._rag_baseline(assets)
         quality_report = self._quality_report(
             build_id=build_id,
             assets=assets,
@@ -377,7 +385,6 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         )
         quality_bytes = (quality_report.model_dump_json(indent=2) + "\n").encode("utf-8")
         quality_report_sha256 = hashlib.sha256(quality_bytes).hexdigest()
-        schema_bytes = self.schema_sql_path.read_bytes()
         source_artifacts = (
             *(_artifact_record(path, root=_ROOT) for path in (*assets.source_paths, *source_paths)),
             *quest_import.source_artifacts,
@@ -386,12 +393,13 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             "schema_version": DETAIL_DATABASE_SCHEMA_VERSION,
             "build_id": build_id,
             "database_path": f"{build_id}/knowledge.sqlite3",
-            "schema_sql_sha256": hashlib.sha256(schema_bytes).hexdigest(),
+            "schema_sql_sha256": schema_sha256,
             "quality_report_path": f"{build_id}/reports/data-quality.json",
             "quality_report_sha256": quality_report_sha256,
             "options": {
                 "base_build_id": assets.build_id,
                 "include_pvp": self.include_pvp,
+                "lexical_config": lexical,
                 "detail_schema_version": detail_import.manifest.schema_version,
                 "detail_whitelist_version": detail_import.manifest.whitelist_version,
                 "detail_game_version": detail_import.manifest.game_version,
@@ -435,6 +443,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 manifest_sha256,
                 semantic_payload,
                 rows,
+                schema_bytes,
             )
             database_sha256 = _file_hash(temporary_db)
             manifest = DetailSQLiteBuildManifest(
@@ -452,7 +461,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             temporary_quality.parent.mkdir(parents=True)
             temporary_quality.write_bytes(quality_bytes)
 
-            build_dir = self._publish_immutable_build(temp_root, build_id)
+            build_dir = _publish_immutable_build(self.output_root, temp_root, build_id, version=2)
             temp_root = None
             current_path = activate_detail_build(self.output_root, build_id)
             return DetailSQLiteBuildResult(
@@ -475,6 +484,10 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         recipe_import: RecipeImportResult | None = None,
         quest_import: QuestDetailImport | None = None,
         *,
+        rag_baseline: Mapping[str, Any],
+        lexical_config: Mapping[str, Any],
+        contexts: tuple[str, ...],
+        include_pvp: bool,
         p0_input_manifest: Mapping[str, Any] | None = None,
         enemy_input_manifest: Mapping[str, Any] | None = None,
         character_review_input_manifest: Mapping[str, Any] | None = None,
@@ -483,6 +496,10 @@ class DetailSQLiteBuilder(SQLiteBuilder):
     ) -> str:
         seed = {
             "base_build_id": base_build_id,
+            "rag_baseline": rag_baseline,
+            "lexical_config": lexical_config,
+            "contexts": contexts,
+            "include_pvp": include_pvp,
             "detail_input_manifest": detail_import.manifest.model_dump(mode="json"),
             "records": [record.record_id for record in detail_import.records],
             "structured_input_manifest": structured_import.manifest.model_dump(mode="json"),
@@ -798,39 +815,6 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             rag_baseline=rag_baseline,
             public_boundary=public_boundary,
         )
-
-    def _publish_immutable_build(self, temp_root: Path, build_id: str) -> Path:
-        if temp_root.resolve().parent != self.output_root.resolve():
-            raise BuildIntegrityError("schema-v2 temporary build is outside output root")
-        build_dir = self.output_root / build_id
-        relative_files = (
-            Path("knowledge.sqlite3"),
-            Path("build-manifest.json"),
-            Path("reports/data-quality.json"),
-        )
-
-        def existing_matches() -> bool:
-            return all(
-                (build_dir / relative).is_file()
-                and _file_hash(build_dir / relative) == _file_hash(temp_root / relative)
-                for relative in relative_files
-            )
-
-        if build_dir.exists():
-            if not build_dir.is_dir() or not existing_matches():
-                raise BuildIntegrityError(
-                    f"immutable schema-v2 build already exists with different content: {build_id}"
-                )
-            shutil.rmtree(temp_root)
-            return build_dir
-        try:
-            os.replace(temp_root, build_dir)
-        except OSError as exc:
-            if build_dir.is_dir() and existing_matches():
-                shutil.rmtree(temp_root)
-                return build_dir
-            raise BuildIntegrityError(f"cannot atomically publish schema-v2 build: {exc}") from exc
-        return build_dir
 
     def _local_source_ref(self) -> SourceRef:
         return self.detail_inputs.local_source_ref()
@@ -1278,6 +1262,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         manifest_sha256: str,
         semantic_payload: dict[str, Any],
         rows: dict[str, list[tuple[Any, ...]]],
+        schema_bytes: bytes,
     ) -> None:
         connection: sqlite3.Connection | None = None
         try:
@@ -1285,7 +1270,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("PRAGMA journal_mode = DELETE")
             connection.execute("PRAGMA synchronous = FULL")
-            connection.executescript(self.schema_sql_path.read_text(encoding="utf-8"))
+            connection.executescript(schema_bytes.decode("utf-8"))
             connection.execute(
                 "INSERT INTO build_manifest(build_id, schema_version, manifest_sha256, manifest_json) VALUES (?, ?, ?, ?)",
                 (build_id, DETAIL_DATABASE_SCHEMA_VERSION, manifest_sha256, _canonical(semantic_payload)),
@@ -1498,18 +1483,7 @@ def activate_detail_build(output_root: Path | str, build_id: str) -> Path:
         "rag_baseline": manifest.rag_baseline,
     }
     root.mkdir(parents=True, exist_ok=True)
-    current_path = root / "current-manifest.json"
-    current_temp = root / f".current-manifest-{build_id}.tmp"
-    try:
-        current_temp.write_text(
-            _canonical(current_payload) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
-        os.replace(current_temp, current_path)
-    finally:
-        current_temp.unlink(missing_ok=True)
-    return current_path
+    return _select_build(root, current_payload)
 
 
 def build_detail_sqlite(

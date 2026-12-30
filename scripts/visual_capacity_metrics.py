@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from math import ceil
 from pathlib import Path
+import sys
 from typing import Any
 
 
@@ -56,11 +57,18 @@ def delta(before: dict[str, int], after: dict[str, int]) -> dict[str, int]:
 
 
 def measures(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Nearest-rank successful latency. Count errors and all response bytes separately."""
-    good = sorted(row["ms"] for row in rows if row["ok"])
+    """Nearest-rank successful reads. Expected capability denials are not reads or errors."""
+    for row in rows:
+        if (type(row["ok"]) is not bool or type(row["ms"]) not in (int, float)
+                or not 0 <= row["ms"] <= sys.float_info.max
+                or type(row["bytes"]) is not int or row["bytes"] < 0):
+            raise ValueError("invalid capacity observation")
+    denied = sum(row["ok"] and row.get("code") == 503 for row in rows)
+    good = sorted(row["ms"] for row in rows if row["ok"] and row.get("code") != 503)
     return {
         "requests": len(rows),
-        "errors": len(rows) - len(good),
+        "errors": len(rows) - len(good) - denied,
+        **({"denied": denied} if denied else {}),
         "p50_ms": good[ceil(len(good) * .50) - 1] if good else None,
         "p95_ms": good[ceil(len(good) * .95) - 1] if good else None,
         "bytes": sum(row["bytes"] for row in rows),

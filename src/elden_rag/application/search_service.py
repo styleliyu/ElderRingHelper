@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from copy import copy
 from dataclasses import replace
 from functools import cached_property, partial
 from pathlib import Path
@@ -15,18 +17,23 @@ from typing import Any, Literal, Mapping
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from elden_rag import __version__
-from elden_rag.application.acquisition_search import RouteMatches, RouteQuery, attach_description_acquisition
+from elden_rag.application.acquisition_search import (
+    DescriptionAcquisition, PairedRouteReader, RouteMatches, RouteQuery, attach_description_acquisition,
+)
 from elden_rag.application.catalog_conditions import scalar
 from elden_rag.application.condition_candidates import verify_configuration_members
-from elden_rag.application.configuration_evidence import attach_configuration_evidence
+from elden_rag.application.configuration_evidence import attach_configuration_evidence, recheck_configuration_evidence
 from elden_rag.application.configuration_search import display_configuration_rows
 from elden_rag.application.intent_routing import configured_classifier
 from elden_rag.application.search_channels import PrimaryChannels
 from elden_rag.application.search_facets import equipment_projection, equipment_revision
+from elden_rag.application.search_relationships import recheck_relationships
 from elden_rag.application.guide_conditions import GuideNumericFilter, add_guide_value_notice, guide_search_request
 from elden_rag.application.mod_fact_lookup import ModFactLookup
 from elden_rag.application.legendary_lookup import LEGENDARY_ARMAMENT_RULE, legendary_target
-from elden_rag.application.search_planning import PreparedQuery, add_notice, prepare_query
+from elden_rag.application.search_keyword_evidence import attach_keyword_evidence, title_description_matches
+from elden_rag.application.search_public_stats import verified_configurations
+from elden_rag.application.search_planning import PreparedQuery, add_notice, guide_zero_filter, prepare_query
 from elden_rag.application.mechanic_presentation import player_mechanic_text
 from elden_rag.application.related_candidates import formal_relation_candidates, quest_projection_candidates
 from elden_rag.application.search_projection import (
@@ -39,6 +46,8 @@ from elden_rag.application.search_projection import (
     is_credible_name_correction,
     is_fuzzy_name_match,
     evidence_supports_entity as _evidence_supports_entity,
+    live_member_evidence,
+    local_place_sources,
     prepare_guide_query,
     projection_evidence_map,
     public_detail_row,
@@ -52,6 +61,7 @@ from elden_rag.application.search_resources import open_search_resources
 from elden_rag.application.search_timing import SearchTiming as _SearchTiming
 from elden_rag.application.search_results import SearchResults, player_sort_key, annotate_same_names
 from elden_rag.config import Profile
+from elden_rag.domain.answer import Evidence
 from elden_rag.domain.search import (
     API_SCHEMA_VERSION,
     EntityResponse,
@@ -73,10 +83,13 @@ from elden_rag.retrieval import (
 )
 from elden_rag.retrieval.admission import annotate_admission
 from elden_rag.retrieval.base import Candidate
-from elden_rag.retrieval.base import allowed_stat_contexts, shared_game_search
+from elden_rag.retrieval.base import (
+    allowed_stat_contexts, content_scope_allows, current_reader, current_record, shared_game_search,
+)
 from elden_rag.retrieval.evidence_hydrator import EvidenceContract, EvidenceHydrator, HydrationResult
 from elden_rag.retrieval.hybrid import HybridEngine
 from elden_rag.retrieval.intent_classifier import IntentClassifier
+from elden_rag.retrieval.name_terms import current_alias
 from elden_rag.retrieval.trace import build_stage_trace
 from elden_rag.retrieval.vector import VectorRetriever
 from elden_rag.retrieval.pagination import CursorMismatch, filter_hash
@@ -279,27 +292,70 @@ class SearchService:
         return self.repository.build_id
 
     def close(self) -> None:
-        self.search_results.clear()
-        with ExitStack() as cleanup:
-            if self._owns_quest_projection_repository:
-                self._owns_quest_projection_repository = False
-                if self.quest_projection_repository is not self.repository:
-                    cleanup.callback(self.quest_projection_repository.close)
-            if self._owns_repository:
-                self._owns_repository = False
-                cleanup.callback(self.repository.close)
-            if self._owns_vector_retriever:
-                self._owns_vector_retriever = False
-                retriever = self.vector_retriever
-                self.vector_retriever = None
-                if self._owns_vector_adapter:
-                    self._owns_vector_adapter = False
-                    close = getattr(getattr(retriever, "adapter", None), "close", None)
-                    if callable(close):
-                        cleanup.callback(close)
-                close = getattr(getattr(retriever, "store", None), "close", None)
+        # Detach all owned resources before invoking any fallible cleanup,
+        # including cache clearing and lookup of optional vector components.
+        actions: list[Callable[[], None]] = [lambda: self.search_results.clear()]
+        if self._owns_vector_retriever:
+            self._owns_vector_retriever = False
+            retriever, self.vector_retriever = self.vector_retriever, None
+
+            def close_part(name: str) -> None:
+                close = getattr(getattr(retriever, name, None), "close", None)
                 if callable(close):
-                    cleanup.callback(close)
+                    close()
+
+            actions.append(partial(close_part, "store"))
+            if self._owns_vector_adapter:
+                self._owns_vector_adapter = False
+                actions.append(partial(close_part, "adapter"))
+        repository, projection = self.repository, self.quest_projection_repository
+        if self._owns_repository:
+            self._owns_repository = False
+            actions.append(lambda: repository.close())
+        if self._owns_quest_projection_repository:
+            self._owns_quest_projection_repository = False
+            if projection is not repository:
+                actions.append(lambda: projection.close())
+
+        errors: list[BaseException] = []
+        for action in actions:
+            try:
+                action()
+            except BaseException as exc:
+                errors.append(exc)
+        if errors:
+            first, *secondary = errors
+            if secondary:
+                if first.__cause__ is not None:
+                    secondary.insert(0, first.__cause__)
+                raise first from BaseExceptionGroup("Additional search cleanup failures", secondary)
+            raise first
+
+    @contextmanager
+    def temporary_quest_projection(
+        self,
+        repository: ReadOnlyRepository | None,
+        *,
+        enabled: bool | None = None,
+    ) -> Iterator[None]:
+        """Borrow a projection for a mount that unwinds before either owner closes."""
+        if repository is None and enabled is None:
+            yield
+            return
+        original = self.quest_projection_repository
+        owned = self._owns_quest_projection_repository
+        search_enabled = self._quest_search_enabled
+        try:
+            if repository is not None:
+                self.quest_projection_repository = repository
+                self._owns_quest_projection_repository = False
+            if enabled is not None:
+                self.quest_search_enabled = enabled
+            yield
+        finally:
+            self.quest_projection_repository = original
+            self._owns_quest_projection_repository = owned
+            self._quest_search_enabled = search_enabled
 
     def attach_quest_projection(
         self,
@@ -360,13 +416,46 @@ class SearchService:
     ) -> SearchResponse:
         guide = getattr(self.repository, "is_mod_guide", False)
         original_request = request
-        if guide:
+        if guide and not guide_zero_filter(request):
             request = guide_search_request(request, scope_table=self.planner.rules.table("content_scope"),
                                            has_numeric_facts=self.guide_numeric_filter is not None)
         retain = request.retain_results and self.player_results_enabled and evidence_contract is None
         resuming = retain and request.cursor is not None
-        full_text = not shared_game_search(request, self.repository)
+
+        def read_scope() -> tuple[str, bool, tuple[Any, ...]]:
+            reader = self.repository
+            detail = self.quest_projection_repository
+            binding = (
+                id(reader), getattr(reader, "public_only", False), getattr(reader, "is_mod_guide", False),
+                getattr(self, "serving_dataset_id", None), getattr(reader, "acquisition_revision", ""),
+                id(detail), getattr(detail, "build_id", None), self.quest_enabled, self.quest_search_enabled,
+                detail is reader or current_reader(detail),
+            )
+            return reader.build_id, not shared_game_search(request, reader), binding
+
+        initial_scope = read_scope()
+        initial_build, full_text, _ = initial_scope
+
+        def withdrawn_page() -> SearchResponse:
+            if request.cursor is not None:
+                raise CursorMismatch("资料或查询范围已变化，请重新搜索。")
+            return SearchResponse(
+                build_id=initial_build, status="no_results", request=self._request_dict(request),
+                query_plan={}, total=0, group_totals={}, groups=[], weak_total=0, weak_results=[],
+                ordered_result_ids=[], degraded_reason="search_source_changed",
+            )
+
+        if not current_reader(self.repository):
+            return withdrawn_page()
         fingerprint = filter_hash(request)
+        if not retain:
+            fingerprint = filter_hash({
+                "request": fingerprint,
+                "dataset": getattr(self, "serving_dataset_id", None),
+                "detail": getattr(self.quest_projection_repository, "build_id", None),
+                "quests": (self.quest_enabled, self.quest_search_enabled),
+                "acquisition": getattr(self.repository, "acquisition_revision", ""),
+            })
         if not full_text:
             # A retained page skips planning. Bind both cursor paths to the public projection.
             fingerprint = filter_hash({"request": fingerprint, "shared_game_themes": 1})
@@ -385,8 +474,10 @@ class SearchService:
             reviewed=reviewed, guide_numeric_filter=self.guide_numeric_filter if guide else None,
         )
         if prepared.stopped:
-            if resuming:
+            if request.cursor is not None:
                 raise CursorMismatch("专题依据已变化，请重新搜索。")
+            if not current_reader(self.repository) or read_scope() != initial_scope:
+                return withdrawn_page()
             return self._empty_search(request, prepared, timing, engine)
         plan = prepared.plan
         assert plan.request is not None
@@ -420,9 +511,20 @@ class SearchService:
             annotate=self._annotate_admission if full_text else partial(annotate_admission, config=None),
         ).collect(request, channel_query, timing)
         plan = primary.plan
+        hydrator = self.evidence_hydrator
+        paired = None
+        if (engine is not None and evidence_contract is None and type(hydrator) is EvidenceHydrator
+                and hydrator.repository is self.repository and plan.intent.value == "acquisition"
+                and not plan.is_ambiguous and conditions.get("description")):
+            paired = self._paired_route_reader(request, plan.as_dict(), conditions)
+            if paired is not None:
+                # Preserve the hydrator's locked ID cache and ownership token.
+                # Never replace a reader on the shared service.
+                hydrator = copy(hydrator)
+                hydrator.repository = paired
         ranked = rank_candidates(
             primary, prepared, repository=self.repository, engine=engine,
-            vector_retriever=vector, evidence_hydrator=self.evidence_hydrator,
+            vector_retriever=vector, evidence_hydrator=hydrator,
             player_results_enabled=self.player_results_enabled, evidence_contract=evidence_contract, timing=timing,
         )
         condition_only, literal_location_lookup = primary.condition_only, primary.literal_location
@@ -524,6 +626,13 @@ class SearchService:
             entities = {eid: effect_entities.get(eid) for eid in entity_ids}
         else:
             entities = self._candidate_entities(entity_ids, hydration)
+        if not current_reader(self.repository):
+            entities = {}
+        else:
+            entities = {eid: entity for eid, entity in entities.items()
+                        if current_record(self.repository, entity, eid)}
+        main_candidates = tuple(item for item in main_candidates if item.entity_id in entities)
+        weak_candidates = tuple(item for item in weak_candidates if item.entity_id in entities)
         display_repository = self.quest_projection_repository
         if not guide and (equipment_search or not request.allow_local_descriptions
                           or getattr(self.repository, "public_only", False) is True):
@@ -532,7 +641,7 @@ class SearchService:
         if entity_ids and self.player_results_enabled and display_repository is not self.repository:
             display_entities = display_repository.get_entities_many(entity_ids)
             for entity_id, display in display_entities.items():
-                if entity_id in entities and entities[entity_id] is not None:
+                if entity_id in entities and current_record(display_repository, display, entity_id):
                     entities[entity_id] = {**entities[entity_id], **{key: display[key] for key in
                         ('entity_type', 'subcategory', 'identity_id', 'identity_primary', 'form_id') if key in display}}
         if self.player_results_enabled:
@@ -540,8 +649,19 @@ class SearchService:
             exact_ids = {
                 str(row["entity_id"])
                 for row in self.repository.find_alias_matches(request.normalized_query, limit=10000)
+                if row["entity_id"] in entities and current_alias(
+                    self.repository, row if "entity" in row else {**row, "entity": entities[row["entity_id"]]},
+                )
             } if main_candidates else set()
             query_key = unicodedata.normalize("NFKC", request.normalized_query).casefold()
+            mixed_clues = set()
+            if (full_text and not guide and main_candidates and " " in query_key
+                    and getattr(self.repository, "public_only", None) is False
+                    and not condition_only and not plan.relationship_enabled and not plan.is_ambiguous
+                    and not conditions.get("issues") and not conditions.get("preferences")):
+                mixed_clues = title_description_matches(
+                    request, entities, build=self.build_id, type_terms=self.planner.rules.table("entity_types"),
+                )
             numeric_terms = tuple(dict.fromkeys(re.findall(r"\d+(?:\.\d+)?(?:%|秒|点)",
                 str(plan.diagnostics.get("description_rewrites") or plan.normalized_query)))) if plan.diagnostics.get("descriptive_context") else ()
             description_counts = {candidate.entity_id: description_matches(plan, candidate, hydration.evidence_rows_by_id,
@@ -580,7 +700,7 @@ class SearchService:
                     tier = 4
                 elif candidate.entity_id in exact_ids:
                     tier = 3
-                elif query_key and any(query_key in name for name in names):
+                elif candidate.entity_id in mixed_clues or query_key and any(query_key in name for name in names):
                     tier = 2
                 else:
                     tier = 1
@@ -612,6 +732,7 @@ class SearchService:
             main_candidates = tuple(player_rank(item) for item in main_candidates)
         if families:
             main_candidates = families.display_members(main_candidates, entities)
+            main_candidates = tuple(item for item in main_candidates if item.entity_id in entities)
         folded = fold_candidates(
             main_candidates,
             entities,
@@ -667,6 +788,8 @@ class SearchService:
             evidence_ids,
             hydration=hydration if hydration is not None else routes,
         )
+        if paired is not None and hydration is not None and not self.reuse_hydrated_evidence:
+            evidence_map.update(paired.refresh(evidence_ids, evidence_map))
         timing.end_sub(
             "response_projection",
             "evidence_repository_read",
@@ -674,7 +797,8 @@ class SearchService:
         )
         for name, group_page in page.groups.items():
             projected = [
-                self._project_result(item, evidence_map=evidence_map, entity=entities.get(item.entity_id))
+                self._project_result(item, evidence_map=evidence_map, entity=entities.get(item.entity_id),
+                                     allow_local_descriptions=request.allow_local_descriptions and full_text)
                 for item in group_page.items
             ]
             if name == "__weak__":
@@ -725,6 +849,10 @@ class SearchService:
                 },
             }
         )
+        if paired is not None and paired.route_only and hydration is not None:
+            # The retained template keeps only the keys. Later reads may not
+            # upgrade these independently recovered routes to descriptive hits.
+            plan_diagnostics["evidence_hydration"]["route_only_ids"] = sorted(paired.route_only)
         if timing.enabled:
             plan_diagnostics["evidence_projection"] = projection_diagnostics
         plan_payload["diagnostics"] = plan_diagnostics
@@ -775,6 +903,13 @@ class SearchService:
                     hydration.evidence_rows_by_id if hydration is not None and self.reuse_hydrated_evidence else None
                 ),
             )
+            attach_keyword_evidence(
+                response, request, self.repository, display_repository, entities, display_entities=display_entities,
+                structured=self.retrievers.get("structured"), dataset=getattr(self, "serving_dataset_id", None),
+            )
+        # A source can disappear during projection. Do not retain its IDs or emit a stage trace.
+        if not current_reader(self.repository) or read_scope() != initial_scope:
+            return withdrawn_page()
         if retain and response.next_cursor:
             response.next_cursor = self.search_results.retain(
                 main=sorted(folded.groups, key=player_sort_key), weak=sorted(weak_folded.groups, key=player_sort_key),
@@ -832,19 +967,49 @@ class SearchService:
         return response
 
     def _results_version(self) -> str:
-        version = '|'.join((self.build_id, self.quest_projection_repository.build_id,
-                            str(getattr(self, 'serving_dataset_id', ''))))
+        parts = [self.build_id, self.quest_projection_repository.build_id,
+                 str(getattr(self, 'serving_dataset_id', ''))]
+        # Revision-only readers have no cursor store. Every retained page
+        # additionally belongs to the live readers and effective search mode.
+        cache = getattr(self, "search_results", None)
+        if cache is not None:
+            parts.extend((cache.reader_version(self.repository), cache.reader_version(self.quest_projection_repository),
+                          str(self.quest_enabled), str(self.quest_search_enabled)))
+        version = "|".join(parts)
         if binding := equipment_revision(self.repository, self.quest_projection_repository):
             version += "|" + binding
         revision = getattr(self.repository, "acquisition_revision", "")
         return f"{version}|{revision}" if revision else version
 
+    def _paired_route_reader(
+        self, request: SearchRequest, plan: Mapping[str, Any], conditions: Mapping[str, Any],
+    ) -> PairedRouteReader | None:
+        if (not request.allow_local_descriptions or getattr(self, "serving_dataset_id", None) not in (None, "eldenring")
+                or request.entity_types and "talisman" not in request.entity_types
+                or self.repository is self.quest_projection_repository
+                or not callable(getattr(self.repository, "get_evidence_many", None))):
+            return None
+        description = DescriptionAcquisition.from_plan(request, plan, conditions)
+        if description is None:
+            return None
+        return PairedRouteReader(self.repository, self.quest_projection_repository, request, plan, description)
+
     def _resume_search(self, request: SearchRequest, fingerprint: str) -> SearchResponse:
-        entry, main, weak, cursor = self.search_results.page(request.cursor, version=self._results_version(),
+        version = self._results_version()
+        entry, main, weak, cursor = self.search_results.page(request.cursor, version=version,
             fingerprint=fingerprint, limit=request.limit_per_group)
         groups = (*main, *weak)
         ids = tuple(dict.fromkeys(eid for group in groups for eid in group.variant_entity_ids))
         entities = self.repository.get_entities_many(ids)
+        if not current_reader(self.repository) or not current_reader(self.quest_projection_repository):
+            raise CursorMismatch("资料已撤回，请重新搜索。")
+        for group in groups:
+            for member in group.variants:
+                record = entities.get(member.entity_id)
+                if (not current_record(self.repository, record, member.entity_id)
+                        or not content_scope_allows(record.get("is_dlc"), request.content_scope)
+                        or request.allowed_entity_ids is not None and member.entity_id not in request.allowed_entity_ids):
+                    raise CursorMismatch("当前页的词条或范围已变化，请重新搜索。")
         evidence_ids = tuple(dict.fromkeys(eid for group in groups for eid in group.evidence_ids))
         # Retained pages contain IDs, never route payloads. Recheck the visible
         # owners against this build before reusing any acquisition evidence.
@@ -854,9 +1019,29 @@ class SearchService:
             routes = RouteMatches.find(route, replace(request, allowed_entity_ids=frozenset(ids)),
                                        self.retrievers["structured"])
         evidence_map, _ = self._projection_evidence_map(evidence_ids, hydration=routes)
+        template = entry.template
+        if template.query_plan.get("intent") == "acquisition" and template.query_conditions.get("description"):
+            paired = self._paired_route_reader(request, template.query_plan, template.query_conditions)
+            if paired is not None:
+                evidence_map.update(paired.refresh(evidence_ids, evidence_map, retained=template))
+        for group in groups:
+            for key in group.evidence_ids:
+                row = evidence_map.get(key)
+                if row is not None and not any(
+                    key in member.candidate.evidence_ids and live_member_evidence(self.repository, row, key, member.entity_id)
+                    for member in group.variants
+                ):
+                    raise CursorMismatch("当前页的证据已变化，请重新搜索。")
+
+        local_descriptions = request.allow_local_descriptions and not shared_game_search(request, self.repository)
 
         def project(group):
-            result = self._project_result(group, evidence_map=evidence_map, entity=entities.get(group.entity_id))
+            result = self._project_result(group, evidence_map=evidence_map, entity=entities.get(group.entity_id),
+                                          allow_local_descriptions=local_descriptions)
+            for variant in result.variants:
+                current = entities[variant["entity_id"]]
+                if "is_dlc" in current:
+                    variant["is_dlc"] = None if current["is_dlc"] is None else bool(current["is_dlc"])
             result.matching_configurations = display_configuration_rows(group.variant_entity_ids, entry.configurations)
             return result
 
@@ -875,10 +1060,22 @@ class SearchService:
             response, request, self.repository, self.quest_projection_repository, entities, evidence_map,
             dataset=getattr(self, "serving_dataset_id", None), project_description=self._project_description,
         )
+        attach_keyword_evidence(
+            response, request, self.repository, self.quest_projection_repository, entities,
+            structured=vars(self).get("retrievers", {}).get("structured"), dataset=getattr(self, "serving_dataset_id", None),
+        )
         if request.include_configuration_sources and request.allow_local_descriptions and entry.configurations:
             reader = equipment_projection(request, self.repository, self.quest_projection_repository)
             if reader is not None:
                 attach_configuration_evidence(response, self.repository, reader)
+        if (entry.configurations and getattr(self.repository, "public_only", False) is True
+                and not getattr(self.repository, "is_mod_guide", False)):
+            visible = {eid: entry.configurations[eid] for eid in ids if entry.configurations.get(eid)}
+            if visible and visible != verified_configurations(self.repository, visible):
+                raise CursorMismatch("当前页的公开数值来源已变化，请重新搜索。")
+        if (self._results_version() != version or not current_reader(self.repository)
+                or not current_reader(self.quest_projection_repository)):
+            raise CursorMismatch("资料或查询范围已变化，请重新搜索。")
         return response
 
     def _quest_projection_candidates(self, plan: Any) -> tuple[Candidate, ...]:
@@ -936,6 +1133,19 @@ class SearchService:
         )
 
     def get_entity(self, entity_id: str) -> EntityResponse:
+        return self.get_entity_projection(entity_id)
+
+    def get_entity_projection(
+        self,
+        entity_id: str,
+        *,
+        include_facts: bool = True,
+        include_stats: bool = True,
+        include_evidence: bool = True,
+        include_relations: bool = True,
+        acquisition_types: frozenset[str] | None = None,
+    ) -> EntityResponse:
+        """Load requested detail inputs through the same visibility checks as get_entity."""
         entity = self.repository.get_entity(entity_id)
         if entity is None:
             return EntityResponse(
@@ -943,14 +1153,20 @@ class SearchService:
                 status="unknown_entity",
                 entity=None,
             )
+        public = bool(getattr(self.repository, "public_only", False))
+        # Structured rows have no per-row public bit. Both the release and
+        # the active SQLite file need to be bound, including on partial reads.
+        structured = not public or getattr(self.repository, "verified_public_release", False) is True
         aliases = list(self.repository.aliases_for_entity(entity_id))
-        facts = list(self.repository.facts_for_entities((entity_id,)).get(entity_id, ()))
-        stats = list(self.repository.stats_for_entities((entity_id,)).get(entity_id, ()))
-        member_reader = getattr(self.repository, 'article_member_ids', None)
-        members = member_reader(entity_id) if callable(member_reader) else (entity_id,)
-        acquisition_rows = self.repository.acquisitions_for_entities(members)
-        acquisitions = [row for member in members for row in acquisition_rows.get(member, ())]
-        chunks = self.repository.chunks_for_entity(entity_id, limit=100)
+        facts = list(self.repository.facts_for_entities((entity_id,)).get(entity_id, ())) if structured and include_facts else []
+        stats = list(self.repository.stats_for_entities((entity_id,)).get(entity_id, ())) if structured and include_stats else []
+        acquisitions = []
+        if structured and (acquisition_types is None or entity.get("entity_type") in acquisition_types):
+            member_reader = getattr(self.repository, 'article_member_ids', None)
+            members = member_reader(entity_id) if callable(member_reader) else (entity_id,)
+            acquisition_rows = self.repository.acquisitions_for_entities(members)
+            acquisitions = [row for member in members for row in acquisition_rows.get(member, ())]
+        chunks = self.repository.chunks_for_entity(entity_id, limit=100) if include_evidence else ()
         evidence = [
             self._project_evidence(
                 str(chunk["evidence_id"]), entity_id=entity_id,
@@ -959,13 +1175,10 @@ class SearchService:
             for chunk in chunks
             if chunk.get("evidence_id")
         ]
-        relations = list(self.repository.relations_for_entity(entity_id))
-        if bool(getattr(self.repository, "public_only", False)):
+        relations = list(self.repository.relations_for_entity(entity_id)) if include_relations else []
+        if public:
             aliases = [self._public_detail_row(value) for value in aliases]
-            manifest = self.repository.manifest
-            if (
-                manifest.get("public_only") is True
-            ):
+            if structured and getattr(self.repository, "verified_public_release", False) is True:
                 facts = [self._public_detail_row(value) for value in facts]
                 stats = [self._public_detail_row(value) for value in stats]
                 acquisitions = [
@@ -976,8 +1189,6 @@ class SearchService:
                     for value in acquisitions
                 ]
             else:
-                # Structured rows do not carry a per-row public-release bit.
-                # Only an audited public release manifest may expose them.
                 facts = []
                 stats = []
                 acquisitions = []
@@ -993,7 +1204,7 @@ class SearchService:
         }
         related_entities = list(
             self.repository.get_entities_many(sorted(endpoint_ids)).values()
-        )
+        ) if endpoint_ids else []
         return EntityResponse(
             build_id=self.build_id,
             status="found",
@@ -1031,6 +1242,7 @@ class SearchService:
         *,
         evidence_map: Mapping[str, Mapping[str, Any]] | None = None,
         entity: Mapping[str, Any] | None = None,
+        allow_local_descriptions: bool = False,
     ) -> ResultView:
         candidate = group.representative
         id_parts = str((entity or {}).get("identity_id") or "").split(":")
@@ -1040,23 +1252,28 @@ class SearchService:
             and id_parts[3] != "eldenring"
             and id_parts[4] == "npc"
         )
-        def evidence_owner(evidence_id: str) -> str:
-            if npc_display:
-                row = (evidence_map or {}).get(evidence_id, {})
-                for variant in group.variants:
-                    if _evidence_supports_entity(row, variant.entity_id):
-                        return variant.entity_id
-            return candidate.entity_id
-
-        evidence = [
-            self._project_evidence(
-                evidence_id,
-                entity_id=evidence_owner(evidence_id),
-                row=(evidence_map or {}).get(evidence_id),
-            )
-            for evidence_id in group.evidence_ids
-        ]
-        projected_evidence = [item for item in evidence if item is not None]
+        if evidence_map is None:
+            evidence_map, _ = self._projection_evidence_map(group.evidence_ids, hydration=None)
+        # A missing batch entry is authoritative. Do not fetch it again from
+        # a possibly different revision or let a sibling supply its preview.
+        projected_evidence: list[EvidenceView] = []
+        variants = []
+        projected_keys: set[str] = set()
+        live = current_reader(self.repository)
+        for member in group.variants:
+            visible_ids = []
+            for key in member.candidate.evidence_ids:
+                row = evidence_map.get(key)
+                if not live or not row or not live_member_evidence(self.repository, row, key, member.entity_id):
+                    continue
+                visible_ids.append(key)
+                if key in projected_keys or not (npc_display or member.entity_id == candidate.entity_id):
+                    continue
+                item = self._project_evidence(key, entity_id=member.entity_id, row=row)
+                if item is not None:
+                    projected_evidence.append(item)
+                    projected_keys.add(key)
+            variants.append({**member.as_dict(), "evidence_ids": visible_ids})
         hit_channels: list[str] = []
         channel_diagnostics = candidate.diagnostics.get("channel_diagnostics", {})
         for channel in candidate.channels:
@@ -1083,6 +1300,8 @@ class SearchService:
             if key not in seen_source_refs:
                 seen_source_refs.add(key)
                 source_refs.append(source_ref)
+        if not source_refs and allow_local_descriptions:
+            source_refs = local_place_sources(self.repository, group, entity)
         preview = self._result_preview(entity, projected_evidence, evidence_map or {})
         same_name_hint = (preview.text.split('\n')[0][:120] if preview is not None and group.diagnostics.get('same_name_difference') else None)
         return ResultView(
@@ -1094,7 +1313,7 @@ class SearchService:
             channels=list(candidate.channels),
             matched_fields=list(candidate.matched_fields),
             reasons=list(candidate.reasons),
-            variants=[variant.as_dict() for variant in group.variants],
+            variants=variants,
             evidence=projected_evidence,
             canonical_key=group.group_id,
             hit_channels=hit_channels,
@@ -1108,6 +1327,9 @@ class SearchService:
     ) -> ResultView | None:
         """Stage the original text without changing the result until its route is verified."""
         key = chunk["evidence_id"]
+        if (not current_reader(self.repository) or not current_record(self.repository, entity, row.entity_id)
+                or not live_member_evidence(self.repository, chunk, key, row.entity_id)):
+            return None
         try:
             hit = self._project_evidence(key, entity_id=row.entity_id, row=chunk)
         except ValidationError:
@@ -1267,9 +1489,20 @@ class SearchService:
     ) -> dict[str, Any]:
         return public_detail_row(row, drop=drop, source_ref_projector=cls._public_source_ref)
 
-    @staticmethod
-    def _request_dict(request: SearchRequest) -> dict[str, Any]:
+    def verified_relationship_page(self, response: SearchResponse) -> SearchResponse | None:
+        """Recheck the formal records on a detached local page before using them in an answer."""
+        return recheck_relationships(response, self.repository, self.planner, self.retrievers.get("structured"))
+
+    def verified_configuration_evidence(self, response: SearchResponse, selected: tuple[Evidence, ...]) -> bool:
+        repository, detail = self.repository, self.quest_projection_repository
+        return (recheck_configuration_evidence(response, selected, repository, detail)
+                and self.repository is repository and self.quest_projection_repository is detail)
+
+    def _request_dict(self, request: SearchRequest) -> dict[str, Any]:
+        # A frozen response may outlive the mount that produced it.
+        dataset = getattr(self, "serving_dataset_id", None)
         return {
+            **({"dataset_id": dataset} if dataset else {}),
             "query": request.query,
             "entity_types": list(request.entity_types),
             "content_scope": request.content_scope,
@@ -1278,6 +1511,14 @@ class SearchService:
             "limit_per_group": request.limit_per_group,
             "require_all_terms": request.require_all_terms,
             "filters": dict(request.filters.values()),
+            **({"numeric_conditions": [item.as_dict() for item in request.numeric_conditions]}
+               if request.numeric_conditions else {}),
+            **({"condition_branches": [[item.as_dict() for item in branch] for branch in request.condition_branches]}
+               if request.condition_branches else {}),
+            **({"catalog_regions": list(request.catalog_regions)} if request.catalog_regions else {}),
+            **({"catalog_acquisition_types": list(request.catalog_acquisition_types)}
+               if request.catalog_acquisition_types else {}),
+            **({"allow_local_descriptions": False} if not request.allow_local_descriptions else {}),
             "cursor": request.cursor,
             "automatic_conditions": request.automatic_conditions,
             "ignored_conditions": list(request.ignored_conditions),

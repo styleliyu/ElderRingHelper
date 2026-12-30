@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 from threading import Lock
+from typing import Any
 from xml.etree import ElementTree as ET
 
 from elden_rag.domain.detail_mechanics import ENEMY_PROJECTION_VERSION, MECHANICS_SCHEMA_VERSION
@@ -23,6 +24,7 @@ _NPC_SHA = "4673a1afe6dbdbd8bdf842cc95a7d30c2a1a139b3647c652361cae4a2f47c7a2"
 _ENEMIES_SHA = "510531fa16eb973898060ef2ea33a5dca11c9e54ee3382c335c29a0105f72352"
 _EFFECT_SHA = vanilla._REVISIONS["SpEffectParam"].removeprefix("sha256:")
 _SLOTS = tuple(f"spEffectID{i}" for i in range(32))
+_Records = Mapping[str, tuple[dict[str, Any], ...]]
 
 # Status, NpcParam threshold, resident slot, reviewed SpEffectParam ID and flag.
 # The thresholds are compared only to identify the active body, never as evidence
@@ -109,7 +111,7 @@ def _index(npc: Path, effect: Path) -> dict[str, _StatusRow]:
     return result
 
 
-def _parameters(repo: DetailReadOnlyRepository, stat: EnemyStat) -> tuple[str, ...]:
+def _parameters(repo: DetailReadOnlyRepository, stat: EnemyStat, records: _Records) -> tuple[str, ...]:
     proof, encounter = stat._local_encounter, stat.encounter
     if (not proof or not encounter or encounter.game_version != vanilla._VERSION
             or any(getattr(proof, field) != getattr(encounter, field)
@@ -117,7 +119,8 @@ def _parameters(repo: DetailReadOnlyRepository, stat: EnemyStat) -> tuple[str, .
             or stat.value_scope != "npc_base" or stat.cycle is not None or stat.multiplayer is not None):
         return ()
     member, kind = proof.member_id, proof.member_type
-    record, = repo.detail_records_for_entities([member], game_version=vanilla._VERSION, context="pve")[member]
+    record, = (row for row in records[member]
+               if row["game_version"] == vanilla._VERSION and row["context"] == "pve")
     if (record["build_id"] != repo.build_id or record["entity_id"] != member or record["detail_kind"] != kind
             or record["game_version"] != vanilla._VERSION or record["context"] != "pve"
             or record["visibility"] != "local_only" or record["upgrade_level"] is not None
@@ -133,6 +136,10 @@ def _parameters(repo: DetailReadOnlyRepository, stat: EnemyStat) -> tuple[str, .
     row, = (row for row in data["rows"] if row["variant_id"] == stat.variant_id)
     expected = {"hp_shared": False, **row}
     refs = expected.pop("source_refs")
+    if any(not isinstance(ref, Mapping) or ref.get("revoked") or ref.get("withdrawn")
+           or ref.get("reviewed") is False or ref.get("visibility", "local_only") != "local_only"
+           or {"visibility": "local_only", **ref} not in record["source_refs"] for ref in refs):
+        return ()
     if stat.model_dump(mode="json", exclude={"encounter", "source_refs", "disabled_statuses"}) != expected:
         return ()
     if not any(ref.source_id == "local_regulation" and ref.revision == "sha256:" + _NPC_SHA
@@ -140,8 +147,7 @@ def _parameters(repo: DetailReadOnlyRepository, stat: EnemyStat) -> tuple[str, .
         return ()
     npc = [ref for ref in refs if ref["table"] == "NpcParam"]
     if any(ref["source_id"] != "local_regulation" or ref["revision"] != "sha256:" + _NPC_SHA
-           or ref["game_version"] != vanilla._VERSION or ref.get("visibility", "local_only") != "local_only"
-           or {"visibility": "local_only", **ref} not in record["source_refs"] for ref in npc):
+           or ref["game_version"] != vanilla._VERSION for ref in npc):
         return ()
     keys = tuple(ref["record_id"] for ref in npc)
     if proof.basis == "phase_record":
@@ -161,28 +167,51 @@ class EnemyStatusFlagReader:
         return vanilla._mount(repo), tuple(vanilla._identity(path) for path in self._paths)
 
     def read(self, repo: DetailReadOnlyRepository, stat: EnemyStat) -> tuple[str, ...]:
+        return self.read_many(repo, (stat,))[0]
+
+    def read_many(
+        self, repo: DetailReadOnlyRepository, stats: tuple[EnemyStat, ...], *, records: _Records | None = None,
+    ) -> tuple[tuple[str, ...], ...]:
+        """Check one request's raw detail rows against one stable pair of parameter tables."""
+        missing: tuple[tuple[str, ...], ...] = ((),) * len(stats)
         try:
-            if repo.public_only or not vanilla._approved(repo):
-                return ()
+            if not stats or repo.public_only or not vanilla._approved(repo):
+                return missing
             snapshot = self._identity(repo)
-            keys = _parameters(repo, stat)
-            if not keys:
-                return ()
+            if records is None:
+                records = repo.detail_records_for_entities(
+                    (stat.encounter.member_id for stat in stats if stat.encounter),
+                    game_version=vanilla._VERSION, context="pve",
+                )
+            parameters = []
+            for stat in stats:
+                try:
+                    parameters.append(_parameters(repo, stat, records))
+                except vanilla._INVALID:
+                    parameters.append(())
+            if not any(parameters):
+                return missing
             with self._lock:
                 if not self._cache or self._cache[0] != snapshot:
                     manifest, npc, effect = self._paths
                     _sources(repo, manifest)
                     rows = _index(npc, effect)
                     if snapshot != self._identity(repo):
-                        return ()
+                        return missing
                     self._cache = snapshot, rows
                 index = self._cache[1]
             # A phase can share HP with another body. Only a unique match
             # against all seven projected thresholds identifies the acting one.
-            values = tuple(stat.resistances[status].threshold for status, *_ in _FLAGS)
-            match, = (index[key] for key in keys if index[key].thresholds == values)
+            result = []
+            for stat, keys in zip(stats, parameters, strict=True):
+                try:
+                    values = tuple(stat.resistances[status].threshold for status, *_ in _FLAGS)
+                    match, = (index[key] for key in keys if index[key].thresholds == values)
+                    result.append(match.disabled)
+                except vanilla._INVALID:
+                    result.append(())
             if snapshot == self._identity(repo) and vanilla._approved(repo):
-                return match.disabled
+                return tuple(result)
         except vanilla._INVALID:
             pass
-        return ()
+        return missing

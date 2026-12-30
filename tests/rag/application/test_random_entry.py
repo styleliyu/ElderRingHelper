@@ -1,5 +1,6 @@
 from pathlib import Path
 import sqlite3
+import threading
 from unittest.mock import Mock
 
 import pytest
@@ -70,6 +71,11 @@ def test_single_entity_exclusion_returns_empty():
     repo.public_only = False
     repo._current_manifest = {"active_build_id": "test"}
     repo._connection = sqlite3.connect(":memory:")
+    repo._conn_lock = threading.Lock()
+    repo._conn_tls = threading.local()
+    repo._closed = False
+    repo._extra_connections = []
+    repo._serving_reads = None
     try:
         repo._connection.execute("CREATE TABLE entities (entity_id TEXT, build_id TEXT)")
         repo._connection.execute("INSERT INTO entities VALUES ('only', 'test')")

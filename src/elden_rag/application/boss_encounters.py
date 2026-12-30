@@ -6,11 +6,13 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from elden_rag.domain.detail_mechanics import DETAIL_GAME_VERSION, ENEMY_PROJECTION_VERSION
-from elden_rag.domain.entry_detail import EnemyEncounter, EnemySection, EntryDetail
+from elden_rag.domain.entry_detail import EnemyEncounter, EnemySection, EnemyStat, EntryDetail, EntryDetailRequest
 from elden_rag.storage.map_routes import vanilla_routes_available
+from elden_rag.storage.repository import active_manifest
 
 if TYPE_CHECKING:
     from elden_rag.application.catalog import CatalogService
+    from elden_rag.application.entry_detail_service import EntryDetailService
     from elden_rag.storage.enemy_status_flags import EnemyStatusFlagReader
 
 
@@ -73,6 +75,38 @@ def encounter_candidate(record: Mapping[str, Any], row: Mapping[str, Any],
     return encounter
 
 
+def without_encounters(detail: EntryDetail) -> EntryDetail:
+    """Remove earlier local annotations while retaining the underlying numeric rows."""
+    sections = None
+    for index, section in enumerate(detail.sections):
+        if not isinstance(section, EnemySection) or not section.data:
+            continue
+        stats = None
+        for position, stat in enumerate(section.data.stats):
+            if not (stat.encounter or stat.disabled_statuses or "equipped_defences_unverified" in stat.limitations):
+                continue
+            if stats is None:
+                stats = list(section.data.stats)
+            stats[position] = stat.model_copy(update={
+                "encounter": None, "disabled_statuses": (),
+                "limitations": tuple(k for k in stat.limitations if k != "equipped_defences_unverified"),
+            })
+        if stats is not None:
+            if sections is None:
+                sections = list(detail.sections)
+            sections[index] = section.model_copy(update={"data": section.data.model_copy(update={"stats": tuple(stats)})})
+    return detail if sections is None else detail.model_copy(update={"sections": tuple(sections)})
+
+
+def _current_vanilla(catalog: CatalogService) -> bool:
+    repo = catalog.repository
+    return (
+        not getattr(catalog, "_closed", False) and not getattr(repo, "_closed", False)
+        and catalog.build_id == repo.build_id and active_manifest(repo.manifest, repo.build_id)
+        and vanilla_routes_available(repo)
+    )
+
+
 def attach_encounters(
     detail: EntryDetail,
     catalog: CatalogService,
@@ -80,24 +114,30 @@ def attach_encounters(
     status_flags: EnemyStatusFlagReader | None = None,
 ) -> EntryDetail:
     """Called after request authorization. Resolve names in one bounded batch."""
+    detail = without_encounters(detail)
     repo, article = catalog.repository, detail.entry.entity_id
-    if (detail.profile != "local-full" or not vanilla_routes_available(repo)
-            or detail.build_id != catalog.build_id or detail.build_id != repo.build_id
+    if (detail.profile != "local-full" or not _current_vanilla(catalog)
+            or detail.build_id != catalog.build_id
             or catalog.article_for_member(article) != article):
         return detail
     sections = list(detail.sections)
     for index, section in enumerate(sections):
         if isinstance(section, EnemySection):
-            sections[index] = attach_enemy_section(section, article, catalog, status_flags=status_flags)
+            matched = _match_section(section, article, catalog)
+            if matched is not section and matched.data:
+                stats = _annotate(matched.data.stats, catalog, status_flags)
+                sections[index] = matched.model_copy(update={"data": matched.data.model_copy(update={"stats": stats})})
+    if (catalog.repository is not repo or detail.build_id != catalog.build_id
+            or not _current_vanilla(catalog) or catalog.article_for_member(article) != article):
+        return detail
     return detail.model_copy(update={"sections": tuple(sections)})
 
 
-def attach_enemy_section(
+def _match_section(
     section: EnemySection,
     article: str,
     catalog: CatalogService,
     *,
-    status_flags: EnemyStatusFlagReader | None,
     entities: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> EnemySection:
     """Same evidence checks for one detail and a request-scoped resistance list."""
@@ -126,14 +166,82 @@ def attach_enemy_section(
             "name_zh": entity.get("name_zh"), "name_en": entity.get("name_en"),
             "is_dlc": bool(entity["is_dlc"]) if entity.get("is_dlc") is not None else None,
         })
-        matched = stat.model_copy(update={"encounter": encounter})
-        if status_flags is not None:
-            disabled = status_flags.read(repo, matched)
-            if disabled:
-                matched = matched.model_copy(update={"disabled_statuses": disabled})
-        if proof._equipped_defences_unverified and "equipped_defences_unverified" not in stat.limitations:
-            matched = matched.model_copy(update={
-                "limitations": (*stat.limitations, "equipped_defences_unverified"),
-            })
-        stats[position] = matched
+        stats[position] = stat.model_copy(update={"encounter": encounter})
     return section.model_copy(update={"data": section.data.model_copy(update={"stats": tuple(stats)})})
+
+
+def _annotate(
+    stats: tuple[EnemyStat, ...], catalog: CatalogService, status_flags: EnemyStatusFlagReader | None,
+    *, records: Mapping[str, tuple[dict[str, Any], ...]] | None = None,
+) -> tuple[EnemyStat, ...]:
+    flags = (status_flags.read_many(catalog.repository, stats, records=records)
+             if status_flags is not None else ((),) * len(stats))
+    result = []
+    for stat, disabled in zip(stats, flags, strict=True):
+        proof = stat._local_encounter
+        if stat.encounter and proof:
+            if disabled:
+                stat = stat.model_copy(update={"disabled_statuses": disabled})
+            if proof._equipped_defences_unverified and "equipped_defences_unverified" not in stat.limitations:
+                stat = stat.model_copy(update={"limitations": (*stat.limitations, "equipped_defences_unverified")})
+        result.append(stat)
+    return tuple(result)
+
+
+def resistance_rows(
+    reader: EntryDetailService, catalog: CatalogService, member_type: str, status_flags: EnemyStatusFlagReader | None,
+) -> list[tuple[str, str, EnemyStat]]:
+    """Read the approved vanilla catalog in batches, retaining article and in-article order."""
+    repo = catalog.repository
+    if (not _current_vanilla(catalog) or reader.search_service.repository is not repo
+            or reader.build_id != catalog.build_id):
+        return []
+    articles = [article for article, kinds in catalog.article_types.items()
+                if member_type in kinds and catalog.article_for_member(article) == article]
+    entities = repo.get_entities_many(
+        key for article in articles for key in (article, *catalog.member_ids.get(article, ()))
+    )
+    records = repo.detail_records_for_entities(entities)
+    owners = []
+    stats = []
+    for article in articles:
+        entry = entities.get(article)
+        name = catalog.article_names.get(article)
+        if (not name or not name.strip() or not entry or entry.get("entity_id") != article
+                or entry.get("build_id") != catalog.build_id
+                or entry.get("entity_type") not in ("boss", "creature", "character")
+                or not (entry.get("name_zh") or entry.get("name_en"))):
+            continue
+        # Mirror the detail repository's expansion only for the primary actor.
+        # A catalog grouping alone must never lend a phase to another article.
+        members = (article,)
+        if entry.get("identity_id") and entry.get("identity_primary"):
+            members = tuple(
+                key for key in catalog.member_ids.get(article, ())
+                if (entity := entities.get(key)) and entity.get("identity_id") == entry["identity_id"]
+                and entity.get("entity_type") in ("boss", "creature", "character")
+            )
+        rows = sorted(
+            (row for member in members for row in records.get(member, ())
+             if isinstance(row, Mapping) and row.get("entity_id") == member
+             and all(isinstance(row.get(k), str) for k in ("game_version", "context", "detail_record_id"))),
+            key=lambda row: (row["game_version"], row["context"], row["detail_record_id"]),
+        )
+        section = reader._enemy_section(EntryDetailRequest(
+            entity_id=article, game_version=DETAIL_GAME_VERSION, context="pve", include=("enemy",),
+        ), records_for_article=rows)
+        if not section.data or not any(s._local_encounter for s in section.data.stats):
+            continue
+        section = _match_section(section, article, catalog, entities=entities)
+        for stat in section.data.stats:
+            encounter = stat.encounter
+            if (encounter and encounter.member_type == member_type
+                    and (member_type == "boss" or encounter.basis == "healthbar")
+                    and encounter.game_version == DETAIL_GAME_VERSION):
+                owners.append((article, name))
+                stats.append(stat)
+    annotated = _annotate(tuple(stats), catalog, status_flags, records=records)
+    if (catalog.repository is not repo or reader.search_service.repository is not repo
+            or reader.build_id != catalog.build_id or not _current_vanilla(catalog)):
+        return []
+    return [(article, name, stat) for (article, name), stat in zip(owners, annotated, strict=True)]

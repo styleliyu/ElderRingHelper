@@ -117,7 +117,7 @@ def test_reads_exact_member_and_defaults_once(mount):
     assert selected == effects.WeaponEffectPoint(
         member_id=MEMBER, parameter_id="20100", revision=effects._REVISIONS["EquipParamWeapon"],
         enhance=False, paired=True, two_hand=False, sorcery=True, incantation=True,
-        skill_id=42, right_hand=False, same_motion=True, affinity="heavy",
+        skill_id=42, right_hand=False, same_motion=True, affinity="heavy", upgrade_level=12,
     )
     assert reader.read(repo, (PRIMARY,), affinity="heavy", level=12) is None
     assert reader.read(repo, (MEMBER, MEMBER), affinity="heavy", level=12) is None
@@ -265,9 +265,11 @@ def test_reverse_checks_reordered_higher_level_sources_against_the_same_track(mo
 def test_reverse_cache_never_reads_matrix_on_hit_and_expires_on_identity_changes(mount):
     reader, repo = mount()
     _insert(repo, MEMBER, _heavy_zero())
+    repo._connection.commit()
+    repo.verified_database_identity = effects.file_identity(repo.database_path)
     result = reader.enchantable(repo, MEMBERS)
     assert result
-    with patch.object(effects, "iter_equipment_source_rows", side_effect=AssertionError("unexpected rescan")):
+    with patch.object(effects, "iter_weapon_bases", side_effect=AssertionError("unexpected rescan")):
         assert reader.enchantable(repo, MEMBERS) is result
         repo._closed = True
         assert reader.enchantable(repo, MEMBERS) is None
@@ -295,3 +297,175 @@ def test_reverse_cache_requires_the_original_files_even_for_empty_results(mount,
     assert reader.enchantable(repo, (MEMBER,)) is None
     path.unlink()
     assert reader.enchantable(repo, (MEMBER,)) is None
+
+
+@pytest.mark.parametrize("invalid", [
+    {"revoked": True}, {"member_id": PRIMARY}, {"detail_kind": "shield"}, {"equipment_type": "ammo"},
+    {"not_applicable_fields": ["affinity"]}, {"not_applicable_fields": ["upgrade_level"]},
+])
+def test_reverse_requires_the_same_local_member_and_axes_as_the_forward_read(mount, invalid):
+    reader, repo = mount(changes={"isEnhance": "1"})
+    _insert(repo, MEMBER, {**_heavy_zero(), **invalid})
+    assert reader.read(repo, (MEMBER,), affinity="heavy", level=0) is None
+    assert reader.enchantable(repo, (MEMBER,)) is None
+
+
+def test_reverse_does_not_keep_uncommitted_evidence_after_rollback(mount):
+    reader, repo = mount(changes={"isEnhance": "1"})
+    _insert(repo, MEMBER, _heavy_zero())
+    assert reader.enchantable(repo, (MEMBER,))
+    changes = repo._connection.total_changes
+    repo._connection.rollback()
+    assert repo._connection.total_changes == changes
+    assert reader.enchantable(repo, (MEMBER,)) is None
+
+
+@pytest.mark.parametrize("damage", ["outer", "equipment", "duplicate", "escaped", "not_json", "overlay"])
+def test_reverse_and_forward_reject_ambiguous_or_withdrawn_base_documents(mount, damage):
+    reader, repo = mount(changes={"isEnhance": "1"})
+    _insert(repo, MEMBER, _heavy_zero())
+    assert reader.enchantable(repo, (MEMBER,))
+    body = {"equipment": {"schema_version": EQUIPMENT_PROJECTION_VERSION, "rows": [_heavy_zero()]}}
+    if damage == "outer":
+        body["withdrawn"] = True
+    elif damage == "equipment":
+        body["equipment"]["reviewed"] = False
+    elif damage == "overlay":
+        body["equipment"]["_ov_patch"] = {}
+    raw = json.dumps(body)
+    if damage == "duplicate":
+        raw = raw.replace('"rows":', '"rows": [], "rows":')
+    elif damage == "escaped":
+        raw = raw.replace('"visibility":', r'"\u0076isibility": "public_only", "visibility":', 1)
+    elif damage == "not_json":
+        raw = raw.replace('"physical": 100', '"physical": NaN')
+    repo._connection.execute("UPDATE detail_records SET computed_json=? WHERE entity_id=? "
+                             "AND json_extract(computed_json,'$.equipment.rows[0].upgrade_level')=0", (raw, MEMBER))
+    assert reader.read(repo, (MEMBER,), affinity="heavy", level=0) is None
+    assert reader.enchantable(repo, (MEMBER,)) is None
+
+
+def test_reverse_revalidates_revisions_before_reusing_a_warm_match(mount, monkeypatch):
+    reader, repo = mount(changes={"isEnhance": "1"})
+    _insert(repo, MEMBER, _heavy_zero())
+    assert reader.enchantable(repo, (MEMBER,))
+    with monkeypatch.context() as change:
+        change.setitem(effects._REVISIONS, "EquipParamWeapon", "sha256:" + "e" * 64)
+        assert reader.read(repo, (MEMBER,), affinity="heavy", level=0) is None
+        assert reader.enchantable(repo, (MEMBER,)) is None
+    assert reader.enchantable(repo, (MEMBER,))
+
+
+def test_reverse_invalidates_when_another_connection_withdraws_a_record_in_the_wal(mount):
+    reader, repo = mount(changes={"isEnhance": "1"})
+    db = repo._connection
+    assert db.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+    _insert(repo, MEMBER, _heavy_zero())
+    db.commit()
+    repo.verified_database_identity = effects.file_identity(repo.database_path)
+    db.execute("PRAGMA query_only=ON")
+    assert reader.enchantable(repo, (MEMBER,))
+    old_version = db.execute("PRAGMA data_version").fetchone()[0]
+    old_changes = db.total_changes
+    with closing(sqlite3.connect(repo.database_path)) as writer:
+        with writer:
+            writer.execute("UPDATE detail_records SET computed_json=json_set(computed_json,'$.withdrawn',1) "
+                           "WHERE entity_id=?", (MEMBER,))
+        assert effects.file_identity(repo.database_path) == repo.verified_database_identity
+        assert db.total_changes == old_changes and db.execute("PRAGMA data_version").fetchone()[0] != old_version
+        assert reader.enchantable(repo, (MEMBER,)) is None
+        with writer:
+            writer.execute("UPDATE detail_records SET computed_json=json_remove(computed_json,'$.withdrawn') "
+                           "WHERE entity_id=?", (MEMBER,))
+        assert reader.enchantable(repo, (MEMBER,))
+
+
+def test_padded_member_cannot_borrow_a_canonical_weapon_row_in_either_direction(mount):
+    reader, repo = mount(changes={"isEnhance": "1"})
+    alias = "er:weapon:020000"
+    _insert(repo, alias, _heavy_zero())
+    assert reader.read(repo, (alias,), affinity="heavy", level=0) is None
+    assert reader.enchantable(repo, (alias,)) is None
+    _insert(repo, MEMBER, _heavy_zero())
+    point = reader.read(repo, (MEMBER,), affinity="heavy", level=0)
+    assert point is not None and point.member_id == MEMBER
+    assert reader.enchantable(repo, (MEMBER,)) == (point,)
+
+
+@pytest.mark.parametrize("change", ["permit", "peer", "parameter_file"])
+def test_warm_reverse_rechecks_permission_and_identity_after_parameter_lookup(mount, change):
+    reader, repo = mount()
+    _insert(repo, MEMBER, _heavy_zero())
+    first = reader.enchantable(repo, MEMBERS)
+    assert first
+    original = reader._table
+    path = reader._files[-1]
+    data = path.read_bytes()
+
+    def withdraw():
+        table = original()
+        if change == "permit":
+            repo.public_only = True
+        elif change == "peer":
+            repo._current_manifest["rag_baseline"]["revoked"] = True
+        else:
+            path.write_bytes(data + b" ")
+        return table
+
+    with patch.object(reader, "_table", side_effect=withdraw):
+        assert reader.enchantable(repo, MEMBERS) is None
+        assert reader._reverse is None
+    repo.public_only = False
+    repo._current_manifest["rag_baseline"].pop("revoked", None)
+    if change == "parameter_file":
+        path.write_bytes(data)
+    assert reader.enchantable(repo, MEMBERS) == first
+
+
+@pytest.mark.parametrize("change", ["parameter", "affinity", "level", "unknown_source", "ok"])
+def test_smithing_rejects_a_rate_from_a_different_branch(change):
+    from elden_rag.storage.weapon_matrix import MatrixPoint
+    from elden_rag.storage.weapon_smithing import _schedule
+
+    def point(level, parameter, rate):
+        sources = (
+            ("EquipParamWeapon", parameter, effects._REVISIONS["EquipParamWeapon"]),
+            ("ReinforceParamWeapon", rate, effects._REVISIONS["ReinforceParamWeapon"]),
+        )
+        if change == "unknown_source":
+            sources += (("OtherTable", "1", None),)
+        affinity = "standard" if change == "affinity" and level else "heavy"
+        return MatrixPoint(MEMBER, affinity, level, "recorded", {}, sources)
+
+    material = {f"{name}{i:02}": "-1" for name in ("itemNum", "materialId") for i in range(2, 7)}
+    material.update(materialCate01="4", itemNum01="2", materialId01="10100")
+    weapon = dict(originEquipWep="20000", reinforceTypeId="6000", materialSetId="0", reinforcePrice="100")
+    rates = {str(i): {"materialSetId": "1", "reinforcePriceRate": "2"} for i in (0, 1, 6000, 6001)}
+    tables = {
+        "EquipParamWeapon": {"20100": weapon, "20000": {**weapon, "reinforceTypeId": "0"}},
+        "ReinforceParamWeapon": rates, "EquipMtrlSetParam": {"1": material},
+    }
+    target = point(True if change == "level" else 1, "20100", "6001")
+    if change in ("parameter", "affinity"):
+        target = point(1, "20000", "1")
+    costs = _schedule((point(0, "20100", "6000"), target), tables)
+    if change == "ok":
+        only, = costs
+        assert only.runes == 200 and only.quantity == 2
+    else:
+        assert costs is None
+
+
+@pytest.mark.parametrize("enhance", ["0", "1"])
+def test_rollback_to_savepoint_removes_transient_reverse_base_even_for_an_empty_result(mount, enhance):
+    reader, repo = mount(changes={"isEnhance": enhance})
+    db = repo._connection
+    db.execute("BEGIN")
+    db.execute("SAVEPOINT proof")
+    _insert(repo, MEMBER, _heavy_zero())
+    result = reader.enchantable(repo, (MEMBER,))
+    assert result is not None and bool(result) == (enhance == "1")
+    db.execute("ROLLBACK TO proof")
+    assert reader.read(repo, (MEMBER,), affinity="heavy", level=0) is None
+    assert reader.enchantable(repo, (MEMBER,)) is None
+    assert db.in_transaction

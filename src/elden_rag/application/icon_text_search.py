@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from threading import Lock
+from weakref import WeakKeyDictionary, ref
 
 from elden_rag.application.catalog import CatalogService
 from elden_rag.application.entry_chapters import displayable_record
@@ -49,16 +49,28 @@ def visible_icon_source(catalog: CatalogService, eid: str) -> bool:
     return rows is None or any(row["id"] == eid and displayable_record(row) for row in rows)
 
 
+def visible_icon_members(catalog: CatalogService, ids: frozenset[str]) -> frozenset[str]:
+    """Recheck a whole result set in one pass, including shared-icon siblings."""
+    rows = getattr(catalog, "_sorted_rows", None)
+    if getattr(catalog, "_closed", False):
+        return frozenset()
+    if rows is None:
+        return frozenset(eid for eid in ids if _listed(catalog, eid))
+    return frozenset(
+        row["id"] for row in rows
+        if row["id"] in ids and displayable_record(row) and _listed(catalog, row["id"])
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _Fields:
     zh: str
     en: str | None
-    card: ModItem | None
     text: str
 
 
 def _local_fields(
-    catalog: CatalogService, indexed: frozenset[str], *, guide: bool, cards: Mapping[str, ModItem] | None,
+    catalog: CatalogService, indexed: frozenset[str], *, guide: bool,
 ) -> dict[str, _Fields]:
     """Read immutable labels and overview prose once, without querying individual entries."""
     repo = catalog.repository
@@ -108,22 +120,34 @@ def _local_fields(
     result = {}
     for eid in indexed.intersection(catalog.article_names):
         zh, en = catalog.article_names[eid], catalog.article_names_en.get(eid)
-        card = cards.get(eid) if guide and cards else None
         parts = [_text(zh), _text(en), *fields.get(eid, ())]
-        if card:
-            parts.extend((_text(card.summary_zh), _text(card.summary_en)))
-        result[eid] = _Fields(zh, en, card, "\n".join(parts))
+        result[eid] = _Fields(zh, en, "\n".join(parts))
     return result
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedFields:
+    reader: Callable[[], object | None]
+    build: str
+    indexed: frozenset[str]
+    guide: bool
+    fields: dict[str, _Fields]
+
+
+def _reader_ref(reader: object) -> Callable[[], object | None]:
+    try:
+        return ref(reader)
+    except TypeError:
+        # Some lightweight adapters do not support weak references. Keep identity
+        # (never a reusable id) within the lifetime of their catalogue's slot.
+        return lambda: reader
 
 
 class IconTextIndex:
     """One mounted target's static text only. Never retain a request or a source image."""
 
     def __init__(self) -> None:
-        self._lock = Lock()
-        self._catalog: CatalogService | None = None
-        self._repository: ReadOnlyRepository | None = None
-        self._fields: dict[str, _Fields] = {}
+        self._cache: WeakKeyDictionary[CatalogService, _CachedFields] = WeakKeyDictionary()
 
     def match(
         self, catalog: CatalogService, indexed: frozenset[str], allowed: frozenset[str], *,
@@ -135,27 +159,44 @@ class IconTextIndex:
         if not candidates or not terms:
             return frozenset()
         repo = catalog.repository
-        if (getattr(catalog, "_closed", False) or getattr(repo, "_closed", False)
-                or repo.build_id != catalog.build_id):
+        build = catalog.build_id
+        local = not public and not getattr(repo, "public_only", False)
+
+        def current() -> bool:
+            return (
+                catalog.repository is repo and catalog.build_id == repo.build_id == build
+                and not getattr(catalog, "_closed", False) and not getattr(repo, "_closed", False)
+                and (not local or not getattr(repo, "public_only", False))
+            )
+
+        if not current():
             return frozenset()
         # A skill can mention the full name of a weapon that shares its icon.
         # Resolve a visible title before facets so a filtered-out owner cannot
         # turn its sibling's incidental mention into a substitute result.
-        titles = catalog._named_articles([phrase, phrase.replace("'", "’")]).intersection(indexed)
+        # A listed title can lack an image in this edition. Establish title
+        # ownership across the catalogue before intersecting with the image index.
+        titles = frozenset(catalog._named_articles([phrase, phrase.replace("'", "’")]))
         if titles:
-            exact = frozenset(eid for eid in titles if visible_icon_source(catalog, eid) and phrase in (
+            exact = frozenset(eid for eid in visible_icon_members(catalog, titles) if phrase in (
                 _text(catalog.article_names[eid]), _text(catalog.article_names_en.get(eid)),
             ))
             if exact:
-                return exact.intersection(candidates)
+                return exact.intersection(candidates) if current() else frozenset()
         private: dict[str, _Fields] = {}
-        if not public and not getattr(repo, "public_only", False):
-            with self._lock:
-                if self._catalog is not catalog or self._repository is not repo:
-                    self._fields = _local_fields(catalog, indexed, guide=guide, cards=cards)
-                    self._catalog = catalog
-                    self._repository = repo
-                private = self._fields
+        if local:
+            with catalog.lock:
+                if not current():
+                    return frozenset()
+                cache = self._cache.get(catalog)
+                if (cache is None or cache.reader() is not repo or cache.build != build
+                        or cache.indexed != indexed or cache.guide != guide):
+                    fields = _local_fields(catalog, indexed, guide=guide)
+                    if not current():
+                        return frozenset()
+                    cache = _CachedFields(_reader_ref(repo), build, indexed, guide, fields)
+                    self._cache[catalog] = cache
+                private = cache.fields
         matches = set()
         for row in catalog._sorted_rows:
             eid = row["id"]
@@ -163,12 +204,14 @@ class IconTextIndex:
                 continue
             zh, en = catalog.article_names[eid], catalog.article_names_en.get(eid)
             saved = private.get(eid)
-            if (saved and saved.zh == zh and saved.en == en
-                    and (not guide or (cards is not None and saved.card is cards.get(eid)))):
+            card = cards.get(eid) if guide and cards and saved else None
+            if saved and saved.zh == zh and saved.en == en and (not guide or card is not None):
                 text = saved.text
+                if card is not None:
+                    text = "\n".join((text, _text(card.summary_zh), _text(card.summary_en)))
             else:
                 text = _text(zh) + "\n" + _text(en)
             if (all(_matches_term(text, term) for term in terms)
                     and displayable_record(row) and _listed(catalog, eid)):
                 matches.add(eid)
-        return frozenset(matches)
+        return frozenset(matches) if current() else frozenset()

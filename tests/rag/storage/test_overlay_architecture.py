@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -1067,6 +1070,180 @@ def test_overlay_field_defaults_verbatim_description_spans_and_no_duplicate_over
 
         by_name = repo.find_entities_by_name("剑士＋１")
         assert any(e["entity_id"] == "er:class:3002" for e in by_name)
+
+
+@pytest.fixture()
+def grouped_overlay(tmp_path: Path) -> Path:
+    return _grouped_overlay(tmp_path)
+
+
+def _grouped_overlay(tmp_path: Path, *, partial_alias: bool = False) -> Path:
+    base, _ = _create_base_runtime_db(tmp_path / "base/rag.sqlite3", "base")
+    with closing(sqlite3.connect(base)) as db, db:
+        if partial_alias:
+            db.execute(
+                "UPDATE entities SET name_en='Common Mark', name_en_normalized='common mark' "
+                "WHERE entity_type='talisman'"
+            )
+            db.execute("DELETE FROM aliases WHERE alias_type='name_en' AND entity_id='er:accessory:1000'")
+            db.execute(
+                "UPDATE aliases SET alias='Common Mark', normalized_alias='common mark' "
+                "WHERE entity_id='er:accessory:1001' AND alias_type='name_en'"
+            )
+        db.execute(
+            "UPDATE entities SET identity_id = 'er:identity:entry:the-hollow-throne:talisman:1', "
+            "identity_primary = (entity_id = 'er:accessory:1000') WHERE entity_type = 'talisman'"
+        )
+        db.executemany(
+            "INSERT INTO acquisitions(acquisition_id,build_id,entity_id,acquisition_type,local_param_row_id,"
+            "source_record_id,source_tags_json,verification_status,source_refs_json) "
+            "VALUES(?,'base','er:goods:2990','merchant','1','1','[]','verified','[]')",
+            ((f"unrelated:{i}",) for i in range(3000)),
+        )
+    root = tmp_path / "mod/rag"
+    build_overlay_runtime_db(
+        output_root=root, base_db_path=base, base_build_id="base", base_db_sha256=_sha256_file(base),
+        schema_version=1, spec={
+            "dataset_id": "the-hollow-throne", "release_version": "test", "mode": "standard",
+            "rules_version": "overlay-test", "base_release": {
+                "game": "eldenring", "dataset": "eldenring", "release": "1.17.1",
+            },
+            "members": [
+                {"entity_id": key, "base_entity_id": key, "storage_mode": "inherited_full",
+                 "diff_status": "unchanged", "mapping_status": "matched", "reuse_reason": "test",
+                 "source_refs": []}
+                for key in ("er:accessory:1000", "er:accessory:1001")
+            ],
+        },
+    )
+    return root
+
+
+@pytest.mark.parametrize("change", ["database", "base", "after_connect", "before_attach", "open_error"])
+def test_worker_cannot_mix_a_republished_file_with_the_original_overlay(
+    grouped_overlay, monkeypatch, change,
+):
+    with ReadOnlyRepository.open_current(grouped_overlay) as repo, ThreadPoolExecutor(max_workers=1) as worker:
+        selected = repo._overlay_base_info["database_path"] if change in {"base", "before_attach"} else repo.database_path
+        st = selected.stat()
+        expected = repo.get_entity("er:accessory:1000")
+        connect = sqlite3.connect
+        opened = []
+
+        def change_identity():
+            os.utime(selected, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000_000))
+            assert selected.stat().st_mtime_ns != st.st_mtime_ns
+
+        def opening(*args, **kwargs):
+            if change == "open_error":
+                raise sqlite3.OperationalError("worker connection unavailable")
+            db = connect(*args, **kwargs)
+            opened.append(db)
+            if change in {"after_connect", "before_attach"}:
+                change_identity()
+            return db
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", opening)
+            if change in {"database", "base"}:
+                change_identity()
+            try:
+                assert worker.submit(repo.get_entity, "er:accessory:1000").result(timeout=10) == expected
+                assert not repo._extra_connections
+                for db in opened:
+                    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                        db.execute("SELECT 1")
+            finally:
+                os.utime(selected, ns=(st.st_atime_ns, st.st_mtime_ns))
+        # A later attempt on the very same worker must be able to recover.
+        assert worker.submit(repo.get_entity, "er:accessory:1000").result(timeout=10) == expected
+        assert len(repo._extra_connections) == 1
+
+
+def test_overlay_label_reads_use_only_visible_effective_names_and_no_alias_scans(grouped_overlay):
+    with ReadOnlyRepository.open_current(grouped_overlay) as repo:
+        calls = []
+        repo._connection.set_trace_callback(calls.append)
+        try:
+            for _ in range(2):
+                hit, = repo.find_name_labels("ＣＲＩＭＳＯＮ   Amber Medallion", limit=10)
+                assert hit == {"entity_id": "er:accessory:1000", "entity_type": "talisman", "name_zh": "红琥珀链坠"}
+                hit["name_zh"] = "mutated"
+                assert repo.find_name_labels("拉达冈的肖像", limit=10)[0]["entity_id"] == "er:accessory:1001"
+                assert not repo.find_name_labels("Lands Between Rune", limit=10)
+                assert not repo.find_name_labels("missing", limit=10)
+        finally:
+            repo._connection.set_trace_callback(None)
+        assert len(calls) == 1 and "FROM entities" in calls[0]
+        with pytest.raises(ValueError):
+            repo.find_name_labels("missing", limit=0)
+        repo.public_only = True
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(repo, "find_entities_by_name", lambda *args, **kwargs: ())
+            assert repo.find_name_labels("拉达冈的肖像", limit=10) == ()
+
+
+@pytest.mark.parametrize("cap", [None, "_OVERLAY_NAME_ROW_LIMIT", "_OVERLAY_NAME_TEXT_LIMIT"])
+def test_partial_alias_coverage_never_changes_exact_name_ties_or_limits(tmp_path, monkeypatch, cap):
+    from elden_rag.storage import repository
+
+    path = _grouped_overlay(tmp_path, partial_alias=True)
+    if cap:
+        monkeypatch.setattr(repository, cap, 1)
+    with ReadOnlyRepository.open_current(path) as repo:
+        for read in (repo.find_name_labels, repo.find_entities_by_name):
+            for name in ("Common Mark", " ＣＯＭＭＯＮ   mark  "):
+                for limit in (1, 2, 10000):
+                    hits = read(name, limit=limit)
+                    expected = ["er:accessory:1000", "er:accessory:1001"]
+                    assert [hit["entity_id"] for hit in hits] == expected[:limit]
+
+
+def test_overlay_label_index_is_all_or_nothing_and_falls_back_when_oversized(grouped_overlay, monkeypatch):
+    from elden_rag.storage import repository
+
+    monkeypatch.setattr(repository, "_OVERLAY_NAME_ROW_LIMIT", 1)
+    with ReadOnlyRepository.open_current(grouped_overlay) as repo:
+        for title, eid in (("Crimson Amber Medallion", "er:accessory:1000"), ("Radagon Icon", "er:accessory:1001")):
+            assert repo.find_name_labels(title, limit=10)[0]["entity_id"] == eid
+        assert repo._overlay_names == {}
+
+
+def test_overlay_uses_one_bounded_index_of_visible_article_members(grouped_overlay: Path, monkeypatch) -> None:
+    from elden_rag.storage import repository
+
+    members = ("er:accessory:1000", "er:accessory:1001")
+    with ReadOnlyRepository.open_current(grouped_overlay) as repo:
+        assert repo.identity_member_ids(members[0]) == members
+        index = repo._identity_members
+        assert index and list(index.values()) == [members]
+        assert repo.identity_member_ids(members[1]) == members
+        assert repo._identity_members is index
+        assert repo.article_member_ids(members[1]) == (members[1],)
+    assert repo._identity_members is None
+    monkeypatch.setattr(repository, "_IDENTITY_MEMBER_LIMIT", 1)
+    with ReadOnlyRepository.open_current(grouped_overlay) as repo:
+        assert repo.identity_member_ids(members[0]) == members
+        assert repo._identity_members == {}
+
+
+def test_overlay_batch_acquisitions_do_not_scan_unrelated_base_rows(grouped_overlay: Path) -> None:
+    with ReadOnlyRepository.open_current(grouped_overlay) as repo:
+        keys = ["er:accessory:1000", "er:accessory:1001", *(f"missing:{i}" for i in range(9))]
+        expected = {key: repo.acquisitions_for_entities([key])[key] for key in keys}
+        ticks = 0
+
+        def count_steps() -> int:
+            nonlocal ticks
+            ticks += 1
+            return 0
+
+        repo._connection.set_progress_handler(count_steps, 100)
+        try:
+            assert repo.acquisitions_for_entities([*keys, keys[0]]) == expected
+        finally:
+            repo._connection.set_progress_handler(None, 0)
+        assert ticks < 60
 
 
 def test_overlay_acquisitions_linked_business_key_reuse_and_ambiguity_preservation(

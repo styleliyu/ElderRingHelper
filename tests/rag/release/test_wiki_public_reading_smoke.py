@@ -12,6 +12,21 @@ RANNI = reading.smoke.RANNI
 CHARACTER = ORIGIN + "/v1/entries/er%3Anpc%3A110600"
 
 
+@pytest.mark.parametrize("port", [8957, 8971, 8972, 8973])
+def test_public_probe_pins_each_read_to_its_selected_loopback_port(port):
+    root = f"http://127.0.0.1:{port}"
+    assert reading.allowed(root + "/ui/", "GET", port)
+    assert not reading.allowed(root + "/v1/site-feedback", "POST", port)
+    assert not reading.allowed("http://127.0.0.1:443/ui/", "GET", 443)
+    probe = reading.PublicProbe(Mock(), port, 390)
+    probe.select_hilde()
+    assert probe.pending_reads == {root + "/v1/entries/er%3Agoods%3A2203000/detail"}
+    probe.select_guide(*reading.GUIDE_SAMPLES[0])
+    assert probe.guide_prefix.startswith(root + "/datasets/")
+    for other in set(reading.PORTS) - {port}:
+        assert not reading.allowed(f"http://127.0.0.1:{other}/ui/", "GET", port)
+
+
 @pytest.mark.parametrize(("method", "url"), [
     ("GET", "http://127.0.0.1:8958/ui/"),
     ("GET", "https://127.0.0.1:8957/ui/"),

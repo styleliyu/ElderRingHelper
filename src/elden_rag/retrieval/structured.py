@@ -849,9 +849,18 @@ class StructuredRetriever:
         self, request: SearchRequest, branches: tuple[tuple[NumericPredicate, ...], ...],
     ) -> dict[str, tuple[dict[str, Any], ...]]:
         """Every conjunction is evaluated on one source row, never joined across forms."""
+        allowed = request.allowed_entity_ids
+        if allowed is not None and not allowed:
+            return {}
         contexts = allowed_stat_contexts(request.stat_context)
         matches: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for row in self._stats:
+        rows = self._stats
+        if allowed is not None and len(allowed) < len(self._entities):
+            # Each stat has one owner. Restore source order across interleaved owners.
+            by_entity = self._row_indexes["stats"]["by_entity"]
+            positions = sorted(i for eid in allowed for i in by_entity.get(eid, ()))
+            rows = (self._stats[i] for i in positions)
+        for row in rows:
             eid = row['entity_id']
             if row.get('context') not in contexts or self._eligible(request, eid) is None:
                 continue
@@ -872,7 +881,9 @@ class StructuredRetriever:
         return self._entities.get(entity_id, {})
 
     def eligible_entity_ids(self, request: SearchRequest) -> frozenset[str]:
-        return frozenset(eid for eid in self._entities if self._eligible(request, eid) is not None)
+        allowed = request.allowed_entity_ids
+        ids = allowed if allowed is not None and len(allowed) < len(self._entities) else self._entities
+        return frozenset(eid for eid in ids if self._eligible(request, eid) is not None)
 
     @cached_property
     def _acquisition_offsets(self) -> dict[str, int]:
@@ -946,9 +957,11 @@ class StructuredRetriever:
     ) -> dict[str, set[str]]:
         """Keep route identities for a later check against complete source rows."""
         matches: dict[str, set[str]] = {}
-        rows = self._acquisition_rows()
         allowed = request.allowed_entity_ids
-        if allowed is not None and (rows.replacements or rows.method_updates):
+        if allowed is not None and not allowed:
+            return matches
+        rows = self._acquisition_rows()
+        if allowed is not None and len(allowed) < len(self._entities):
             # Retained pages recheck only their owners. A moved row has no posting under its new owner.
             by_entity = self._row_indexes["acquisitions"]["by_entity"]
             selected = {index for eid in allowed for index in by_entity.get(eid, ())}
@@ -961,7 +974,7 @@ class StructuredRetriever:
                 continue
             row = rows[index]
             eid = row["entity_id"]
-            if predicate(row) and self._eligible(request, eid) is not None:
+            if self._eligible(request, eid) is not None and predicate(row):
                 matches.setdefault(eid, set()).add(row["acquisition_id"])
         return matches
 
@@ -1024,6 +1037,8 @@ class StructuredRetriever:
         if type(association_only) is not bool:
             raise TypeError("association_only must be boolean")
         request = coerce_request(request, **kwargs)
+        if request.allowed_entity_ids is not None and not request.allowed_entity_ids:
+            return ()
         aggregates: dict[str, dict[str, Any]] = {}
         facts, acquisitions, stats = self._candidate_rows(
             request,

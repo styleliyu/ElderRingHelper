@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from elden_rag.answering import build_evidence_bundle
+from elden_rag.answering import AnswerService, FakeProvider, build_evidence_bundle, evidence_scope
 from elden_rag.answering.condition_gate import unmet_condition
 from elden_rag.answering.evidence_selector import coerce_evidence
 from elden_rag.application import SearchService
@@ -57,7 +57,8 @@ def _repositories(sources=(_SOURCE,)):
         calls.append(batch)
         return {owner: tuple(sources for _ in rows) for owner, rows in batch.items()}
 
-    detail = SimpleNamespace(manifest={"rag_baseline": baseline}, public_only=False, configuration_sources=lookup)
+    detail = SimpleNamespace(build_id="p5-demo", manifest={"rag_baseline": baseline}, public_only=False,
+                             configuration_sources=lookup)
     return repo, detail, calls
 
 
@@ -98,6 +99,68 @@ def test_wire_round_trip_preserves_the_selected_stat_and_its_source():
     assert item.structured_fact["weight"] == 2
     assert item.source_refs[0].record_ids == ("1234",)
     assert not matches_detail_configuration(item, [])
+
+
+def test_unidentified_detail_reader_cannot_supply_evidence_until_its_build_is_bound():
+    response, hit = _search(_ROW)
+    repo, detail, calls = _repositories()
+    del detail.build_id
+    attach_configuration_evidence(response, repo, detail)
+    assert not hit.evidence and not hit.source_refs and not calls
+
+    detail.build_id = "p5-demo"
+    attach_configuration_evidence(response, repo, detail)
+    assert calls == [{_OWNER: [_ROW]}]
+    assert [item.entity_id for item in hit.evidence] == [_OWNER]
+
+
+def test_detail_verification_skips_other_coordinates_but_rechecks_every_matching_candidate(monkeypatch):
+    response, _ = _bound()
+    item, = build_evidence_bundle(response).evidence
+    seen = []
+
+    def checked(evidence, rows):
+        seen.extend(rows)
+        return matches_detail_configuration(evidence, rows)
+
+    monkeypatch.setattr(evidence_scope, "matches_detail_configuration", checked)
+    other = [dict(_ROW, upgrade_level=i) for i in range(1, 5)]
+    other.extend((dict(_ROW, entity_id="other"), dict(_ROW, context="pvp"), dict(_ROW, affinity="cold")))
+    stale = dict(_ROW, values=dict(_ROW["values"], weight=11))
+    assert evidence_scope.matches_stat_configuration(item, _OWNER, [*other, stale, _ROW])
+    assert seen == [stale, _ROW]
+    assert not evidence_scope.matches_stat_configuration(item, _OWNER, [*other, stale])
+
+
+@pytest.mark.parametrize("change", [
+    "switched_rag", "switched_detail", "manifest_digest", "revoked", "withdrawn", "closed",
+    "wrong_request", "wrong_plan", "different_layers",
+])
+def test_detached_response_cannot_acquire_new_provenance_after_a_mount_change(change):
+    response, hit = _search(_ROW)
+    repo, detail, calls = _repositories()
+    repo.manifest["dataset_id"] = "demo"
+    response.request["dataset_id"] = "demo"
+    if change == "switched_rag":
+        repo.manifest["active_build_id"] = "other"
+    elif change == "switched_detail":
+        detail.manifest["active_build_id"] = "other"
+    elif change == "manifest_digest":
+        detail.manifest["rag_baseline"]["manifest_sha256"] = "d" * 64
+    elif change == "revoked":
+        repo.manifest["revoked"] = True
+    elif change == "withdrawn":
+        detail.manifest["withdrawn"] = True
+    elif change == "closed":
+        detail._closed = True
+    elif change == "wrong_request":
+        response.request["dataset_id"] = "other"
+    elif change == "wrong_plan":
+        response.query_plan["diagnostics"] = {"dataset_id": "other"}
+    else:
+        detail.manifest["dataset_id"] = "other"
+    attach_configuration_evidence(response, repo, detail)
+    assert not hit.evidence and not hit.source_refs and not calls
 
 
 def _inherited():
@@ -353,6 +416,61 @@ def test_stat_condition_requires_evidence_of_the_requested_upgrade():
     bundle = build_evidence_bundle(response)
     assert bundle.is_generatable and unmet_condition(response, bundle) is None
     response.query_conditions["equipment"]["upgrade_level"] = 1
+    assert unmet_condition(response, bundle) == "missing_configuration_evidence"
+
+
+@pytest.mark.parametrize(("selection", "allowed"), [
+    ({"excluded_affinity": "heavy"}, True),
+    ({"excluded_affinities": "heavy,cold", "excluded_upgrade_levels": "0,1,3"}, True),
+    ({"excluded_upgrade_level": 1, "affinity": "standard", "scaling.faith": ">=A"}, True),
+    ({"excluded_affinity": "standard"}, False),
+    ({"excluded_affinities": "heavy,standard"}, False),
+    ({"excluded_upgrade_level": 2}, False),
+    ({"excluded_upgrade_levels": "1,2,3"}, False),
+    ({"excluded_upgrade_levels": "1,01"}, False),
+    ({"excluded_upgrade_level": False}, False),
+    ({"excluded_affinities": "heavy,missing"}, False),
+    ({"excluded_affinity": "heavy", "excluded_affinities": "keen,cold"}, False),
+    ({"excluded_upgrade_level": 1, "affinity": "heavy"}, False),
+    ({"excluded_upgrade_level": 1, "upgrade_level": "max"}, False),
+])
+def test_answer_rechecks_exclusions_against_the_same_real_coordinates(selection, allowed):
+    response, hit, repo, detail, _ = _graded(inherited=False)
+    hit.matching_configurations[0]["upgrade_level"] = 2
+    response.query_conditions = {"equipment": selection, "branches": [
+        [{"field": "weight", "operator": "lt", "value": 3}],
+    ]}
+    attach_configuration_evidence(response, repo, detail)
+    result = AnswerService(FakeProvider()).answer_from_search_response(response)
+    assert result.status == ("ok" if allowed else "insufficient_evidence")
+    assert result.generation_diagnostics["provider_invoked"] is allowed
+    if allowed:
+        assert result.claims[0].evidence_ids == (hit.evidence[0].evidence_id,)
+
+
+def test_exclusion_cannot_borrow_a_mod_config_or_split_the_numeric_bound_between_tiers():
+    response, hit, repo, detail, _ = _graded(inherited=True)
+    response.query_conditions = {"equipment": {"excluded_upgrade_level": 2}}
+    attach_configuration_evidence(response, repo, detail)
+    assert unmet_condition(response, build_evidence_bundle(response)) == "missing_configuration_evidence"
+    response, hit, repo, detail, _ = _graded(inherited=False)
+    first, = hit.matching_configurations
+    hit.matching_configurations.append(dict(first, upgrade_level=2, values=dict(first["values"], weight=6)))
+    response.query_conditions = {"equipment": {"excluded_upgrade_level": 0}, "branches": [
+        [{"field": "weight", "operator": "lt", "value": 3}],
+    ]}
+    attach_configuration_evidence(response, repo, detail)
+    assert len(hit.evidence) == 2
+    assert unmet_condition(response, build_evidence_bundle(response)) == "missing_configuration_evidence"
+
+
+def test_vanilla_exclusions_cannot_be_replayed_under_a_foreign_dataset():
+    response, _, repo, detail, _ = _graded(inherited=False)
+    response.query_conditions = {"equipment": {"excluded_affinity": "heavy"}}
+    attach_configuration_evidence(response, repo, detail)
+    bundle = build_evidence_bundle(response)
+    assert bundle.is_generatable and unmet_condition(response, bundle) is None
+    response.request["dataset_id"] = "convergence"
     assert unmet_condition(response, bundle) == "missing_configuration_evidence"
 
 

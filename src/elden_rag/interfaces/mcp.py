@@ -14,14 +14,19 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from mcp.server import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from starlette.datastructures import MutableHeaders
+from starlette.exceptions import HTTPException
+from starlette.requests import Request
+from starlette.responses import Response
 
 from elden_rag.application import (
     FacadeErrorCode,
@@ -37,6 +42,9 @@ from elden_rag.domain.answer import AnswerRequest as DomainAnswerRequest
 from elden_rag.domain.crafting import CraftingRequest
 from elden_rag.domain.entry_detail import EntryDetail
 from elden_rag.domain.relation_graph import RelationGraphRequest
+
+if TYPE_CHECKING:
+    from .public_read import ReadAccess
 
 
 MCP_TOOL_SCHEMA_VERSION = "p4-mcp-tools-v1"
@@ -71,6 +79,21 @@ class _FacadeBinding:
     """
 
     facade: Any
+
+    @contextmanager
+    def read(self, tool_name: str) -> Iterator[Any]:
+        from .entry_access import active_facade_read
+
+        facade = self.facade
+        component = {
+            "get_entry_detail": "_entry_detail_service",
+            "get_entry_graph": "_relation_graph_service",
+            "get_crafting_links": "_crafting_service",
+        }.get(tool_name)
+        with active_facade_read(facade, component=component):
+            yield facade
+        if self.facade is not facade:
+            raise KnowledgeFacadeError(FacadeErrorCode.DATA_UNAVAILABLE)
 
 
 class McpToolResponse(BaseModel):
@@ -134,7 +157,11 @@ _OMIT = object()
 _SENSITIVE_KEY_NAMES = frozenset(
     {
         "absolute_path",
+        "api_key",
+        "apikey",
+        "authorization",
         "credential",
+        "credentials",
         "exception",
         "file",
         "local_param_row_id",
@@ -164,8 +191,11 @@ _SENSITIVE_KEY_WORDS = frozenset(
     }
 )
 _PATH_PATTERN = re.compile(
-    r"(?i)(?<![\w])(?:[a-z]:[\\/]|\\\\)[^\s\"']+"
+    r"(?i)(?<![\w:/])(?:file://|[a-z]:[\\/]|\\\\|"
+    r"/(?:home|Users|root|tmp|private|var|opt|mnt|srv|etc|Volumes|workspace)/)"
+    r"""[^\r\n"'<>,，。;；]+"""
 )
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 
 def _safe_identity(facade: Any, name: str) -> str | None:
@@ -180,12 +210,12 @@ def _safe_identity(facade: Any, name: str) -> str | None:
 
 
 def _safe_key(key: Any) -> str:
-    return str(key).casefold().replace("-", "_")
+    return _CAMEL_BOUNDARY.sub("_", str(key)).casefold().replace("-", "_")
 
 
 def _is_sensitive_key(key: Any) -> bool:
     normalized = _safe_key(key)
-    if normalized in _SENSITIVE_KEY_NAMES:
+    if normalized in _SENSITIVE_KEY_NAMES or normalized.endswith(("_api_key", "_authorization")):
         return True
     # Match field-name words instead of arbitrary substrings: ``profile`` is
     # a required business identity and must not be dropped merely because it
@@ -544,46 +574,25 @@ def _resource_error_result(
     )
 
 
-def _read_entry_resource(facade: Any, entity_id: str) -> str:
+def _read_entry_resource(binding: _FacadeBinding, entity_id: str) -> str:
     """Project one entry through the same facade used by the tool."""
 
     try:
-        request = EntryDetailRequest(entity_id=entity_id)
-        value = _legacy_entry_lookup(facade, request)
-        if isinstance(value, FacadeResult):
-            if not value.ok:
-                assert value.error is not None
-                return _resource_error_result(
-                    facade,
-                    error=KnowledgeFacadeError(
-                        value.error.code,
-                        value.error.message,
-                        build_id=value.error.build_id,
-                        profile=value.error.profile,
-                    ),
-                )
-            value = value.value
-        data = _safe_project(value)
-        if not isinstance(data, dict):
-            raise TypeError("facade response must serialize to an object")
-        payload = _base_payload(
-            facade,
-            schema_version=MCP_ENTRY_DETAIL_RESOURCE_SCHEMA_VERSION,
-            status="ok",
-            summary="entry detail resource",
-            data=data,
-            error=None,
-        )
-        return _resource_json(
-            _limit_payload(
-                payload,
-                facade,
-                schema_version=MCP_ENTRY_DETAIL_RESOURCE_SCHEMA_VERSION,
+        with binding.read("get_entry_detail") as facade:
+            request = EntryDetailRequest(entity_id=entity_id)
+            value = _unwrap(_legacy_entry_lookup(facade, request))
+            data = _safe_project(value)
+            if not isinstance(data, dict):
+                raise TypeError("facade response must serialize to an object")
+            payload = _base_payload(
+                facade, schema_version=MCP_ENTRY_DETAIL_RESOURCE_SCHEMA_VERSION,
+                status="ok", summary="entry detail resource", data=data, error=None,
             )
-        )
+            return _resource_json(_limit_payload(payload, facade, schema_version=MCP_ENTRY_DETAIL_RESOURCE_SCHEMA_VERSION))
     except KnowledgeFacadeError as exc:
-        return _resource_error_result(facade, error=exc)
+        return _resource_error_result(binding.facade, error=exc)
     except Exception:
+        facade = binding.facade
         return _resource_error_result(
             facade,
             error=KnowledgeFacadeError(
@@ -616,6 +625,93 @@ def _legacy_entry_lookup(facade: Any, request: Any) -> Any:
     return facade.get_entry_detail(request)
 
 
+class _McpHttp:
+    """Check the host's read policy at dispatch and while sending an SDK response."""
+
+    def __init__(self, server: MCPServer, transport: Any) -> None:
+        self.server = server
+        self.transport = transport
+
+    def allows(self, request: Request) -> bool:
+        return self._access(request) is not None
+
+    def _access(self, request: Request, initial: ReadAccess | None = None) -> ReadAccess | None:
+        from .public_read import ReadAccess
+
+        state = request.app.state
+        dataset = getattr(state, "dataset_binding", None)
+        # Dataset hosts register the transport. A stand-alone host can mount it directly.
+        mounted = getattr(state, "mcp_http_app", None if dataset is not None else self)
+        if (not getattr(state, "mcp_http_enabled", False)
+                or getattr(state, "mcp_server", None) is not self.server
+                or mounted is not self):
+            return None
+        # ReadAccess also checks the catalog for children and published roots.
+        if (dataset is not None and dataset.root is request.app and dataset.publication is None
+                and dataset.catalog is not None and not dataset.catalog_available()):
+            return None
+        try:
+            if initial is None:
+                initial = ReadAccess.capture(request)
+            else:
+                initial.require_current(request)
+        except HTTPException:
+            return None
+        if not initial.public:
+            return initial
+        binding = getattr(self.server, "_elden_rag_facade_binding", None)
+        if isinstance(binding, _FacadeBinding) and binding.facade is state.knowledge_facade and initial.released:
+            return initial
+        return None
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        # The SDK's inner Starlette application replaces scope["app"].
+        request = Request(dict(scope)) if scope["type"] == "http" and "app" in scope else None
+        access = self._access(request) if request is not None else None
+        denied = Response(status_code=404, headers={"Cache-Control": "private, no-store"})
+        if request is not None and access is None:
+            await denied(scope, receive, send)
+            return
+        binding = getattr(self.server, "_elden_rag_facade_binding", None)
+        facade = getattr(binding, "facade", None)
+        pending = None
+        started = stopped = False
+
+        async def private_send(message: dict[str, Any]) -> None:
+            nonlocal pending, started, stopped
+            if stopped:
+                return
+            if request is not None and (
+                getattr(self.server, "_elden_rag_facade_binding", None) is not binding
+                or getattr(binding, "facade", None) is not facade
+                or self._access(request, access) is None
+            ):
+                stopped = True
+                if started:
+                    # Already committed SSE headers cannot be replaced with a 404.
+                    await send({"type": "http.response.body", "body": b"", "more_body": False})
+                else:
+                    await denied(scope, receive, send)
+                return
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["Cache-Control"] = "private, no-store, no-transform"
+                if request is not None and not headers.get("content-type", "").startswith("text/event-stream"):
+                    # Hold only the headers until the first body, never buffer a stream.
+                    pending = message
+                    return
+                started = True
+            elif pending is not None:
+                if message.get("more_body"):
+                    del MutableHeaders(scope=pending)["content-length"]
+                await send(pending)
+                pending = None
+                started = True
+            await send(message)
+
+        await self.transport(scope, receive, private_send)
+
+
 def create_mcp_http_app(
     server: MCPServer,
     *,
@@ -627,7 +723,7 @@ def create_mcp_http_app(
 ) -> Any:
     """Create a mount-ready Streamable HTTP app for ``/mcp``.
 
-    The returned Starlette application deliberately uses ``/`` as its inner
+    The wrapped Starlette application deliberately uses ``/`` as its inner
     route.  A FastAPI host mounts it at :data:`MCP_HTTP_PATH`; using the SDK's
     default inner ``/mcp`` would otherwise produce an accidental
     ``/mcp/mcp`` endpoint.  Calling this function creates the server's session
@@ -637,7 +733,7 @@ def create_mcp_http_app(
 
     if server is None:
         raise TypeError("create_mcp_http_app requires an MCPServer")
-    return server.streamable_http_app(
+    transport = server.streamable_http_app(
         streamable_http_path="/",
         json_response=json_response,
         stateless_http=stateless_http,
@@ -645,6 +741,7 @@ def create_mcp_http_app(
         max_sessions=max_sessions,
         host=host,
     )
+    return _McpHttp(server, transport)
 
 
 def run_mcp_stdio(server: MCPServer) -> None:
@@ -676,31 +773,31 @@ def _error_result(
     )
 
 
+def _unwrap(value: Any) -> Any:
+    if not isinstance(value, FacadeResult):
+        return value
+    if not value.ok:
+        assert value.error is not None
+        raise KnowledgeFacadeError(
+            value.error.code, value.error.message,
+            build_id=value.error.build_id, profile=value.error.profile,
+        )
+    return value.value
+
+
 def _run(
-    facade: Any,
+    binding: _FacadeBinding,
     *,
     tool_name: str,
-    operation: Callable[[], Any],
+    operation: Callable[[Any], Any],
 ) -> McpToolResult:
     try:
-        value = operation()
-        if isinstance(value, FacadeResult):
-            if not value.ok:
-                assert value.error is not None
-                return _error_result(
-                    facade,
-                    error=KnowledgeFacadeError(
-                        value.error.code,
-                        value.error.message,
-                        build_id=value.error.build_id,
-                        profile=value.error.profile,
-                    ),
-                )
-            value = value.value
-        return _result(facade, tool_name=tool_name, value=value)
+        with binding.read(tool_name) as facade:
+            return _result(facade, tool_name=tool_name, value=_unwrap(operation(facade)))
     except KnowledgeFacadeError as exc:
-        return _error_result(facade, error=exc)
+        return _error_result(binding.facade, error=exc)
     except Exception:
+        facade = binding.facade
         # The SDK turns uncaught exceptions into a tool error and logs a
         # traceback.  Keep the adapter boundary deterministic and silent so
         # internal implementation details cannot reach MCP clients or logs.
@@ -744,9 +841,9 @@ def create_mcp_server(
     )
     def search_knowledge(request: SearchKnowledgeRequest) -> McpToolResult:
         return _run(
-            binding.facade,
+            binding,
             tool_name="search_knowledge",
-            operation=lambda: binding.facade.search_knowledge(request),
+            operation=lambda facade: facade.search_knowledge(request),
         )
 
     @server.tool(
@@ -756,9 +853,9 @@ def create_mcp_server(
     )
     def answer_question(request: McpAnswerRequest) -> McpToolResult:
         return _run(
-            binding.facade,
+            binding,
             tool_name="answer_question",
-            operation=lambda: binding.facade.answer_question(
+            operation=lambda facade: facade.answer_question(
                 request.to_domain(),
                 timeout_seconds=request.timeout_seconds,
             ),
@@ -771,9 +868,9 @@ def create_mcp_server(
     )
     def get_entry_detail(request: EntryDetailRequest) -> McpToolResult:
         return _run(
-            binding.facade,
+            binding,
             tool_name="get_entry_detail",
-            operation=lambda: _legacy_entry_lookup(binding.facade, request),
+            operation=lambda facade: _legacy_entry_lookup(facade, request),
         )
 
     @server.tool(
@@ -785,13 +882,10 @@ def create_mcp_server(
         request: ServiceStatusRequest | None = None,
     ) -> McpToolResult:
         return _run(
-            binding.facade,
+            binding,
             tool_name="get_service_status",
-            operation=(
-                (lambda: binding.facade.get_service_status(request))
-                if request is not None
-                else binding.facade.get_service_status
-            ),
+            operation=lambda facade: (facade.get_service_status(request) if request is not None
+                                      else facade.get_service_status()),
         )
 
     @server.tool(
@@ -801,9 +895,9 @@ def create_mcp_server(
     )
     def get_entry_graph(request: RelationGraphRequest) -> McpToolResult:
         return _run(
-            binding.facade,
+            binding,
             tool_name="get_entry_graph",
-            operation=lambda: binding.facade.get_entry_graph(request),
+            operation=lambda facade: facade.get_entry_graph(request),
         )
 
     @server.tool(
@@ -813,9 +907,9 @@ def create_mcp_server(
     )
     def get_crafting_links(request: CraftingRequest) -> McpToolResult:
         return _run(
-            binding.facade,
+            binding,
             tool_name="get_crafting_links",
-            operation=lambda: binding.facade.get_crafting_links(request),
+            operation=lambda facade: facade.get_crafting_links(request),
         )
 
     @server.resource(
@@ -825,7 +919,7 @@ def create_mcp_server(
         mime_type=MCP_RESOURCE_MIME_TYPE,
     )
     def entry_detail_resource(entity_id: str) -> str:
-        return _read_entry_resource(binding.facade, entity_id)
+        return _read_entry_resource(binding, entity_id)
 
     @server.resource(
         MCP_ENTRY_DETAIL_SCHEMA_URI,

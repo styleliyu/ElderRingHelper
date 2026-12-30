@@ -1,8 +1,9 @@
 """Reject ambiguous reviews and report field locations without echoing private source values."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import json
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from pydantic import ValidationError
 
@@ -23,12 +24,23 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return fields
 
 
+def load_review_json(raw: bytes | str) -> Any:
+    """Reject repeated keys at every level before interpreting review decisions."""
+    return json.loads(raw, object_pairs_hook=_unique)
+
+
+def active_review(record: Mapping[str, Any]) -> bool:
+    """Respect explicit withdrawals even on older inputs without a status field."""
+    return (record.get("reviewed", True) is True and record.get("withdrawn", False) is False
+            and record.get("revoked", False) is False and record.get("review_status", "approved") == "approved")
+
+
 T = TypeVar("T", bound=StrictModel)
 
 
 def parse_review(raw: bytes, model: type[T], location: str) -> T:
     try:
-        json.loads(raw, object_pairs_hook=_unique)
+        load_review_json(raw)
         return model.model_validate_json(raw, strict=True)
     except ValidationError as exc:
         problems = ", ".join(f"{'.'.join(map(str, item['loc']))} ({item['type']})"

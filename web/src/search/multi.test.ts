@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiClientError, type ApiClient } from "../api/client";
+import { ApiClient, ApiClientError } from "../api/client";
 import type { DatasetChoice, PlayerSearchResponse, SearchRequest } from "../api/types";
 import { setLocale } from "../i18n";
 import { entryHash, selectionHref } from "../router";
@@ -8,6 +8,7 @@ import type { SearchPosition } from "./cache";
 import type { CatalogResponse } from "./catalog";
 import { mountMultiSearchPage } from "./multi";
 import { DatasetQueries } from "./multi-query";
+import { DatasetRequestQueue } from "./multi-queue";
 import { GROUP_SIZE, multiSearchHash, readMultiView } from "./multi-state";
 import { parseSearchState } from "./state";
 
@@ -62,6 +63,153 @@ function clients() {
   const api = { forDataset: vi.fn((id: string) => byId.get(id)) } as unknown as ApiClient;
   return { vanilla, other, echo, api };
 }
+
+it.each([
+  { dataset_id: undefined }, { dataset_id: "another" }, { build_id: "" }, { build_id: "  " },
+  { build_id: undefined }, { build_id: null }, { cards: null }, { cards: "invalid" },
+  { cards: [{}] }, { cards: [null] },
+  { cards: [{ match: "strong", entries: [{ type: "weapon", id: "er:weapon:erte-guide-abc", name: "异库" }] }] },
+])("never caches visual results without the library, version and cards %j", async patch => {
+  const { api, vanilla } = clients();
+  const state = parseSearchState(new URLSearchParams("q=青剑&mode=visual"));
+  const signal = new AbortController().signal;
+  const invalid = { dataset_id: base.id, build_id: "version", cards: [], ...patch };
+  if (invalid.dataset_id === undefined) Reflect.deleteProperty(invalid, "dataset_id");
+  vanilla.visualSearch.mockResolvedValueOnce(invalid as Awaited<ReturnType<typeof vanilla.visualSearch>>);
+  const first = new DatasetQueries(api, base);
+  await expect(first.request(state, 1, signal)).rejects.toMatchObject({ kind: "invalid-response" });
+  const recovered = await new DatasetQueries(api, base).request(state, 1, signal);
+  expect(recovered).toMatchObject({ kind: "visual", data: { dataset_id: base.id, build_id: "version" } });
+  expect(await first.request(state, 1, signal)).toBe(recovered);
+  expect(vanilla.visualSearch).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the newer visual result when an older read finishes after a refresh", async () => {
+  const { api, vanilla } = clients();
+  const state = parseSearchState(new URLSearchParams("q=青剑&mode=visual"));
+  const signal = new AbortController().signal;
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const original = vanilla.visualSearch.getMockImplementation()!;
+  vanilla.visualSearch.mockImplementationOnce(async () => {
+    await wait;
+    return { ...await original(), build_id: "previous" };
+  });
+  const older = new DatasetQueries(api, base).request(state, 1, signal);
+  const replacement = await new DatasetQueries(api, base).request(state, 1, signal, true);
+  release();
+  await older;
+  expect(await new DatasetQueries(api, base).request(state, 1, signal)).toBe(replacement);
+  expect(vanilla.visualSearch).toHaveBeenCalledTimes(2);
+});
+
+it.each(["cached", "pending"])("ties a %s visual read to the original edition", async stage => {
+  const { api, vanilla } = clients();
+  const state = parseSearchState(new URLSearchParams("q=青剑&mode=visual"));
+  const choice = { ...base, version: "first" };
+  const signal = new AbortController().signal;
+  const first = new DatasetQueries(api, choice);
+  const request = first.request(state, 1, signal);
+  if (stage === "cached") await request;
+  choice.version = "next";
+  await expect(stage === "cached" ? first.request(state, 1, signal) : request)
+    .rejects.toMatchObject({ kind: "invalid-response" });
+  await expect(new DatasetQueries(api, choice).request(state, 1, signal)).resolves.toMatchObject({ kind: "visual" });
+  expect(vanilla.visualSearch).toHaveBeenCalledTimes(2);
+});
+
+it("rechecks visual availability before a cache hit and after completing the request", async () => {
+  const { api, vanilla } = clients();
+  const choice = { ...base, capabilities: { ...base.capabilities, visual_search: true } };
+  const queries = new DatasetQueries(api, choice);
+  const state = parseSearchState(new URLSearchParams("q=青剑&mode=visual"));
+  const signal = new AbortController().signal;
+  const original = vanilla.visualSearch.getMockImplementation()!;
+  vanilla.visualSearch.mockImplementationOnce(async () => {
+    choice.capabilities.visual_search = false;
+    return original();
+  });
+  await expect(queries.request(state, 1, signal)).rejects.toBeInstanceOf(Error);
+  choice.capabilities.visual_search = true;
+  await expect(queries.request(state, 1, signal)).resolves.toMatchObject({ kind: "visual" });
+  choice.capabilities.visual_search = false;
+  await expect(queries.request(state, 1, signal)).rejects.toBeInstanceOf(Error);
+  await expect(new DatasetQueries(api, { ...base, available: false }).request(state, 1, signal)).rejects.toBeInstanceOf(Error);
+  expect(vanilla.visualSearch).toHaveBeenCalledTimes(2);
+});
+
+it.each(["visual", "search", "catalog", "inventory"])(
+  "cancels a pending %s in a child library even when the original selection is restored",
+  async mode => {
+    const state = parseSearchState(new URLSearchParams(mode === "visual" ? "mode=visual&q=青剑"
+      : mode === "search" ? "q=青剑" : ""));
+    const choice = { ...mod, capabilities: base.capabilities };
+    let pending!: AbortSignal;
+    let finish!: () => void;
+    let calls = 0;
+    const api = new ApiClient({ fetcher: async (url, init) => {
+      expect(String(url)).toContain("/datasets/mod/v1/");
+      const body = JSON.parse(String(init?.body));
+      const payload = mode === "visual" ? { dataset_id: "mod", build_id: "v", cards: [] }
+        : mode === "search" ? search("mod", body) : catalog(body);
+      if (++calls === 1) {
+        pending = init!.signal!;
+        await new Promise<void>(resolve => { finish = resolve; });
+      }
+      return new Response(JSON.stringify(payload));
+    } });
+    const action = (queries: DatasetQueries) => {
+      const signal = new AbortController().signal;
+      return mode === "inventory" ? queries.loadInventory(signal) : queries.request(state, 1, signal);
+    };
+    const first = new DatasetQueries(api, choice);
+    const done = action(first).then(() => false, () => true);
+    await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+    api.setDataset("eldenring");
+    expect(pending.aborted).toBe(false);
+    api.setDataset("other");
+    api.setDataset("eldenring");
+    finish();
+    expect(await done).toBe(true);
+    expect(pending.aborted).toBe(true);
+    expect(await action(first).then(() => false, () => true)).toBe(true);
+    expect(calls).toBe(1);
+    const next = new DatasetQueries(api, choice);
+    const value = await action(next);
+    expect(await action(next)).toBe(value);
+    expect(calls).toBe(2);
+  },
+);
+
+it("releases queued and active child requests on a switch without waiting for an unresponsive reader", async () => {
+  const queue = new DatasetRequestQueue();
+  const holding: (() => void)[] = [];
+  const requests: AbortSignal[] = [];
+  const api = new ApiClient({ fetcher: async (_url, init) => {
+    requests.push(init!.signal!);
+    await new Promise<void>(resolve => { holding.push(resolve); });
+    return new Response("{}");
+  } });
+  const removed: number[] = [];
+  const state = parseSearchState(new URLSearchParams("q=青剑"));
+  const done = Array.from({ length: 6 }, (_, i) => {
+    const query = new DatasetQueries(api, { ...mod, id: "other-" + i }, queue);
+    return query.request(state, 1, new AbortController().signal).catch(error => {
+      if (error.name === "AbortError") removed.push(i);
+    });
+  });
+  try {
+    expect(requests).toHaveLength(4);
+    api.setDataset("convergence");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(removed.sort()).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(requests).toHaveLength(4);
+    expect(requests.every(signal => signal.aborted)).toBe(true);
+  } finally {
+    holding.forEach(resolve => resolve());
+    await Promise.all(done);
+  }
+});
 
 function largerRegistry() {
   const choices: DatasetChoice[] = Array.from({ length: 10 }, (_, index) => ({

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -86,6 +87,16 @@ def test_separate_shop_record_and_opening_are_required(evidence, change):
 
 
 @pytest.mark.synthetic_contract
+@pytest.mark.parametrize("talk", ["", "unknown", "١"])
+def test_matching_invalid_talk_ids_do_not_prove_a_merchant(evidence, talk):
+    _, tables = evidence
+    tables["merchant_shops"][0]["talk_id"] = talk
+    tables["shop_open_ranges"][0]["talk_ids"] = "t" + talk
+    with pytest.raises(audit.ReviewMismatch, match="merchant"):
+        audit.review_configuration(*evidence)
+
+
+@pytest.mark.synthetic_contract
 def test_retained_xml_applies_defaults_and_rejects_duplicate_slot(tmp_path):
     path = tmp_path / "synthetic.xml"
     row = '<row id="101932" />'
@@ -97,6 +108,20 @@ def test_retained_xml_applies_defaults_and_rejects_duplicate_slot(tmp_path):
         else:
             with pytest.raises(ValueError):
                 audit._param(path, "101932")
+
+
+@pytest.mark.synthetic_contract
+def test_parameter_digest_includes_original_bytes_after_the_selected_row(tmp_path):
+    path = tmp_path / "large.xml"
+    raw = ('<p><rows><row id="101932" value="0"/>' + " " * 70_000
+           + '<row id="101933" value="1"/></rows></p>\r\n').encode()
+    path.write_bytes(raw)
+    digest = sha256()
+    assert audit._param(path, "101932", on_chunk=digest.update)["value"] == "0"
+    assert digest.hexdigest() == sha256(raw).hexdigest()
+    path.write_bytes(raw[:-6])
+    with pytest.raises(audit.ElementTree.ParseError):
+        audit._param(path, "101932")
 
 
 @pytest.mark.synthetic_contract
@@ -169,6 +194,31 @@ def test_private_export_is_create_only_and_check_detects_modification(tmp_path, 
     audit._private("test").write_bytes(b"changed")
     assert audit.main(["--release", "local", "--check-run", "test"]) == 1
     assert "private-evidence" not in capsys.readouterr().out
+
+
+@pytest.mark.synthetic_contract
+def test_failed_exchange_flush_allows_retry_and_keeps_the_concurrent_winner(tmp_path, monkeypatch):
+    monkeypatch.setattr(audit, "ROOT", tmp_path)
+    monkeypatch.setattr(audit, "require_ignored", lambda *_: None)
+    report = dict(status="review_only", runtime_eligible=False, official_rewards_added=0, previous_review=None,
+                  gaps=["unbound"])
+    monkeypatch.setattr(audit, "audit", lambda *_: report)
+    target = audit._private("test")
+    args = ["--release", "local", "--run", "test"]
+
+    def fail(fd):
+        raise OSError("flush failed")
+
+    with monkeypatch.context() as context:
+        context.setattr(os, "fsync", fail)
+        assert audit.main(args) == 1
+    assert not list(target.parent.iterdir())
+    assert audit.main(args) == 0
+    winner = audit._private("race")
+    with monkeypatch.context() as context:
+        context.setattr(os, "fsync", lambda _: winner.write_bytes(b"other"))
+        assert audit.main([*args[:-1], "race"]) == 1
+    assert winner.read_bytes() == b"other" and json.loads(target.read_bytes()) == report
 
 
 @pytest.mark.private_current

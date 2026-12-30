@@ -4,8 +4,9 @@ import type { DatasetChoice, EntryDetailResponse, EntryLinks, EntrySuggestions, 
 import { entryThumbnail } from "../components/entry-image";
 import { datasetReferenceLabel, datasetShortName, datasetVersion, isNameOnlyCatalog } from "../dataset-selection";
 import { entryTypeLabel } from "../entry-detail/entry-controls";
-import { displayEntryNames, isEn, t } from "../i18n";
+import { displayEntryNames, isEn, localizedName, t } from "../i18n";
 import { entryHash, selectionHref } from "../router";
+import { checkSkillOwners } from "./icon-pair";
 import { refocusLookup, rememberLookup, takeLookup, type LookupView } from "./lookup-history";
 import { MAX_OBJECTS, objectSelection, selectionResults, type CheckedObject } from "./object-selection";
 import { playerText } from "./player-display";
@@ -83,6 +84,7 @@ function renderList(request: EntryLinks, target: LookupTarget, href: LookupOptio
     return section;
   }
   const cursors = new Set<string>(), ids = new Set<string>();
+  let owners = new Map<string, string>(), skills = new Map<string, string>();
   function page(data: EntryLinks): ReverseGroup {
     const cursor = data.next_cursor;
     const received = ids.size + data.items.length;
@@ -91,6 +93,11 @@ function renderList(request: EntryLinks, target: LookupTarget, href: LookupOptio
       || data.items.some(row => ids.has(row.id)) || new Set(data.items.map(row => row.id)).size !== data.items.length) {
       throw new Error();
     }
+    // A rejected page must leave the last good page and its retry cursor intact.
+    const nextOwners = new Map(owners), nextSkills = new Map(skills);
+    for (const row of data.items) checkSkillOwners(target, data.kind, row, nextOwners, nextSkills);
+    owners = nextOwners;
+    skills = nextSkills;
     if (cursor) cursors.add(cursor);
     for (const row of data.items) ids.add(row.id);
     return {
@@ -231,6 +238,9 @@ export function createIconLookup(options: LookupOptions) {
           || detail.entry?.entity_id !== key || detail.entry.entity_type !== type
           || !["available", "partial"].includes(detail.entry.availability)
           || (view && detail.data_version !== view.revision)) throw new Error();
+        // Crops confirm a displayed name. A text search can legitimately start from an alias.
+        if (crops && (typeof detail.data_version !== "string" || !detail.data_version.trim()
+          || !label.trim() || localizedName(detail.entry.name_zh, detail.entry.name_en, "", "") !== label)) throw new Error();
         const pairable = api.datasetId === owner && !owner.endsWith("-guide") && (material
           ? choice.capabilities?.detail && detail.links?.crafting && api.crafting
           : type === "skill" && choice.capabilities?.entry_links && api.entryLinks);

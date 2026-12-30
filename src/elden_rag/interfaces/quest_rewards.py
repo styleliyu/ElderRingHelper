@@ -10,6 +10,7 @@ from elden_rag.application.quest_rewards import ItemMentionReader, QuestRewards,
 from elden_rag.application.wiki_topics import TopicUnavailable
 from elden_rag.interfaces.entry_access import check_entry_read
 from elden_rag.interfaces.public_read import public_read
+from elden_rag.interfaces.reader_locks import bind_reader
 from elden_rag.storage import RepositoryVersionError
 from elden_rag.storage.overlay import file_identity
 from elden_rag.storage.quest_rewards import QuestRewardIndex
@@ -30,8 +31,8 @@ def _item_snapshot(request: Request, response: Response) -> tuple[dict[str, bool
 
 
 def install_quest_rewards(app: FastAPI) -> None:
-    index = QuestRewardIndex()
-    mentions = ItemMentionReader()
+    get_index = bind_reader(app, QuestRewardIndex())
+    get_mentions = bind_reader(app, ItemMentionReader())
 
     @app.get("/v1/topics/quest-choices/items", response_model=QuestItems, responses={
         404: {"description": "Topic unavailable"}, 422: {"description": "Invalid topic query"},
@@ -76,11 +77,11 @@ def install_quest_rewards(app: FastAPI) -> None:
         state = request.app.state
         try:
             return read_quest_rewards(
-                state.catalog_service, state.detail_projection_service.repository, index,
+                state.catalog_service, state.detail_projection_service.repository, get_index(request),
                 entity_id=entity_id, dataset_id=state.dataset_id,
                 permitted=access["quest_rewards"] and not public_read(request),
                 read_detail=getattr(getattr(state, "knowledge_facade", None), "get_entry_detail", None),
-                mention_reader=mentions if access.get("quest_places") is True else None,
+                mention_reader=get_mentions(request) if access.get("quest_places") is True else None,
             )
         except UnknownRewardEntry as exc:
             raise HTTPException(404, "当前资料库没有该词条", headers=private) from exc

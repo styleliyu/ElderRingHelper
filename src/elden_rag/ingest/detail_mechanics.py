@@ -30,6 +30,7 @@ from elden_rag.domain.detail_mechanics import (
 )
 from elden_rag.domain.p0 import Entity
 from elden_rag.ingest.equipment import project_equipment
+from elden_rag.ingest.param_xml import read_param_xml
 
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -516,12 +517,17 @@ def _parse_scalar(raw: str | None, type_name: str | None = None) -> Any:
     return int(number) if number.is_integer() else number
 
 
-def _read_param_table(name: str, path: Path, expected_sha256: str, *, allowed: frozenset[str] | None = None) -> _ParamTable:
+def _read_param_table(
+    name: str, path: Path, expected_sha256: str | None, *, allowed: frozenset[str] | None = None,
+) -> _ParamTable:
     try:
-        root = ET.parse(path).getroot()
+        root, actual_hash = read_param_xml(path)
     except (OSError, ET.ParseError) as exc:
         raise DetailParamImportError(f"cannot parse {name}: {exc}") from exc
+    if expected_sha256 is not None and actual_hash != expected_sha256:
+        raise DetailParamImportError(f"hash mismatch for {name}")
     allowed = PARAM_IMPORT_WHITELIST[name] if allowed is None else allowed
+    selected = sorted(allowed)
     definitions = {
         str(field.attrib.get("name")): field.attrib
         for field in root.findall("./fields/field")
@@ -541,7 +547,7 @@ def _read_param_table(name: str, path: Path, expected_sha256: str, *, allowed: f
         if record_id in rows:
             raise DetailParamImportError(f"{name} contains duplicate row ID {record_id}")
         values: dict[str, Any] = {}
-        for field_name in sorted(allowed):
+        for field_name in selected:
             definition = definitions.get(field_name, {})
             raw = row.attrib.get(field_name)
             if raw is None:
@@ -549,7 +555,7 @@ def _read_param_table(name: str, path: Path, expected_sha256: str, *, allowed: f
             else:
                 values[field_name] = _parse_scalar(raw, definition.get("type"))
         rows[record_id] = _ParamRow(record_id, values, dict(defaults))
-    return _ParamTable(name, path, expected_sha256, rows, defaults)
+    return _ParamTable(name, path, actual_hash, rows, defaults)
 
 
 def _as_int(value: Any) -> int | None:
@@ -675,7 +681,7 @@ class DetailParamImporter:
     def source_manifest(self) -> dict[str, Any]:
         """Return the validated source manifest metadata without row data."""
 
-        if self._manifest is None:
+        if not self._tables:
             self._load_tables()
         return dict(self._manifest or {})
 
@@ -716,7 +722,8 @@ class DetailParamImporter:
         if self._tables:
             return
         try:
-            raw = json.loads(self.source_manifest_path.read_text(encoding="utf-8"))
+            manifest = self.source_manifest_path.read_bytes()
+            raw = json.loads(manifest.decode("utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise DetailParamImportError(f"invalid detail source manifest: {exc}") from exc
         if not isinstance(raw, dict) or raw.get("schema_version") != 1:
@@ -735,10 +742,6 @@ class DetailParamImporter:
                 raise DetailParamImportError("detail Param snapshot version code is invalid") from exc
             if snapshot_code != 11711000:
                 raise DetailParamImportError("detail Param snapshot is not regulation 1.17.1")
-        self._manifest = raw
-        self._source_manifest_sha256 = _sha256(self.source_manifest_path)
-        self._extractor_version = str(source.get("extractor") or "unknown")
-        self._captured_at = str(raw.get("generated_at") or "unknown")
         descriptors = {
             str(item.get("name")): item
             for item in raw.get("tables", ())
@@ -781,16 +784,17 @@ class DetailParamImporter:
                 raise DetailParamImportError(f"invalid hash for {name}")
             if not path.is_file():
                 raise DetailParamImportError(f"missing allow-listed table: {path}")
-            actual_hash = _sha256(path)
-            if self.verify_hash and actual_hash != expected_hash:
-                raise DetailParamImportError(f"hash mismatch for {name}")
-            table = _read_param_table(name, path, expected_hash if self.verify_hash else actual_hash)
+            table = _read_param_table(name, path, expected_hash if self.verify_hash else None)
             declared_rows = descriptor.get("rows")
             if declared_rows is not None and int(declared_rows) != len(table.rows):
                 raise DetailParamImportError(
                     f"row count mismatch for {name}: {len(table.rows)} != {declared_rows}"
                 )
             loaded[name] = table
+        self._manifest = raw
+        self._source_manifest_sha256 = hashlib.sha256(manifest).hexdigest()
+        self._extractor_version = str(source.get("extractor") or "unknown")
+        self._captured_at = str(raw.get("generated_at") or "unknown")
         self._table_descriptors = descriptors
         self._tables = loaded
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 from functools import lru_cache
 from html import escape
+from unittest.mock import Mock
 from urllib.parse import quote, urlencode
 
 from fastapi.testclient import TestClient
@@ -18,6 +19,7 @@ from elden_rag.interfaces import wiki_topics
 from elden_rag.interfaces.public_detail import public_detail
 from elden_rag.interfaces.seo_pages import _entry_meta_description, _render_entry_html
 from elden_rag.interfaces.seo_urls import PublicCatalog
+from elden_rag.storage import ReadOnlyRepository
 from tests.rag.interfaces.test_map_routes_current import current_vanilla
 from tests.rag.interfaces.test_reading_collections import DETAIL, PROXY, mounted
 from tests.rag.interfaces.test_seo_publication import _Head, _application
@@ -67,6 +69,9 @@ def page(mounted, monkeypatch):
     catalog.article_types = {ARTICLE: ("weapon",)}
     catalog.eligible_entity_ids = lambda query: frozenset(catalog.member_ids)
     catalog.facets_for_query = article_facets
+    catalog.facets_and_matches = lambda query, *, base_entity_ids: (
+        catalog.facets_for_query(query, base_entity_ids=base_entity_ids), set(base_entity_ids),
+    )
     catalog.nearby_articles = lambda article, query: iter([
         {"id": ARTICLE, "name": "PRIVATE-SELF"},
         {"id": PEER, "name": "同类剑", "name_en": "Steel & Ash"},
@@ -79,6 +84,21 @@ def page(mounted, monkeypatch):
 
     monkeypatch.setattr(state.knowledge_facade, "get_entry_detail", lookup)
     return client, state, rows, facets
+
+
+def _public_catalogue(state, *, verified):
+    # A release has a single, filtered reader bound to both the facade and
+    # catalogue. A local detail reader cannot certify a release by itself.
+    reader = Mock(spec=ReadOnlyRepository, build_id=DETAIL, manifest={"active_build_id": DETAIL},
+                  public_only=True, verified_public_release=verified, is_mod_guide=False, _closed=False)
+    state.catalog_service.repository = reader
+    state.detail_projection_service = None
+    service = state.search_service
+    service.repository = service.quest_projection_repository = reader
+    service.build_id = DETAIL
+    service.hybrid_engine = service.vector_retriever = None
+    service.evidence_hydrator = service.mod_fact_lookup = None
+    service.retrievers = {}
 
 
 def _html(client, lang="zh"):
@@ -284,12 +304,15 @@ class TestSeoEntryReading:
     @pytest.mark.parametrize("verified", [False, True])
     def test_public_only_catalogue_requires_a_verified_release_for_weapon_filters(self, page, lang, verified):
         client, state, _, _ = page
-        repo = state.catalog_service.repository
-        repo.public_only = True
-        repo.verified_public_release = verified
+        _public_catalogue(state, verified=verified)
         html = _html(client, lang)
         home = "/ui/?lang=en" if lang == "en" else "/ui/"
-        _assert_weapon_filters(html, _Head(html), home, lang, released=verified)
+        if verified:
+            _assert_weapon_filters(html, _Head(html), home, lang, released=True)
+        else:
+            assert "Greatsword" not in html and "大剑" not in html
+            assert all(key not in html for key in ("weapon_types", "acquisition_types", "regions=", "Caelid"))
+            assert not any("#/search?" in route for route in _Head(html).routes)
         assert "section-topic-reading" not in html and "test-set" not in html
 
     def test_share_descriptions_stop_at_the_last_english_sentence_without_clipping_the_page(self, page, monkeypatch):
@@ -456,8 +479,7 @@ class TestSeoEntryReading:
 
     def test_only_displayed_method_tags_suppress_the_unconfirmed_message(self, page):
         client, state, _, facets = page
-        repo = state.catalog_service.repository
-        repo.public_only = repo.verified_public_release = True
+        _public_catalogue(state, verified=True)
         facets["acquisition_types"][0]["value"] = "file:///PRIVATE-PATH"
         facets["weapon_types"][0]["value"] = "86"
         zh, en = _html(client), _html(client, "en")
@@ -571,7 +593,7 @@ class TestSeoEntryReading:
         assert PART.blurb not in html and "同类剑" not in html and "er%3Aweapon%3A2" not in html
 
     def test_only_matching_cards_are_reviewed_and_mid_read_withdrawal_is_honoured(self, page, monkeypatch):
-        client, state, _, _ = page
+        client, state, rows, _ = page
         repo = state.catalog_service.repository
         lookup, validate = repo.get_entities_many, topic_collections._valid
         reviewed, batches = [], []
@@ -582,7 +604,8 @@ class TestSeoEntryReading:
 
         def withdraw(ids):
             batches.append(set(ids))
-            repo.manifest["withdrawn"] = True
+            # A withdrawn topic peer suppresses the card while the directory remains active.
+            rows[PEER]["withdrawn"] = True
             return lookup(ids)
 
         monkeypatch.setattr(topic_collections, "_valid", check)
@@ -590,6 +613,27 @@ class TestSeoEntryReading:
         html = _html(client)
         assert reviewed == [BOOK.slug] and batches == [set(PART.entries)]
         assert "section-topic-reading" not in html and "section-catalog-navigation" in html
+
+    @pytest.mark.parametrize("layer", ["search_service", "detail_projection_service"])
+    def test_whole_edition_withdrawn_during_topic_read_discards_the_page(self, page, monkeypatch, layer):
+        client, state, _, _ = page
+        repo = state.catalog_service.repository
+        lookup = repo.get_entities_many
+        batches = []
+        with monkeypatch.context() as patch:
+            def withdraw(ids):
+                batches.append(set(ids))
+                patch.setitem(getattr(state, layer).repository.manifest, "withdrawn", True)
+                return lookup(ids)
+
+            patch.setattr(repo, "get_entities_many", withdraw)
+            response = client.get(PATH)
+            assert batches == [set(PART.entries)]
+            assert response.status_code == 503 and "no-store" in response.headers["cache-control"]
+            assert all(text not in response.text for text in (
+                "section-topic-reading", "section-catalog-navigation", "测试剑", PART.blurb, PART.blurb_en,
+            ))
+        assert "section-topic-reading" in _html(client)
 
     def test_unrelated_and_shadowed_cards_never_trigger_a_member_batch(self, page, monkeypatch):
         client, state, _, _ = page

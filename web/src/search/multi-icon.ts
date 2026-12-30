@@ -26,6 +26,7 @@ function iconTrigger(
   options: MultiIconOptions, state: () => SearchState, pageSignal: AbortSignal,
   source?: NonNullable<ReturnType<typeof entryIconSource>>,
 ): HTMLButtonElement {
+  const selection = options.api.selectionSignal;
   const trigger = document.createElement("button");
   trigger.type = "button";
   trigger.className = "button button--secondary icon-trigger multi-icon-trigger";
@@ -37,7 +38,8 @@ function iconTrigger(
   trigger.setAttribute("aria-expanded", "false");
   let failure: HTMLElement | undefined;
   trigger.onclick = async () => {
-    if (pageSignal.aborted || !trigger.isConnected || trigger.hasAttribute("aria-busy") || trigger.getAttribute("aria-expanded") === "true") return;
+    if (pageSignal.aborted || selection?.aborted || !trigger.isConnected || trigger.hasAttribute("aria-busy")
+      || trigger.getAttribute("aria-expanded") === "true") return;
     trigger.setAttribute("aria-busy", "true");
     failure?.remove();
     // A second press must finish on the trigger before a dialog can appear under it.
@@ -51,6 +53,7 @@ function iconTrigger(
       window.addEventListener(type, cancel, { capture: true, signal });
     }
     pageSignal.addEventListener("abort", cancel, { signal });
+    selection?.addEventListener("abort", cancel, { signal });
     try {
       const icon = source ? displayedIcon(trigger, options, source) : undefined;
       const { openMultiIconDialog } = await import("./multi-icon-dialog");

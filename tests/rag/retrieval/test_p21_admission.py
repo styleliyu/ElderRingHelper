@@ -256,7 +256,7 @@ def test_relation_paraphrase_returns_confirmed_relation_evidence() -> None:
     )
 
 
-def test_numpy_and_flat_qdrant_backends_have_equivalent_filtered_chunks(tmp_path: Path) -> None:
+def test_numpy_and_flat_qdrant_backends_have_equivalent_filtered_chunks(qdrant_dir: Path) -> None:
     chunks, vectors, entities, stats = _vector_inputs()
     model = _model()
     protocol = _protocol()
@@ -272,14 +272,14 @@ def test_numpy_and_flat_qdrant_backends_have_equivalent_filtered_chunks(tmp_path
         "plan_sha256": "d" * 64,
     }
     numpy_result = NumpyVectorIndexBuilder(
-        vectors_path=tmp_path / "numpy" / "vectors.npy",
-        sidecar_path=tmp_path / "numpy" / "sidecar.json",
-        manifest_path=tmp_path / "numpy" / "vector-manifest.json",
+        vectors_path=qdrant_dir / "numpy" / "vectors.npy",
+        sidecar_path=qdrant_dir / "numpy" / "sidecar.json",
+        manifest_path=qdrant_dir / "numpy" / "vector-manifest.json",
         **common,
     ).build(chunks, vectors, entities=entities, stats_by_entity=stats)
     flat_result = FlatQdrantIndexBuilder(
-        qdrant_path=tmp_path / "flat" / "qdrant",
-        manifest_path=tmp_path / "flat" / "vector-manifest.json",
+        qdrant_path=qdrant_dir / "flat" / "qdrant",
+        manifest_path=qdrant_dir / "flat" / "vector-manifest.json",
         **common,
     ).build(chunks, vectors, entities=entities, stats_by_entity=stats)
 

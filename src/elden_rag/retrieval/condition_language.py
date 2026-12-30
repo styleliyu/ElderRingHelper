@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
+from elden_rag.retrieval.base import MAX_CONDITION_BRANCHES
 from elden_rag.retrieval.combat_effects import COMBAT_EFFECTS, COMBAT_PATTERNS, normalize_combat_effects
 
 
@@ -149,6 +150,13 @@ def supports_effects(query: str, passages: tuple[str, ...]) -> bool:
 
 _DIGITS = dict(zip('零〇一二两三四五六七八九', (0, 0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9)))
 _UNITS = {'十': 10, '百': 100, '千': 1000}
+_NONZERO = r"[一二两三四五六七八九]"
+_TENS = rf"{_NONZERO}十{_NONZERO}?"
+_HUNDREDS = rf"{_NONZERO}百(?:{_TENS}|[零〇]{_NONZERO})?"
+_EXPLICIT_INTEGER = re.compile(
+    rf"(?:[零〇]|{_NONZERO}|{_NONZERO}?十{_NONZERO}?|{_HUNDREDS}"
+    rf"|{_NONZERO}千(?:{_HUNDREDS}|[零〇](?:{_TENS}|{_NONZERO}))?)"
+)
 _CN_NUMBER = r'[零〇一二两三四五六七八九十百千]+(?:点[零〇一二两三四五六七八九]+)?'
 _RANGE_VALUE = rf'(?:{_CN_NUMBER}|\d+(?:\.\d+)?)'
 _CN_RANGE = re.compile(
@@ -165,6 +173,10 @@ _CN_BOUND = re.compile(
 
 def _decimal(text: str) -> str:
     integer, _, decimal = text.partition('点')
+    # A missing place marker can change the amount tenfold. Do not convert
+    # colloquial 二百五 into either 二百零五 or 二百五十 by guessing.
+    if not _EXPLICIT_INTEGER.fullmatch(integer):
+        raise ValueError("请写明完整数值或使用阿拉伯数字。")
     total = current = 0
     for char in integer:
         if char in _DIGITS:
@@ -252,6 +264,8 @@ def group_conditions(
     for token in cleaned:
         if token == '(':
             depth += 1
+            if depth > 128:
+                raise ValueError('条件分组嵌套过深，请分开查询。')
         elif token == ')':
             depth -= 1
         elif token == 'sentence':
@@ -305,7 +319,7 @@ def group_conditions(
         if node[0] == 'atom':
             return [[node[1]]]
         left, right = expand(node[1]), expand(node[2])
-        if (len(left) + len(right) if node[0]=='or' else len(left) * len(right)) > 128:
+        if (len(left) + len(right) if node[0]=='or' else len(left) * len(right)) > MAX_CONDITION_BRANCHES:
             raise ValueError('条件分组过多，请缩小本次搜索范围。')
         return left + right if node[0] == 'or' else [a+b for a in left for b in right]
     def label(node) -> tuple[str, str]:

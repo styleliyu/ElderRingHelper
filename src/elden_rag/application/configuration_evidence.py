@@ -6,22 +6,25 @@ from collections.abc import Mapping, Sequence
 import re
 from typing import Any
 
-from elden_rag.domain.answer import EvidenceSourceRef
-from elden_rag.domain.equipment_evidence import configuration_fact
+from elden_rag.application.search_facets import _bound
+from elden_rag.domain.answer import Evidence, EvidenceSourceRef
+from elden_rag.domain.equipment_evidence import configuration_fact, matches_detail_configuration
 from elden_rag.domain.search import EvidenceView, ResultView, SearchResponse
 from elden_rag.domain.weapon_scaling import scaling_pointer
+from elden_rag.retrieval.base import available_record
 from elden_rag.storage.equipment_inheritance import InheritedConfiguration
 
 
-def _paired(repository: Any, detail: Any, build_id: str) -> bool:
+def _paired(repository: Any, detail: Any, response: SearchResponse) -> bool:
     if getattr(repository, "public_only", True) or getattr(detail, "public_only", True):
         return False
-    baseline = getattr(detail, "manifest", {}).get("rag_baseline") or {}
-    sha = getattr(repository, "manifest", {}).get("database_sha256")
-    return bool(
-        isinstance(baseline, Mapping) and sha and baseline.get("database_sha256") == sha
-        and build_id == baseline.get("build_id") == repository.build_id
-    )
+    manifest = getattr(detail, "manifest", None)
+    if (not isinstance(manifest, Mapping) or detail is repository
+            or not _bound(repository, detail, manifest) or repository.build_id != response.build_id):
+        return False
+    layers = (repository.manifest, manifest, manifest["rag_baseline"], manifest.get("options", {}))
+    return all(available_record(layer) and (layer.get("dataset_id") is None
+               or _matches_dataset(response, layer["dataset_id"])) for layer in layers)
 
 
 def _pointer(source: Mapping[str, Any], dataset: str | None = None) -> EvidenceSourceRef | None:
@@ -71,7 +74,11 @@ def _configuration_view(
     row: Mapping[str, Any], owner: str, raw: Sequence[Mapping[str, Any]],
     repository: Any, detail: Any, response: SearchResponse,
 ) -> EvidenceView | None:
-    if not raw or not all(isinstance(source, Mapping) and "inherited_from" not in source for source in raw):
+    if not raw or not available_record(row) or not all(
+        isinstance(source, Mapping) and "inherited_from" not in source and available_record(source)
+        and all(source.get(key) in (None, owner) for key in ("entity_id", "member_id", "owner_entity_id"))
+        for source in raw
+    ):
         return None
     version = raw[0].get("game_version")
     if not isinstance(version, str) or not version or any(s.get("game_version") != version for s in raw):
@@ -121,7 +128,7 @@ def _configuration_view(
 
 def attach_configuration_evidence(response: SearchResponse, repository: Any, detail: Any) -> None:
     lookup = getattr(detail, "configuration_sources", None)
-    if not callable(lookup) or not _paired(repository, detail, response.build_id):
+    if not callable(lookup) or not _paired(repository, detail, response):
         return
     pending: dict[str, list[tuple[ResultView, dict[str, Any]]]] = defaultdict(list)
     for group in response.groups:
@@ -138,6 +145,8 @@ def attach_configuration_evidence(response: SearchResponse, repository: Any, det
     if not pending:
         return
     records = lookup({owner: [row for _, row in items] for owner, items in pending.items()})
+    if not _paired(repository, detail, response):
+        return
     for owner, items in pending.items():
         rows = records.get(owner, ())
         if len(rows) != len(items):
@@ -150,3 +159,38 @@ def attach_configuration_evidence(response: SearchResponse, repository: Any, det
             for source in evidence.source_refs:
                 if source not in result.source_refs:
                     result.source_refs.append(source)
+
+
+def recheck_configuration_evidence(
+    response: SearchResponse, selected: Sequence[Evidence], repository: Any, detail: Any,
+) -> bool:
+    """Rebuild just the selected configuration IDs from their current source pointers."""
+    if not _paired(repository, detail, response) or not callable(getattr(detail, "configuration_sources", None)):
+        return False
+    pending: dict[str, list[tuple[str, Mapping[str, Any]]]] = defaultdict(list)
+    results = [result for group in response.groups for result in group.results]
+    for item in selected:
+        owner = item.entity_id
+        fact = item.structured_fact
+        if not owner or not fact:
+            return False
+        rows = (
+            row for result in results if any(view.evidence_id == item.evidence_id for view in result.evidence)
+            if result.entity_id == owner or any(v.get("entity_id") == owner for v in result.variants)
+            for row in result.matching_configurations if row.get("entity_id") == owner
+            and all(row.get(k) == fact.get(k) for k in ("context", "affinity", "upgrade_level"))
+        )
+        match = next((row for row in rows if matches_detail_configuration(item, (row,))), None)
+        if match is None:
+            return False
+        pending[owner].append((item.evidence_id, match))
+    records = detail.configuration_sources({owner: [row for _, row in pairs] for owner, pairs in pending.items()})
+    for owner, pairs in pending.items():
+        sources = records.get(owner, ())
+        if len(sources) != len(pairs):
+            return False
+        for (key, row), raw in zip(pairs, sources, strict=True):
+            current = _configuration_view(row, owner, raw, repository, detail, response)
+            if current is None or current.evidence_id != key:
+                return False
+    return _paired(repository, detail, response)

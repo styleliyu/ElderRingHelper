@@ -1,10 +1,12 @@
 """HTTP read boundaries shared by search, cards, article details and media."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass
 from typing import Any
+from weakref import ProxyTypes
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from pydantic import ValidationInfo, field_validator
 
 from elden_rag.application.entry_chapters import displayable, displayable_record
@@ -13,8 +15,9 @@ from elden_rag.domain.equipment import FIELD_LABELS
 from elden_rag.domain.search import EvidenceView, ResultView, SearchResponse
 from elden_rag.retrieval.equipment_language import form_affinity
 from elden_rag.storage import ReadOnlyRepository, RepositoryVersionError
+from elden_rag.storage.entry_images import EntryImageStore
 
-from .entry_access import _local_reader
+from .entry_access import _active_manifest, _local_reader, public_only_state, public_search_bound
 from .player_search import PlayerSearchGroup, PlayerSearchResponse, PlayerSearchResult
 from .seo_urls import listed_article
 
@@ -23,21 +26,16 @@ GAME_DATASETS = frozenset({"eldenring", "convergence", "the-hollow-throne"})
 
 
 def public_read(request: Request) -> bool:
-    if not _local_reader(request):
-        return True
-    # A loopback request cannot upgrade an explicitly public-only reader.
-    state = request.app.state
-    readers = (
-        getattr(state, "search_service", None),
-        getattr(state, "detail_projection_service", None),
-        getattr(getattr(state, "knowledge_facade", None), "search_service", None),
-    )
-    return any(getattr(getattr(service, "repository", None), "public_only", False) is True for service in readers)
+    return not _local_reader(request)
 
 
 def is_public_release(request: Request, *, entity_id: str | None = None) -> bool:
     """Only the release's own filtered reader may supply public evidence."""
     return is_release_state(request.app.state, entity_id=entity_id)
+
+
+def _released_reader(reader: ReadOnlyRepository) -> bool:
+    return reader.verified_public_release and _active_manifest(reader.manifest, reader.build_id)
 
 
 def is_release_state(state: Any, *, entity_id: str | None = None) -> bool:
@@ -48,16 +46,14 @@ def is_release_state(state: Any, *, entity_id: str | None = None) -> bool:
         facade, catalog = state.knowledge_facade, state.catalog_service
         return (
             isinstance(repository, ReadOnlyRepository)
-            and repository.public_only is True and repository.verified_public_release
+            and repository.public_only is True and _released_reader(repository)
             and facade.search_service is service
             and service.serving_dataset_id == state.dataset_id
             and service.quest_projection_repository is repository
-            and catalog.repository is repository
+            and catalog.repository is repository and not getattr(catalog, "_closed", False)
             and state.detail_projection_service is None
             and facade.build_id == service.build_id == catalog.build_id == repository.build_id
-            and service.hybrid_engine is None and service.vector_retriever is None
-            and service.evidence_hydrator is None and service.mod_fact_lookup is None
-            and all(reader.repository is repository for reader in service.retrievers.values())
+            and public_search_bound(service, repository)
             and (entity_id is None or listed_article(catalog, entity_id) is not None)
         )
     except (AttributeError, RepositoryVersionError, OSError):
@@ -109,6 +105,17 @@ class ReleasedSearchResponse(PlayerSearchResponse):
 
 def names_only(catalog: Any, dataset_id: str | None = None) -> bool:
     """Call only for public reads. Do not expose a local guide through derived filters."""
+    reader = getattr(catalog, "repository", None)
+    if isinstance(reader, ReadOnlyRepository) and reader.public_only is True:
+        try:
+            if not _released_reader(reader):
+                return True
+        except (OSError, RepositoryVersionError):
+            return True
+    return _restricted_titles(catalog, dataset_id)
+
+
+def _restricted_titles(catalog: Any, dataset_id: str | None) -> bool:
     restricted = getattr(catalog, "public_names_only", None)
     if isinstance(restricted, bool):
         return restricted
@@ -116,10 +123,137 @@ def names_only(catalog: Any, dataset_id: str | None = None) -> bool:
     return dataset_id in {"age-of-night-guide", "golden-age-guide", "erte-guide"}
 
 
+def public_titles_only(state: Any, dataset_id: str, *, released: bool) -> bool:
+    """A catalogue's reader cannot grant the whole service a public release."""
+    return (not released and public_only_state(state)) or _restricted_titles(
+        getattr(state, "catalog_service", None), dataset_id,
+    )
+
+
+def _changed() -> HTTPException:
+    return HTTPException(503, "资料版本或读取权限已变化，请重试", headers={"Cache-Control": "private, no-store"})
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ReadAccess:
+    """The services and permissions used for one catalogue or search response."""
+
+    dataset: str
+    public: bool
+    released: bool
+    titles_only: bool
+    owners: tuple[Any, ...]
+    builds: tuple[str | None, ...]
+    force_public: bool
+
+    @classmethod
+    def capture(
+        cls, request: Request, *, dataset_id: str | None = None, force_public: bool = False,
+    ) -> ReadAccess:
+        return cls._capture(
+            request.app.state, request.app, dataset_id, public=force_public or public_read(request),
+            force_public=force_public,
+        )
+
+    @classmethod
+    def public_state(cls, state: Any) -> ReadAccess:
+        """Public projections can also be composed without an HTTP request."""
+        app = getattr(getattr(state, "dataset_binding", None), "app", None)
+        # The API holds a weak proxy to State so its routes do not retain the app.
+        if app is not None and app.state is not state and (type(state) not in ProxyTypes or state != app.state):
+            raise _changed()
+        return cls._capture(state, app, None, public=True, force_public=True)
+
+    @classmethod
+    def _capture(
+        cls, state: Any, app: Any, dataset_id: str | None, *, public: bool, force_public: bool,
+    ) -> ReadAccess:
+        dataset = getattr(state, "dataset_id", dataset_id)
+        if dataset is None or dataset_id is not None and dataset != dataset_id:
+            raise _changed()
+        service = getattr(state, "search_service", None)
+        detail = getattr(state, "detail_projection_service", None)
+        catalog = getattr(state, "catalog_service", None)
+        facade = getattr(state, "knowledge_facade", None)
+        binding = getattr(state, "dataset_binding", None)
+        if binding is not None and (binding.root is not app or binding.publication is not None):
+            if binding.app is not app or not (
+                binding.catalog_available() if binding.catalog is not None else binding.mounted()
+            ):
+                raise _changed()
+        released = public and is_release_state(state)
+        titles = public and public_titles_only(state, dataset, released=released)
+        readers = (
+            getattr(service, "repository", None), getattr(service, "quest_projection_repository", None),
+            getattr(detail, "repository", None), getattr(catalog, "repository", None),
+        )
+        owners = (app, binding, service, detail, catalog, facade, getattr(facade, "search_service", None),
+                  getattr(state, "scope_capability", None), getattr(state, "entry_images", None), *readers)
+        try:
+            if any(getattr(item, "_closed", False) is True for item in (service, detail, catalog, *readers)):
+                # A standalone guide renderer already owns its sourced article.
+                # Optional quotation readers can close independently. Every HTTP
+                # request, bound reader and explicit withdrawal remains mandatory.
+                if (app is not None or binding is not None or service is not None or public_only_state(state)
+                        or not any(site.dataset_id == dataset and site.is_guide and site.binding is None
+                                   for site in getattr(state, "public_catalogs", ()))):
+                    raise _changed()
+            builds = []
+            # Single-store releases share the same reader in several roles.
+            for i, reader in enumerate(readers):
+                if reader is None or any(reader is previous for previous in readers[:i]):
+                    continue
+                build = getattr(reader, "build_id", None)
+                builds.append(build)
+                # A missing release proof may allow names. An explicit withdrawal never does.
+                if not released:
+                    manifest = getattr(reader, "manifest", None)
+                    if isinstance(manifest, Mapping) and not _active_manifest(manifest, build):
+                        if not (titles and isinstance(reader, ReadOnlyRepository) and reader.public_titles_at_mount):
+                            raise _changed()
+                        builds.append(manifest["build_id"])
+            builds.append(getattr(catalog, "build_id", None))
+        except (RepositoryVersionError, OSError) as exc:
+            raise _changed() from exc
+        return cls(dataset, public, released, titles, owners, tuple(builds), force_public)
+
+    def require_current(self, request: Request) -> None:
+        self.require_same(self.capture(request, dataset_id=self.dataset, force_public=self.force_public))
+
+    def require_same(self, current: ReadAccess) -> None:
+        if (current.dataset != self.dataset or current.public != self.public
+                or current.released != self.released or current.titles_only != self.titles_only
+                or current.builds != self.builds
+                or any(a is not b for a, b in zip(self.owners, current.owners, strict=True))):
+            raise _changed()
+
+
 def show_media(dataset_id: str, *, public: bool) -> bool:
     # Existing game WebP releases have their own reviewed, build-bound store.
     # The separate atlas registration checks file integrity, not publication.
     return not public or not dataset_id.endswith("-guide")
+
+
+def current_entry_images(
+    state: Any, dataset_id: str, *, public: bool, titles_only: bool | None = None,
+) -> EntryImageStore | None:
+    """Resolve optional artwork once per response, outside loops over results."""
+    images = getattr(state, "entry_images", None)
+    if images is None or not show_media(dataset_id, public=public):
+        return None
+    if public:
+        if titles_only is None:
+            titles_only = public_titles_only(state, dataset_id, released=is_release_state(state))
+        if titles_only:
+            return None
+    if isinstance(images, EntryImageStore):
+        if images.dataset_id != dataset_id:
+            return None
+        try:
+            images.check_current()
+        except (OSError, ValueError):
+            return None
+    return images
 
 
 def listed_identity(catalog: Any, entity_id: str, row: dict[str, Any]) -> str | None:

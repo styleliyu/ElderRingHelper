@@ -9,11 +9,12 @@ from elden_rag.application.facade import KnowledgeFacadeError
 from elden_rag.application.quest_places import QuestPlaceIndex, QuestPlaces, UnknownPlaceEntry, read_quest_places
 from elden_rag.interfaces.entry_access import check_entry_read
 from elden_rag.interfaces.public_read import public_read
+from elden_rag.interfaces.reader_locks import bind_reader
 from elden_rag.storage import RepositoryVersionError
 
 
 def install_quest_places(app: FastAPI) -> None:
-    index = QuestPlaceIndex()
+    get_index = bind_reader(app, QuestPlaceIndex())
 
     @app.get("/v1/entries/{entity_id}/quest-places", response_model=QuestPlaces, responses={
         404: {"description": "Unknown entry"}, 422: {"description": "Invalid quest location query"},
@@ -31,7 +32,7 @@ def install_quest_places(app: FastAPI) -> None:
         try:
             return read_quest_places(
                 state.catalog_service, state.detail_projection_service.repository,
-                getattr(getattr(state, "knowledge_facade", None), "get_entry_detail", None), index,
+                getattr(getattr(state, "knowledge_facade", None), "get_entry_detail", None), get_index(request),
                 dataset_id=state.dataset_id, entity_id=entity_id,
                 permitted=access.get("quest_places") is True and not public_read(request),
             )

@@ -1,4 +1,4 @@
-"""Check the local public Wiki reader at http://127.0.0.1:8957 only.
+"""Check one loopback public Wiki reader. The default port is 8957.
 
     uv run --no-project --offline --with playwright python -B scripts/smoke_wiki_public_reading.py
 
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 
 PORT = 8957
+PORTS = (PORT, 8971, 8972, 8973)
 READING = "/v1/reading/collections"
 ARMAMENTS = "#/topic/collections?set=legendary-armaments"
 MARAIS = "er:weapon:3150000"
@@ -55,8 +56,8 @@ INTERNAL_TEXT = re.compile(
 )
 
 
-def allowed(url: str, method: str) -> bool:
-    if not smoke.allowed(url, method, PORT):
+def allowed(url: str, method: str, port: int = PORT) -> bool:
+    if port not in PORTS or not smoke.allowed(url, method, port):
         return False
     address = urlsplit(url)
     path = unquote(address.path)
@@ -77,7 +78,7 @@ class PublicProbe(smoke.Probe):
 
     def select_guide(self, dataset: str, article: str) -> None:
         self.check((dataset, article) in GUIDE_SAMPLES, "unexpected_guide")
-        self.guide_prefix = f"http://127.0.0.1:{PORT}/datasets/{dataset}/v1/"
+        self.guide_prefix = f"http://127.0.0.1:{self.port}/datasets/{dataset}/v1/"
         self.pending_reads = frozenset({self.guide_prefix + "entries/" + quote(article, safe="") + "/detail"})
 
     def select_character(self, article: str) -> None:
@@ -97,7 +98,7 @@ class PublicProbe(smoke.Probe):
         self._select_detail(article)
 
     def _select_detail(self, article: str) -> None:
-        base = f"http://127.0.0.1:{PORT}/v1/entries/{quote(article, safe='')}"
+        base = f"http://127.0.0.1:{self.port}/v1/entries/{quote(article, safe='')}"
         self.pending_reads = frozenset({base + "/detail"})
 
     def intercept(self, route: Route) -> None:
@@ -109,7 +110,7 @@ class PublicProbe(smoke.Probe):
             ("POST", self.guide_prefix + "entries/summary"),
         }:
             pass
-        elif not allowed(request.url, request.method):
+        elif not allowed(request.url, request.method, self.port):
             self.errors["blocked"] += 1
             route.abort()
             return
@@ -792,7 +793,7 @@ SCENARIOS = {
 }
 
 
-def run_case(browser: Browser, width: int, name: str, timeout: int) -> dict:
+def run_case(browser: Browser, width: int, name: str, timeout: int, *, port: int = PORT) -> dict:
     from playwright.sync_api import Error
 
     mobile = width < 960
@@ -801,7 +802,7 @@ def run_case(browser: Browser, width: int, name: str, timeout: int) -> dict:
         is_mobile=mobile, has_touch=mobile, service_workers="block",
     )
     context.set_default_timeout(timeout)
-    p = PublicProbe(context.new_page(), PORT, width, network_error=Error)
+    p = PublicProbe(context.new_page(), port, width, network_error=Error)
     context.route("**/*", p.intercept)
     context.route_web_socket("**/*", lambda _: p.errors.update(["blocked_socket"]))
     p.page.on("pageerror", lambda _: p.errors.update(["page_error"]))
@@ -825,6 +826,7 @@ def run_case(browser: Browser, width: int, name: str, timeout: int) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--case", action="append", choices=SCENARIOS)
+    parser.add_argument("--port", type=int, choices=PORTS, default=PORT)
     parser.add_argument("--width", type=int, action="append", help="Repeatable, defaults to 320, 390 and 1440")
     parser.add_argument("--timeout", type=int, default=10, help="Seconds per UI action")
     parser.add_argument("--chromium", type=Path)
@@ -852,7 +854,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 for width in widths:
                     for name in args.case or SCENARIOS:
-                        case = run_case(browser, width, name, timeout)
+                        case = run_case(browser, width, name, timeout, port=args.port)
                         cases.append(case)
                         print(json.dumps(case), flush=True)
             finally:

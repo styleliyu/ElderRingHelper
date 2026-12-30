@@ -23,8 +23,11 @@ def _row(eid, zh, en=None, kind="weapon", **fields):
 def dataset():
     opened = []
 
-    def create(key, rows, *, anchors=None, install=True):
-        repository = SimpleNamespace(build_id=f"build-{key}", public_only=True, iter_entities=lambda: iter(rows))
+    def create(key, rows, *, anchors=None, install=True, public_only=True):
+        repository = SimpleNamespace(
+            build_id=f"build-{key}", public_only=public_only, iter_entities=lambda: iter(rows),
+            iter_acquisitions=lambda: iter(()),
+        )
         catalog = CatalogService(repository, use_prepared=False)
         opened.append(catalog)
         app = FastAPI()
@@ -116,7 +119,7 @@ def test_names_only_guide_excludes_aliases_and_hints_across_mounted_and_direct_r
     root = dataset("eldenring", [_row("base", "古刀")], anchors={"base": ["Shadow"]})
     key = "restricted-guide"
     child = dataset(key, [_row("blade", "长刀", "Long Blade"), _row("bow", "弓", "Bow")],
-                    anchors={"blade": ["Shadow"], "bow": ["Long"]})
+                    anchors={"blade": ["Shadow"], "bow": ["Long"]}, public_only=False)
     root.state.dataset_apps[key] = child
     child.state.catalog_service.public_names_only = True
     child.state.catalog_service.article_disambiguation["blade"] = {"zh": "东门", "en": "East Gate"}

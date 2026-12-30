@@ -24,6 +24,10 @@ class CursorMismatch(CursorError):
 
 
 def _canonical(value: Any) -> Any:
+    # StructuredFilters.values() yields pairs. Mapping.values() can also
+    # unpack as pairs by accident, dropping keys for e.g. two-letter names.
+    if isinstance(value, Mapping):
+        return {str(key): _canonical(item) for key, item in value.items()}
     if hasattr(value, "values") and callable(value.values):
         try:
             return {str(key): _canonical(item) for key, item in value.values()}
@@ -33,9 +37,9 @@ def _canonical(value: Any) -> Any:
         return _canonical(value.as_dict())
     if hasattr(value, "model_dump") and callable(value.model_dump):
         return _canonical(value.model_dump())
-    if isinstance(value, Mapping):
-        return {str(key): _canonical(item) for key, item in sorted(value.items(), key=lambda item: str(item[0]))}
-    if isinstance(value, (tuple, list, set, frozenset)):
+    if isinstance(value, (set, frozenset)):
+        return sorted((_canonical(item) for item in value), key=lambda item: json.dumps(item, sort_keys=True))
+    if isinstance(value, (tuple, list)):
         return [_canonical(item) for item in value]
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
@@ -73,6 +77,10 @@ def filter_hash(value: Any) -> str:
         for name in ("catalog_regions", "catalog_acquisition_types", "manual_armor_slots"):
             if selected := getattr(value, name, ()):
                 payload[name] = sorted(selected)
+        if semantic_queries := getattr(value, "semantic_queries", ()):
+            payload["semantic_queries"] = semantic_queries
+        if getattr(getattr(value, "filters", None), "_named_shared_weight", False):
+            payload["named_shared_weight"] = True
         if getattr(value, "supports_content_scope", True) is False:
             payload["supports_content_scope"] = False
         if place := getattr(value, "verified_place", None):
@@ -133,14 +141,20 @@ class PageCursor:
     positions: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
-        if not self.build_id:
+        if not isinstance(self.build_id, str) or not self.build_id:
             raise CursorError("cursor build_id must be non-empty")
-        if not self.filter_hash:
+        if not isinstance(self.filter_hash, str) or not self.filter_hash:
             raise CursorError("cursor filter_hash must be non-empty")
+        if not isinstance(self.group, str) or not self.group:
+            raise CursorError("cursor group must be non-empty")
         if self.schema != PAGINATION_SCHEMA:
             raise CursorError("unsupported cursor schema")
         if type(self.position) is not int or self.position < 0:
             raise CursorError("cursor position must be a non-negative integer")
+        if any(not isinstance(key, str) or not key or type(n) is not int or n < 0 for key, n in self.positions):
+            raise CursorError("cursor group offsets must be non-negative integers")
+        if len(dict(self.positions)) != len(self.positions):
+            raise CursorError("duplicate cursor group")
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -212,7 +226,7 @@ def encode_cursor(
             group=group,
             position=position,
             last_key=tuple(last_key),
-            positions=tuple(sorted((str(key), int(value)) for key, value in (positions or {}).items())),
+            positions=tuple(sorted((positions or {}).items())),
         )
     payload = json.dumps(cursor.as_dict(), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
@@ -229,24 +243,27 @@ def decode_cursor(
         raise CursorError("cursor must be a non-empty string")
     try:
         padded = token + "=" * (-len(token) % 4)
-        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+        raw = base64.b64decode(padded.encode("ascii"), altchars=b"-_", validate=True)
         payload = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeError, json.JSONDecodeError, base64.binascii.Error) as exc:
+    except (ValueError, UnicodeError, RecursionError, base64.binascii.Error) as exc:
         raise CursorError("cursor is not valid base64 JSON") from exc
     if not isinstance(payload, Mapping):
         raise CursorError("cursor payload must be an object")
     try:
-        positions = payload.get("positions") or {}
+        positions = payload.get("positions", {})
         if not isinstance(positions, Mapping):
             raise CursorError("cursor positions must be an object")
+        last_key = payload.get("last_key", [])
+        if not isinstance(last_key, list):
+            raise CursorError("cursor ordering key must be an array")
         cursor = PageCursor(
-            schema=str(payload.get("schema")),
-            build_id=str(payload["build_id"]),
-            filter_hash=str(payload["filter_hash"]),
-            group=str(payload.get("group", "all")),
-            position=int(payload.get("position", 0)),
-            last_key=tuple(payload.get("last_key") or ()),
-            positions=tuple(sorted((str(key), int(value)) for key, value in positions.items())),
+            schema=payload.get("schema"),
+            build_id=payload["build_id"],
+            filter_hash=payload["filter_hash"],
+            group=payload.get("group", "all"),
+            position=payload.get("position", 0),
+            last_key=tuple(last_key),
+            positions=tuple(sorted(positions.items())),
         )
     except (KeyError, TypeError, ValueError) as exc:
         if isinstance(exc, CursorError):
@@ -333,6 +350,13 @@ def paginate(
             raise CursorMismatch("cursor position is beyond this result set")
         if start and decoded.last_key and tuple(_safe_key(item_key(values[start - 1]))) != tuple(decoded.last_key):
             raise CursorMismatch("cursor ordering key no longer matches the result set")
+    return _page_slice(values, start, limit, build_id, filter_hash_value, group, item_key)
+
+
+def _page_slice(
+    values: tuple[Any, ...], start: int, limit: int, build_id: str, filter_hash_value: str,
+    group: str, item_key: Callable[[Any], Sequence[Any]],
+) -> Page:
     end = min(start + limit, len(values))
     page_items = values[start:end]
     next_token = None
@@ -374,6 +398,31 @@ class GroupedPage:
         }
 
 
+def validate_group_offsets(positions: Mapping[str, int], lengths: Mapping[str, int], limit: int) -> None:
+    """A composite page advances every non-exhausted group in the same step."""
+    depth = max(positions.values(), default=0)
+    if (
+        limit <= 0 or not depth or depth % limit or depth >= max(lengths.values(), default=0)
+        or positions != {name: min(depth, size) for name, size in lengths.items()}
+    ):
+        raise CursorMismatch("cursor positions do not match the active result groups")
+
+
+def _group_order(
+    groups: Mapping[str, tuple[Any, ...]], item_key: Callable[[Any], Sequence[Any]], limit: int,
+) -> tuple[str]:
+    # Bind both the rank and the members hidden behind each folded card.
+    # Only the digest goes into the cursor, never the potentially long ID list.
+    def identity(item: Any) -> tuple[Any, ...]:
+        if isinstance(item, Mapping):
+            return item_key(item), item.get("entity_id") or item.get("id"), item.get("variant_entity_ids")
+        return item_key(item), getattr(item, "entity_id", None), getattr(item, "variant_entity_ids", None)
+
+    order = [(name, [identity(item) for item in values]) for name, values in groups.items()]
+    encoded = json.dumps((limit, order), ensure_ascii=False, separators=(",", ":"), default=str)
+    return (hashlib.sha256(encoded.encode("utf-8")).hexdigest(),)
+
+
 def paginate_groups(
     groups: Mapping[str, Iterable[Any]],
     *,
@@ -403,32 +452,21 @@ def paginate_groups(
         filter_hash_value = _compute_filter_hash(tuple(materialized))
     positions: dict[str, int] = {}
     item_key = key or _item_key
+    order: tuple[str, ...] = ()
     if cursor is not None:
         decoded = decode_cursor(cursor, expected_build_id=build_id, expected_filter_hash=filter_hash_value, expected_group="groups")
         positions = dict(decoded.positions)
+        validate_group_offsets(positions, {name: len(values) for name, values in materialized.items()}, limit_per_group)
+    ordered = {name: tuple(sorted(values, key=item_key)) for name, values in materialized.items()}
+    if cursor is not None:
+        order = _group_order(ordered, item_key, limit_per_group)
+        if decoded.position or decoded.last_key != order:
+            raise CursorMismatch("cursor ordering or group members have changed")
     pages: dict[str, Page] = {}
     next_positions: dict[str, int] = {}
-    for group, values in materialized.items():
+    for group, values in ordered.items():
         position = positions.get(group, 0)
-        page = paginate(
-            values,
-            limit=limit_per_group,
-            build_id=build_id,
-            filter_hash_value=filter_hash_value,
-            group=group,
-            key=item_key,
-            cursor=(
-                encode_cursor(
-                    build_id=build_id,
-                    filter_hash_value=filter_hash_value,
-                    group=group,
-                    position=position,
-                    last_key=_safe_key(item_key(tuple(sorted(values, key=item_key))[position - 1])) if 0 < position <= len(values) else (),
-                )
-                if position
-                else None
-            ),
-        )
+        page = _page_slice(values, position, limit_per_group, build_id, filter_hash_value, group, item_key)
         pages[group] = page
         next_positions[group] = position + len(page.items)
     has_more = any(next_positions[group] < pages[group].total for group in materialized)
@@ -439,6 +477,7 @@ def paginate_groups(
             filter_hash_value=filter_hash_value,
             group="groups",
             positions=next_positions,
+            last_key=order or _group_order(ordered, item_key, limit_per_group),
         )
     return GroupedPage(pages, sum(page.total for page in pages.values()), next_token, build_id, filter_hash_value)
 

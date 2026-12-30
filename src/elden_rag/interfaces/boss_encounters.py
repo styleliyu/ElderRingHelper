@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from fastapi import Request
 
-from elden_rag.application.boss_encounters import attach_encounters
+from elden_rag.application.boss_encounters import attach_encounters, without_encounters
 from elden_rag.domain.entry_detail import EntryDetail
-from elden_rag.interfaces.entry_access import _approved_game
+from elden_rag.interfaces.entry_access import GameReaders, _approved_game
 
 
 def local_enemy_detail(request: Request, detail: EntryDetail) -> EntryDetail:
@@ -13,10 +13,9 @@ def local_enemy_detail(request: Request, detail: EntryDetail) -> EntryDetail:
             and any(section.kind == "enemy" and section.data for section in detail.sections)
             and _approved_game(request.app, request, dataset_id="eldenring")):
         state = request.app.state
-        catalog = state.catalog_service
+        readers = GameReaders.capture(request.app)
         flags = getattr(state, "enemy_status_flags", None)
-        enriched = attach_encounters(detail, catalog, status_flags=flags)
-        if (state.catalog_service is catalog and getattr(state, "enemy_status_flags", None) is flags
-                and _approved_game(request.app, request, dataset_id="eldenring")):
+        enriched = attach_encounters(detail, state.catalog_service, status_flags=flags)
+        if getattr(state, "enemy_status_flags", None) is flags and readers.current(request.app, request):
             return enriched
-    return detail
+    return without_encounters(detail)

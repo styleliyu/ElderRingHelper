@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 import json
 import math
 from pathlib import Path
@@ -283,8 +284,25 @@ def _attack_scaling(
     return AttackScaling(curves=tuple(curves), channels=channels, strength_curves=extensions or None)
 
 
+@dataclass(frozen=True, slots=True)
+class CorrectionTables:
+    graphs: dict[int, dict[str, str]]
+    rules: dict[int, dict[str, str]]
+
+
+def read_correction_tables(root: Path, manifest: Path, digest: str) -> CorrectionTables:
+    """Read the signed graphs and rules once for a single configuration request."""
+    snapshot = json.loads(_file(manifest, digest))
+    if snapshot["canonical_source"]["regulation_version_code"] != 11711000:
+        raise ValueError("wrong correction version")
+    return CorrectionTables(
+        _table(root, snapshot["tables"], "CalcCorrectGraph", _GRAPH_FIELDS),
+        _table(root, snapshot["tables"], "AttackElementCorrectParam", _RULE_FIELDS),
+    )
+
+
 def read_scaling(
-    root: Path, manifest: Path, digest: str, weapon: Mapping[str, int], point: MatrixPoint,
+    tables: CorrectionTables, weapon: Mapping[str, int], point: MatrixPoint,
     *, baseline: MatrixPoint | None = None,
 ) -> tuple[AttackScaling | None, StatusScaling | None, SpellScaling | None]:
     row = point.values
@@ -295,11 +313,7 @@ def read_scaling(
             or row.get("member_id", point.member_id) != point.member_id
             or any(_measure(row, "requirements", stat) is None for stat in _STATS)):
         return None, None, None
-    snapshot = json.loads(_file(manifest, digest))
-    if snapshot["canonical_source"]["regulation_version_code"] != 11711000:
-        return None, None, None
-    graphs = _table(root, snapshot["tables"], "CalcCorrectGraph", _GRAPH_FIELDS)
-    rules = _table(root, snapshot["tables"], "AttackElementCorrectParam", _RULE_FIELDS)
+    graphs, rules = tables.graphs, tables.rules
     rule_id = weapon.get("attackElementCorrectId")
     rule = rules.get(rule_id) if rule_id is not None else None
     base = None

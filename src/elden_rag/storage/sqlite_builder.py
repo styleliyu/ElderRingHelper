@@ -168,6 +168,45 @@ def _file_hash(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _publish_immutable_build(root: Path, staging: Path, build_id: str, *, version: int) -> Path:
+    """Install a complete directory once. A racing identical build may already own it."""
+    if staging.resolve().parent != root.resolve():
+        raise BuildIntegrityError(f"schema-v{version} temporary build is outside output root")
+    target = root / build_id
+    files = ("knowledge.sqlite3", "build-manifest.json")
+    if version == 2:
+        files += ("reports/data-quality.json",)
+    if not target.exists():
+        try:
+            os.replace(staging, target)
+            return target
+        except OSError as exc:
+            if not target.is_dir():
+                raise BuildIntegrityError(f"cannot atomically publish schema-v{version} build: {exc}") from exc
+    if target.resolve() != root.resolve() / build_id or not all(
+        (target / name).is_file()
+        and (target / name).resolve().is_relative_to(target.resolve())
+        and _file_hash(target / name) == _file_hash(staging / name)
+        for name in files
+    ):
+        raise BuildIntegrityError(f"immutable schema-v{version} build already exists with different content: {build_id}")
+    shutil.rmtree(staging)
+    return target
+
+
+def _select_build(root: Path, payload: dict[str, Any]) -> Path:
+    """Publish only a complete pointer, with a separate staging file per writer."""
+    current = root / "current-manifest.json"
+    fd, temporary = tempfile.mkstemp(dir=root, prefix=".current-manifest-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(_canonical(payload) + "\n")
+        os.replace(temporary, current)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    return current
+
+
 def _jsonl_bytes(records: Sequence[StrictModel]) -> bytes:
     return "".join(record.model_dump_json() + "\n" for record in records).encode("utf-8")
 
@@ -306,20 +345,36 @@ class SQLiteBuilder:
         )
         self.lexical_config = load_lexical_config(self.lexical_config_path)
 
+    def _lexical_options(self) -> dict[str, Any]:
+        return {
+            "path": self._repo_relative(self.lexical_config_path),
+            "sha256": self.lexical_config.sha256,
+            "config_version": self.lexical_config.config_version,
+            "selected_candidate": self.lexical_config.selected_candidate.candidate_id,
+            "tokenizer": self.lexical_config.tokenizer,
+            "index_title": self.lexical_config.index_title,
+        }
+
     def build(self) -> SQLiteBuildResult:
         assets = self._load_assets()
-        base_build_id = assets.build_id
-        input_manifest = _content_input_manifest(assets.snapshot.report.input_manifest)
-        input_fingerprint = hashlib.sha256(
-            _canonical(input_manifest).encode("utf-8")
-        ).hexdigest()[:12]
-        assets = replace(
-            assets,
-            build_id="p1-"
-            + hashlib.sha256(
-                f"{base_build_id}:{input_fingerprint}".encode("utf-8")
-            ).hexdigest()[:16],
-        )
+        schema_bytes = self.schema_sql_path.read_bytes()
+        inputs = {
+            "schema_version": 1,
+            "schema_sql_sha256": hashlib.sha256(schema_bytes).hexdigest(),
+            "options": {
+                "base_build_id": assets.build_id,
+                "include_pvp": self.include_pvp,
+                "lexical_config": self._lexical_options(),
+            },
+            "input_manifest": _content_input_manifest(assets.snapshot.report.input_manifest),
+            "source_artifacts": [
+                _artifact_record(path, root=self.rag_build_dir.parent.parent,
+                                 records=self._artifact_records(path, assets))
+                for path in assets.source_paths
+            ],
+        }
+        build_id = "p1-" + hashlib.sha256(_canonical(inputs).encode("utf-8")).hexdigest()[:16]
+        assets = replace(assets, build_id=build_id)
         self.output_root.mkdir(parents=True, exist_ok=True)
         source_catalog = _SourceCatalog(assets.build_id)
         rows = self._prepare_rows(assets, source_catalog)
@@ -327,38 +382,15 @@ class SQLiteBuilder:
         counts["candidate_relations"] = len(assets.candidates)
         counts["p0_documents"] = len(assets.snapshot.documents)
 
-        schema_bytes = self.schema_sql_path.read_bytes()
         semantic_payload = {
-            "schema_version": 1,
+            **inputs,
             "build_id": assets.build_id,
             "database_path": f"{assets.build_id}/knowledge.sqlite3",
-            "schema_sql_sha256": hashlib.sha256(schema_bytes).hexdigest(),
-            "options": {
-                "base_build_id": base_build_id,
-                "include_pvp": self.include_pvp,
-                "lexical_config": {
-                    "path": self._repo_relative(self.lexical_config_path),
-                    "sha256": self.lexical_config.sha256,
-                    "config_version": self.lexical_config.config_version,
-                    "selected_candidate": self.lexical_config.selected_candidate.candidate_id,
-                    "tokenizer": self.lexical_config.tokenizer,
-                    "index_title": self.lexical_config.index_title,
-                },
-            },
-            "input_manifest": input_manifest,
-            "source_artifacts": [
-                _artifact_record(
-                    path,
-                    root=self.rag_build_dir.parent.parent,
-                    records=self._artifact_records(path, assets),
-                )
-                for path in assets.source_paths
-            ],
             "counts": counts,
         }
         manifest_sha256 = hashlib.sha256(_canonical(semantic_payload).encode("utf-8")).hexdigest()
 
-        temp_root = Path(tempfile.mkdtemp(prefix=f".{assets.build_id}-", dir=self.output_root))
+        temp_root: Path | None = Path(tempfile.mkdtemp(prefix=f".{assets.build_id}-", dir=self.output_root))
         temporary_db = temp_root / "knowledge.sqlite3"
         try:
             self._build_database(
@@ -367,6 +399,7 @@ class SQLiteBuilder:
                 manifest_sha256,
                 semantic_payload,
                 rows,
+                schema_bytes,
             )
             database_sha256 = _file_hash(temporary_db)
             manifest = SQLiteBuildManifest(
@@ -379,11 +412,8 @@ class SQLiteBuilder:
                 manifest.model_dump_json(indent=2) + "\n", encoding="utf-8", newline="\n"
             )
 
-            build_dir = self.output_root / assets.build_id
-            build_dir.mkdir(parents=True, exist_ok=True)
-            os.replace(temporary_db, build_dir / "knowledge.sqlite3")
-            os.replace(temporary_manifest, build_dir / "build-manifest.json")
-            current_path = self.output_root / "current-manifest.json"
+            build_dir = _publish_immutable_build(self.output_root, temp_root, assets.build_id, version=1)
+            temp_root = None
             current_payload = {
                 "schema_version": 1,
                 "active_build_id": assets.build_id,
@@ -392,11 +422,7 @@ class SQLiteBuilder:
                 "database_sha256": database_sha256,
                 "manifest_sha256": manifest_sha256,
             }
-            current_temp = self.output_root / f".current-manifest-{assets.build_id}.tmp"
-            current_temp.write_text(
-                _canonical(current_payload) + "\n", encoding="utf-8", newline="\n"
-            )
-            os.replace(current_temp, current_path)
+            current_path = _select_build(self.output_root, current_payload)
             return SQLiteBuildResult(
                 build_id=assets.build_id,
                 database_path=build_dir / "knowledge.sqlite3",
@@ -405,7 +431,8 @@ class SQLiteBuilder:
                 manifest=manifest,
             )
         finally:
-            shutil.rmtree(temp_root, ignore_errors=True)
+            if temp_root is not None:
+                shutil.rmtree(temp_root, ignore_errors=True)
 
     @staticmethod
     def _repo_relative(path: Path) -> str:
@@ -494,17 +521,16 @@ class SQLiteBuilder:
     ) -> None:
         if chunk_report.get("schema_version") != 1 or chunk_report.get("chunks") != len(chunks):
             raise BuildInputError("chunk report count/schema does not match chunks.jsonl")
-        chunk_bytes = paths["chunks"].read_bytes()
-        if hashlib.sha256(chunk_bytes).hexdigest() != chunk_report.get("chunks_sha256"):
+        if _file_hash(paths["chunks"]) != chunk_report.get("chunks_sha256"):
             raise BuildInputError("chunks.jsonl hash does not match chunk-quality.json")
         if link_report.chunks != len(linked) or link_report.chunks != len(diagnostics):
             raise BuildInputError("entity-linking report counts do not match P1-T5 JSONL")
-        if hashlib.sha256(paths["linked_chunks"].read_bytes()).hexdigest() != link_report.linked_chunks_sha256:
+        if _file_hash(paths["linked_chunks"]) != link_report.linked_chunks_sha256:
             raise BuildInputError("linked-chunks.jsonl hash does not match entity-linking-quality.json")
-        if hashlib.sha256(paths["diagnostics"].read_bytes()).hexdigest() != link_report.diagnostics_sha256:
+        if _file_hash(paths["diagnostics"]) != link_report.diagnostics_sha256:
             raise BuildInputError("link-diagnostics.jsonl hash does not match entity-linking-quality.json")
         if link_report.relation_candidates_sha256:
-            if hashlib.sha256(paths["candidates"].read_bytes()).hexdigest() != link_report.relation_candidates_sha256:
+            if _file_hash(paths["candidates"]) != link_report.relation_candidates_sha256:
                 raise BuildInputError("relation-candidates.jsonl hash does not match entity-linking-quality.json")
         if len(candidates) != link_report.candidate_relations:
             raise BuildInputError("candidate count does not match entity-linking-quality.json")
@@ -836,13 +862,15 @@ class SQLiteBuilder:
         manifest_sha256: str,
         semantic_payload: dict[str, Any],
         rows: dict[str, list[tuple[Any, ...]]],
+        schema_bytes: bytes,
     ) -> None:
+        connection: sqlite3.Connection | None = None
         try:
             connection = sqlite3.connect(database_path)
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("PRAGMA journal_mode = DELETE")
             connection.execute("PRAGMA synchronous = FULL")
-            connection.executescript(self.schema_sql_path.read_text(encoding="utf-8"))
+            connection.executescript(schema_bytes.decode("utf-8"))
             connection.execute(
                 "INSERT INTO build_manifest(build_id, schema_version, manifest_sha256, manifest_json) VALUES (?, ?, ?, ?)",
                 (build_id, 1, manifest_sha256, _canonical(semantic_payload)),
@@ -870,10 +898,8 @@ class SQLiteBuilder:
         except sqlite3.Error as exc:
             raise BuildIntegrityError(f"SQLite build failed: {exc}") from exc
         finally:
-            try:
+            if connection is not None:
                 connection.close()
-            except UnboundLocalError:
-                pass
 
     @staticmethod
     def _insert_rows(connection: sqlite3.Connection, rows: dict[str, list[tuple[Any, ...]]]) -> None:

@@ -61,6 +61,11 @@ def _build(
         link = "INSERT INTO chunk_entities VALUES('active',?,?,'direct','',1.0)"
         db.executemany(link, [("z", "owner"), ("a", "owner"), ("b", "owner"), ("b", "shield")])
         if with_evidence:
+            db.execute(insert, ("er:item:1", "active", "item", "er:identity:entry:eldenring:item:1", 1))
+            db.execute("UPDATE entities SET name_zh='物品' WHERE entity_id='er:item:1'")
+            db.execute("UPDATE chunks SET entity_ids_json=? WHERE chunk_id='unrelated'",
+                       (json.dumps(["er:item:1"]),))
+            db.execute(link, ("unrelated", "er:item:1"))
             db.executemany(link, [("z", "shield"), ("a", "shield")])
             db.execute("UPDATE chunks SET entity_ids_json=? WHERE chunk_id IN ('z','a')",
                        (json.dumps(["owner", "shield"]),))
@@ -90,6 +95,45 @@ def test_entry_projects_loaded_chunks_without_extra_point_reads(tmp_path: Path, 
             repo._connection.set_trace_callback(None)
         assert actual == expected
         assert len([sql for sql in statements if "FROM chunks " in sql]) == 1
+
+
+@pytest.mark.parametrize("public", [False, True])
+def test_typed_overview_uses_the_same_fact_rows_without_loading_unrelated_data(tmp_path: Path, public: bool) -> None:
+    from elden_rag.application.entry_detail_service import EntryDetailService
+    from elden_rag.application.search_service import SearchService
+    from elden_rag.domain.entry_detail import EntryDetailRequest
+
+    with ReadOnlyRepository.open_current(_build(tmp_path, with_evidence=True), public_only=public) as repo:
+        service = SearchService(repo, defer_retrieval=True)
+        assert service.get_entity("er:item:1").evidence
+        details = EntryDetailService(service)
+        expected = details.get_detail("er:item:1")
+        statements = []
+        repo._connection.set_trace_callback(statements.append)
+        try:
+            actual = details.get_detail(EntryDetailRequest(entity_id="er:item:1", include=("overview",)))
+        finally:
+            repo._connection.set_trace_callback(None)
+        assert actual == expected.model_copy(update={"sections": (expected.sections[0],)})
+        statements = [" ".join(sql.split()) for sql in statements]
+        assert any("FROM facts " in sql for sql in statements) is (not public)
+        if public:
+            assert not repo.verified_public_release
+            assert all("FROM acquisitions " not in sql for sql in statements)
+        for table in ("chunks", "chunk_entities", "relations", "stats"):
+            assert all(f"FROM {table} " not in sql for sql in statements)
+        assert service.get_entity("er:item:1").evidence
+
+
+def test_primary_article_lookup_reads_the_owner_only_once(tmp_path: Path) -> None:
+    with ReadOnlyRepository.open_current(_build(tmp_path, with_evidence=True)) as repo:
+        statements = []
+        repo._connection.set_trace_callback(statements.append)
+        try:
+            assert repo.article_member_ids("er:item:1") == ("er:item:1",)
+        finally:
+            repo._connection.set_trace_callback(None)
+        assert len([sql for sql in statements if "SELECT * FROM entities" in sql]) == 1
 
 
 @pytest.mark.parametrize("public", [False, True])
@@ -181,6 +225,16 @@ def test_overlay_stays_on_the_original_membership_and_chunk_paths(tmp_path: Path
         assert repo.identity_member_ids("owner") == _MEMBERS
         assert repo._identity_members is None
         assert [c["chunk_id"] for c in repo.chunks_for_entities(["owner"])["owner"]] == ["a", "b", "z"]
+
+
+@pytest.mark.parametrize("invalid", [None, 7])
+def test_malformed_overlay_column_cannot_publish_an_incomplete_membership_index(invalid):
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE entities(build_id, identity_id, entity_type, entity_id)")
+        db.executemany("INSERT INTO entities VALUES ('active', ?, ?, ?)", [
+            (_GROUP, "weapon", "a"), (_GROUP, invalid, "b"), (_GROUP, "weapon", "c"),
+        ])
+        assert storage._load_identity_members(db, "active") == {}
 
 
 @pytest.mark.parametrize("indexed", [False, True])

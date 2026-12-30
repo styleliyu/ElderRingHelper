@@ -211,8 +211,17 @@ def test_wrong_local_model_or_text_tower_digest_is_rejected_before_loading(tmp_p
 
 def test_rejects_unregistered_output_and_preserves_inputs_on_failure(collection, tmp_path, monkeypatch):
     out = tmp_path / "new"
+    # An isolated copy of this suite can itself live under artifacts/rag.
+    # Exercise the actual checkout's tests directory for the private-output guard.
+    source = Path(__file__).resolve()
+    checkout = next((p for p in source.parents if (p / ".git").exists()), source.parents[3])
+    unregistered = checkout / "tests" / "rag" / "release"
+    assert unregistered.is_dir()
     with pytest.raises(ValueError, match="private output"):
-        visuals.build(collection, Path(__file__).parent, collection)
+        visuals.build(collection, unregistered, collection)
+    if source.is_relative_to(checkout / "artifacts" / "rag"):
+        with pytest.raises(FileExistsError, match="already exists"):
+            visuals.build(collection, source.parent, collection)
     monkeypatch.setattr(visuals, "require_private_output", lambda _: None)
     with pytest.raises(ValueError, match="separate"):
         visuals.build(collection, collection / "new", collection)

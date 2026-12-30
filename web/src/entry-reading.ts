@@ -414,7 +414,15 @@ export function rememberReading(
     // Side-by-side sections can share a top edge. Prefer the actual visible reading target.
     const active = bounds && bounds.top < window.innerHeight && bounds.bottom > line
       ? nodes.find(node => node.contains(focused)) : undefined;
-    const anchor = active ?? nodes.find(node => node.getBoundingClientRect().bottom > line);
+    // A scroll triggered by restore can leave the previous chapter's tail visible.
+    // Keep the aligned chapter until the reader takes over or moves elsewhere.
+    const restored = !active && !settled.signal.aborted && old?.section && old.offset !== undefined
+      ? nodes.find(node => node.id === old.section && !node.hidden) : undefined;
+    const rect = restored?.getBoundingClientRect();
+    const aligned = rect && rect.bottom > line && rect.top < innerHeight
+      && old?.offset !== undefined && Math.abs(rect.top - old.offset) < 2;
+    const anchor = active ?? (aligned ? restored : undefined)
+      ?? nodes.find(node => node.getBoundingClientRect().bottom > line);
     // A reload during the first layout must keep the requested chapter, even
     // while earlier panels are pushing it down or the page cannot scroll far enough.
     if (!returning && initialAnchor && !settled.signal.aborted && focused?.id === initialAnchor

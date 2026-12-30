@@ -52,11 +52,13 @@ class RouteQuery:
     additional_location: str = ""
 
     @classmethod
-    def from_request(cls, request: SearchRequest, route: Mapping[str, Any]) -> RouteQuery | None:
+    def from_request(
+        cls, request: SearchRequest, route: Mapping[str, Any], *, require_route: bool = False,
+    ) -> RouteQuery | None:
         manual = request.filters
         # Catalogue-only filters already include reviewed geographical links which
         # may have no acquisition row. Restrict to rows only for explicit route queries.
-        if not (route or manual.region or manual.location or manual.acquisition_type):
+        if not (require_route or route or manual.region or manual.location or manual.acquisition_type):
             return None
         regions = _intersect(
             frozenset(canonical_region(v) for v in request.catalog_regions),

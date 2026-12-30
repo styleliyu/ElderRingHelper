@@ -19,6 +19,7 @@ from elden_rag.application.world_landmarks import (
 from elden_rag.domain.p0 import StrictModel
 from elden_rag.interfaces.entry_access import check_entry_read
 from elden_rag.interfaces.public_read import public_read
+from elden_rag.interfaces.reader_locks import bind_reader
 
 
 _ERRORS = {404: "当前资料库没有该地图或词条", 422: "无效的地标筛选条件", 503: "地标资料暂不可用"}
@@ -94,8 +95,8 @@ def _parameters(schema: type[_Filters]) -> dict:
 
 
 def install_world_landmarks(app: FastAPI) -> None:
-    reader = WorldLandmarkReader()
-    graces = WorldGracePinReader()
+    get_reader = bind_reader(app, WorldLandmarkReader())
+    get_graces = bind_reader(app, WorldGracePinReader())
 
     def read(request: Request, response: Response, schema: type[_Filters]):
         response.headers["Cache-Control"] = "private, no-store"
@@ -112,12 +113,12 @@ def install_world_landmarks(app: FastAPI) -> None:
             routes = state.map_reader
             identity = search.verified_database_identity
             if isinstance(filters, _GraceFilters):
-                result = graces.read(
+                result = get_graces(request).read(
                     catalog, detail, routes, query=query, grace_id=filters.grace_id, item_q=filters.item_q,
                     within_m=int(filters.within_m) if filters.within_m else None,
                 )
             else:
-                result = reader.read(
+                result = get_reader(request).read(
                     catalog, detail, routes, query=query, places_only=filters.entity_type == "location",
                 )
             if (not _permitted(request, response) or state.catalog_service is not catalog

@@ -19,6 +19,36 @@ from elden_rag.domain.search_scope import ContentScope, StatContext, allowed_sta
 
 
 Channel = Literal["exact", "structured", "bm25", "vector"]
+MAX_CONDITION_TERMS = 30
+MAX_CONDITION_BRANCHES = 128
+
+
+def validate_condition_limits(automatic: Any, choices: Any, manual: Any) -> None:
+    """Check both sides before expanding their Cartesian product or decoding a replay."""
+    if not all(isinstance(items, (tuple, list)) for items in (automatic, choices, manual)):
+        raise ValueError("条件分组格式不正确。")
+    if max(1, len(automatic)) * max(1, len(choices)) > MAX_CONDITION_BRANCHES:
+        raise ValueError("条件分组过多，请缩小本次搜索范围。")
+    for groups in (automatic, choices):
+        for group in groups:
+            if not isinstance(group, (tuple, list)) or len(group) > MAX_CONDITION_TERMS:
+                raise ValueError("分组内条件无效或过多，请检查输入。")
+    # Only a spoken alternative can be a text-only clause.
+    if len(manual) > MAX_CONDITION_TERMS or not all(choices):
+        raise ValueError("请检查手动条件数量和空分组。")
+
+
+def _valid_bound(value: Any) -> bool:
+    # SQLite binds Python integers as signed 64-bit values. Never coerce a boolean or round an integer.
+    return ((type(value) is int and -(1 << 63) <= value < 1 << 63)
+            or (type(value) is float and math.isfinite(value)))
+
+
+def validate_numeric_predicates(predicates: Iterable[NumericPredicate]) -> None:
+    for item in predicates:
+        if (not isinstance(item, NumericPredicate) or not _valid_bound(item.value)
+                or (item.upper is not None and (item.operator != "between" or not _valid_bound(item.upper)))):
+            raise ValueError("数值条件的字段或范围无效。")
 
 
 def normalize_query(value: str) -> str:
@@ -49,6 +79,10 @@ class StructuredFilters:
     stat_max: float | None = None
     # Planner-only evidence scope, carried across coverage passes and never accepted as an input filter.
     _named_shared_weight: bool = field(default=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if any(bound is not None and not _valid_bound(bound) for bound in (self.stat_min, self.stat_max)):
+            raise ValueError("手动数值范围无效。")
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any] | None) -> "StructuredFilters":
@@ -165,6 +199,15 @@ class SearchRequest:
         object.__setattr__(self, "entity_types", normalized_types)
         if self.allowed_entity_ids is not None:
             object.__setattr__(self, "allowed_entity_ids", frozenset(self.allowed_entity_ids))
+        if self.numeric_conditions != () or self.condition_branches != ():
+            validate_condition_limits((), self.condition_branches, self.numeric_conditions)
+            manual = tuple(self.numeric_conditions)
+            branches = tuple(tuple(group) for group in self.condition_branches)
+            validate_numeric_predicates(manual)
+            for group in branches:
+                validate_numeric_predicates(group)
+            object.__setattr__(self, "numeric_conditions", manual)
+            object.__setattr__(self, "condition_branches", branches)
         if self.content_scope not in {"all", "base", "dlc"}:
             raise ValueError("content_scope must be all, base, or dlc")
         if self.stat_context not in {"any", "default_pve", "shared", "pve", "pvp"}:
@@ -181,6 +224,9 @@ class SearchRequest:
             raise TypeError("supports_content_scope must be boolean")
         if not isinstance(self.allow_original_topics, bool):
             raise TypeError("allow_original_topics must be boolean")
+        for name in ("allow_local_descriptions", "include_configuration_sources", "retain_results"):
+            if type(getattr(self, name)) is not bool:
+                raise TypeError(f"{name} must be boolean")
         if self.cursor is not None and (not isinstance(self.cursor, str) or not self.cursor.strip()):
             raise ValueError("cursor must be a non-empty string when provided")
         if isinstance(self.filters, Mapping):
@@ -191,6 +237,65 @@ class SearchRequest:
     @property
     def normalized_query(self) -> str:
         return self.query
+
+
+def available_record(record: Mapping[str, Any], *, public_only: bool = False) -> bool:
+    """Check explicit source restrictions before projection discards their fields."""
+    if (record.get("withdrawn", False) is not False or record.get("revoked", False) is not False
+            or record.get("reviewed", True) is not True or record.get("availability", "available") != "available"):
+        return False
+    if public_only and (record.get("display_allowed", True) is not True
+                        or record.get("publicly_releasable", True) is not True
+                        or record.get("visibility", "public") not in ("public", "public_only")
+                        or record.get("usage_restrictions") not in (None, "public", "public_only")):
+        return False
+    if "uses" not in record:
+        return True
+    uses = record["uses"]
+    return (isinstance(uses, (tuple, list)) and ("display" if public_only else "local") in uses
+            and (not public_only or record.get("reviewed") is True))
+
+
+def current_reader(reader: Any) -> bool:
+    if getattr(reader, "_closed", False):
+        return False
+    manifest = getattr(reader, "manifest", None)
+    if manifest is None:
+        return True
+    build = getattr(reader, "build_id", None)
+    return (isinstance(manifest, Mapping) and available_record(manifest, public_only=getattr(reader, "public_only", False))
+            and manifest.get("active_build_id", build) == build and manifest.get("build_id", build) == build)
+
+
+def current_record(reader: Any, row: Any, owner: str | None = None) -> bool:
+    """Validate raw reader rows and source declarations, including SQLite visibility bits."""
+    if not isinstance(row, Mapping):
+        return False
+    public = getattr(reader, "public_only", False) is True
+    build = getattr(reader, "build_id", None)
+    if public and type(row.get("publicly_releasable")) is int and row["publicly_releasable"] == 1:
+        row = {**row, "publicly_releasable": True}
+
+    def valid(record: Mapping[str, Any]) -> bool:
+        if public and record is not row and "usage_restrictions" in record:
+            legacy = getattr(reader, "legacy_public_source", None)
+            if callable(legacy) and legacy(record) is True:
+                record = {**record, "usage_restrictions": "public"}
+        return (
+            available_record(record, public_only=public)
+            and record.get("build_id", build) == build
+            and (owner is None or all(record.get(key) in (None, owner)
+                                      for key in ("entity_id", "member_id", "owner_entity_id")))
+        )
+
+    if not valid(row):
+        return False
+    for key in ("sources", "source_refs"):
+        refs = row.get(key)
+        if refs is not None and (not isinstance(refs, (tuple, list))
+                                 or not all(isinstance(ref, Mapping) and valid(ref) for ref in refs)):
+            return False
+    return True
 
 
 def shared_game_search(request: SearchRequest, reader: object) -> bool:

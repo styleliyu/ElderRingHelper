@@ -5,7 +5,9 @@ import { element as el } from "./dom";
 import { fetchDetail, readingPairTitle, readingSide, sameEdition, sameSide } from "./entry-detail/reading-pairs";
 import { internalGuideText } from "./entry-detail/source-links";
 import { displayEntryNames } from "./i18n";
-import { guideFact, hasModMechanics, modMechanicNote, modMechanicRows, ownsModMechanic, type MechanicPage } from "./mod-mechanics";
+import {
+  guideFact, hasModMechanics, mechanicNoteQuery, modMechanicNote, modMechanicRows, ownsModMechanic, type MechanicPage,
+} from "./mod-mechanics";
 import {
   extendMechanicIndex, matchesMechanicName, normalizedMechanicName, type MechanicIndex, type MechanicTitle,
 } from "./mod-mechanics-directory";
@@ -280,7 +282,8 @@ export function mechanicPair(
     side.request = request;
     side.evidence.textContent = "正在核对该版本的说明…";
     try {
-      const detail = await fetchDetail(library.api, library.book.id, id, request.signal, library.index.build);
+      const detail = await fetchDetail(library.api, library.book.id, id, request.signal, library.index.build,
+        mechanicNoteQuery(library.book.id));
       if (!active() || side.request !== request || !bound(side) || side.entry.value !== id) return;
       const choice = verifiedChoice(library.book, row, detail);
       if (choice) {

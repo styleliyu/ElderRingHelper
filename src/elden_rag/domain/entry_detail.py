@@ -99,6 +99,7 @@ DetailSectionKind: TypeAlias = Literal[
     "questline",
     "enemy",
     "mechanic",
+    "drops",
 ]
 
 

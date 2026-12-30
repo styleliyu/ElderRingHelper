@@ -190,7 +190,7 @@ def search_facets(
     if manual or configuration_filtered or shared and query.subcategories:
         base_entity_ids = base_entity_ids & strong_entity_ids
     visible = _member_query(query, shared=shared)
-    facets = catalog.facets_for_query(visible, base_entity_ids=base_entity_ids)
+    facets, matched_articles = catalog.facets_and_matches(visible, base_entity_ids=base_entity_ids)
     if not shared:
         # These counts describe the canonical +0 record. A different member,
         # affinity or upgrade can be the only row that satisfied the query.
@@ -219,8 +219,11 @@ def search_facets(
     result = {key: rows for key, rows in facets.items()
               if key not in {"weapon_types", "armor_slots", "effects", "subcategories"}}
     if base_entity_ids:
-        members = catalog.eligible_entity_ids(visible.model_copy(update={"query": "", "require_all_terms": False}))
-        counts = Counter(key for eid in base_entity_ids & members if (key := _title_category(catalog, eid)))
+        # A title is evidence only when its primary member was itself in scope.
+        # Reuse the already filtered articles instead of re-expanding the whole catalogue.
+        counts = Counter(
+            key for eid in base_entity_ids & matched_articles if (key := _title_category(catalog, eid))
+        )
         result["subcategories"] = [
             {"value": key, "label": ITEM_CATEGORY_LABELS[key.removeprefix("items.")], "count": count}
             for key, count in sorted(counts.items())

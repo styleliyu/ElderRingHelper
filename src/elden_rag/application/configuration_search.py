@@ -6,9 +6,10 @@ from dataclasses import dataclass, field
 from itertools import islice
 from typing import Any
 
+from elden_rag.application.search_public_stats import verified_configurations
 from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate, matches_selection
 from elden_rag.domain.weapon_scaling import ScalingUnavailable, requires_source_rows
-from elden_rag.retrieval.base import SearchRequest, allowed_stat_contexts, shared_game_search
+from elden_rag.retrieval.base import SearchRequest, allowed_stat_contexts, shared_game_search, validate_condition_limits
 from elden_rag.retrieval.conditions import conditions_conflict
 from elden_rag.retrieval.equipment_language import form_affinity
 from elden_rag.retrieval.fusion import FusedCandidate
@@ -116,9 +117,10 @@ class ConfigurationQuery:
 
     @classmethod
     def from_request(cls, request: SearchRequest, conditions: Mapping[str, Any]) -> ConfigurationQuery:
-        automatic = tuple(tuple(NumericPredicate(**atom) for atom in branch)
-                          for branch in conditions.get("branches", ()))
         alternatives = request.condition_branches
+        groups = conditions.get("branches", ())
+        validate_condition_limits(groups, alternatives, request.numeric_conditions)
+        automatic = tuple(tuple(NumericPredicate(**atom) for atom in branch) for branch in groups)
         branches = tuple(
             (*spoken, *chosen) for spoken in (automatic or ((),)) for chosen in (alternatives or ((),))
         ) if automatic or alternatives else ()
@@ -236,6 +238,19 @@ class ConfigurationMatches:
             matches = {}
         else:
             matches = structured.matching_configurations(request, query.branches)
+            if getattr(repository, "public_only", False) and not getattr(repository, "is_mod_guide", False):
+                if (request.filters._named_shared_weight and request.stat_context == "shared" and not query.manual
+                        and not query.selected and query.automatic and all(
+                            branch and all(atom.field == "weight" for atom in branch) for branch in query.automatic
+                        ) and (getattr(repository, "manifest", None) or {}).get("public_only") is not True):
+                    # A redacted named-weight intersection has its own live,
+                    # owner-bound weight + theme proof. It authorizes no other field.
+                    matches = {
+                        eid: tuple({**row, "values": {"weight": row["values"]["weight"]}} for row in rows)
+                        for eid, rows in matches.items() if structured.matching_theme_facts(request, eid)
+                    }
+                else:
+                    matches = verified_configurations(repository, matches)
         unknown = [i for i, branch in enumerate(query.branches) if all(p.operator == "not_gt" for p in branch)]
         if unknown and not query.manual and not query.selected:
             recorded = structured.repository.entity_ids_with_stats(query.contexts)

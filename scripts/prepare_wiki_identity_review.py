@@ -27,8 +27,10 @@ from elden_rag.evaluation.wiki_inventory import ROOT
 
 if __package__:
     from . import audit_wiki_identity as audit
+    from ._private_output import staged_output
 else:
     import audit_wiki_identity as audit
+    from _private_output import staged_output
 
 
 BASE, MOD = audit.BASE, "the-hollow-throne"
@@ -257,10 +259,15 @@ def prepare(
         stores, articles, rows, previous=read_object(inputs["previous"]) if previous else None,
         withdraw=withdraw, bindings=bindings, sources={f"{key}_sha256": value for key, value in pins.items()},
     )
-    if any(audit._sha(path) != pins[key] for key, path in inputs.items()):
-        raise ValueError("changed inputs")
+
+    def verify() -> None:
+        if any(audit._sha(path) != pins[key] for key, path in inputs.items()):
+            raise ValueError("changed inputs")
+        _private(output, new=True)
+
     output.parent.mkdir(parents=True, exist_ok=True)
-    write_new(output, result)
+    with staged_output(output, verify=verify) as candidate:
+        write_new(candidate, result)
     return dict(result["summary"], queue_sha256=audit._sha(output))
 
 

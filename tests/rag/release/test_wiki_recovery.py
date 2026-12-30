@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 from base64 import b64encode
-from contextlib import closing, contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import sqlite3
+from threading import Barrier
+from types import SimpleNamespace
 from typing import Iterator
+import weakref
 
 from fastapi.testclient import TestClient
 import numpy as np
@@ -224,7 +228,7 @@ def releases(tmp_path_factory: pytest.TempPathFactory) -> tuple[ReleaseFixture, 
 @contextmanager
 def _mount(active: ReleaseFixture, *, withdrawn: frozenset[str] = frozenset(),
            resources: ReleaseFixture | None = None, gallery: ReleaseFixture | None = None,
-           registry: Path | None = None) -> Iterator[TestClient]:
+           registry: Path | None = None, optional: frozenset[str] = frozenset()) -> Iterator[TestClient]:
     pack = resources or active
     root = active.root
     with pytest.MonkeyPatch.context() as env:
@@ -252,7 +256,7 @@ def _mount(active: ReleaseFixture, *, withdrawn: frozenset[str] = frozenset(),
                     service, output_root=root / BASE / "rag", detail_output_root=root / BASE / "detail",
                     config_path=root / BASE / "local-full.toml", project_root=root, mcp_enabled=False,
                     ui_enabled=True, ui_default_entry=True, ui_dist=root / "dist",
-                    datasets_config_path=registry or root / "registry.json", optional_datasets=frozenset(),
+                    datasets_config_path=registry or root / "registry.json", optional_datasets=optional,
                 )
                 with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 43121)) as client:
                     yield client
@@ -364,7 +368,8 @@ def _public_pages(client: TestClient, release: ReleaseFixture, images: bool) -> 
     assert "/media/entry-images/" not in sitemap.text and "private-synthetic" not in sitemap.text
 
 
-def _positions(client: TestClient, release: ReleaseFixture, caps: dict, enabled: bool) -> None:
+def _positions(client: TestClient, release: ReleaseFixture, caps: dict, enabled: bool,
+               *, child_mounted: bool = True) -> None:
     assert caps["map_routes"] and caps["map_markers"] is enabled
     params = {"entity_id": SWORD, "route_id": release.route}
     route = client.get(ROUTES, params=params)
@@ -382,7 +387,11 @@ def _positions(client: TestClient, release: ReleaseFixture, caps: dict, enabled:
         assert (marker["entity_id"], marker["route_id"], marker["x"], marker["y"]) == (SWORD, release.route, 7.5, 2)
     else:
         assert points.json()["availability"] == "no_data" and points.json()["sheets"] == []
-    assert client.get(PREFIX + MARKERS).json()["sheets"] == []
+    child = client.get(PREFIX + MARKERS)
+    if child_mounted:
+        assert child.status_code == 200 and child.json()["sheets"] == []
+    else:
+        assert child.status_code == 404 and "sheets" not in child.json()
 
 
 ALL = frozenset({"images", "gallery", "points", "comparison"})
@@ -483,3 +492,216 @@ def test_warm_marker_reader_honours_revocation_and_rejects_forwarded_requests(re
             patch.setenv(ENV[2], str(revoked))
             patch.setenv(ENV[3], _digest(revoked))
             _check(client, candidate, ALL - {"points"})
+
+
+@pytest.fixture
+def opened_databases(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[sqlite3.Connection]]:
+    """Keep real connections alive so GC cannot make a missing close() look successful."""
+    connect = sqlite3.connect
+    opened: list[sqlite3.Connection] = []
+
+    def track(*args, **kwargs) -> sqlite3.Connection:
+        db = connect(*args, **kwargs)
+        opened.append(db)
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", track)
+    try:
+        yield opened
+    finally:
+        for db in opened:
+            db.close()
+
+
+def _assert_closed(databases: list[sqlite3.Connection]) -> None:
+    assert databases
+    for db in databases:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            db.execute("SELECT 1")
+
+
+@pytest.mark.parametrize("when", ["publishing", "before_start", "serving"])
+@pytest.mark.parametrize("withdraw", ["registration", "reader", "comparison"])
+def test_withdrawing_a_mount_does_not_transfer_resource_ownership(
+    releases, opened_databases, monkeypatch, when, withdraw,
+):
+    from elden_rag.interfaces import seo_urls
+
+    factory = create_app
+    publish = seo_urls.mounted_catalogs
+    calls = []
+    changed = []
+    borrowed = SimpleNamespace(close=lambda: calls.append("borrowed"))
+
+    def change(root):
+        changed.append(when)
+        child = root.state.dataset_apps[MOD]
+        if withdraw == "registration":
+            del root.state.dataset_apps[MOD]
+            if when != "serving":
+                child.state.mcp_http_enabled = True
+                child.state.mcp_server = SimpleNamespace(session_manager=SimpleNamespace(
+                    run=lambda: pytest.fail("started a withdrawn child's session"),
+                ))
+        elif withdraw == "reader":
+            child.state.search_service = borrowed
+        else:
+            assert root.state.comparison_store is not None
+            root.state.comparison_store = borrowed
+
+    def inject(*args, **kwargs):
+        root = factory(*args, **kwargs)
+        if when == "before_start":
+            change(root)
+        return root
+
+    def withdraw_during_publication(root):
+        result = publish(root)
+        if when == "publishing" and not changed and MOD in root.state.dataset_apps:
+            change(root)
+        return result
+
+    monkeypatch.setattr(seo_urls, "mounted_catalogs", withdraw_during_publication)
+    monkeypatch.setitem(globals(), "create_app", inject)
+    with _mount(releases[0]) as client:
+        if when == "serving":
+            assert client.get("/v1/health").status_code == 200
+            change(client.app)
+    assert changed == [when]
+    assert calls == []
+    _assert_closed(opened_databases)
+
+
+@pytest.mark.parametrize("fail_cleanup", [False, True])
+def test_child_startup_failure_releases_all_prepared_siblings(
+    tmp_path, opened_databases, monkeypatch, fail_cleanup,
+):
+    release = _release(tmp_path / "siblings", "new")
+    root = release.root
+    registry = json.loads((root / "registry.json").read_bytes())
+    for sibling in ("wave", "reef"):
+        pub, rag, detail = _databases(root, sibling, "new", release.base.identity)
+        extra = {k: v.replace(MOD, sibling) if isinstance(v, str) else v
+                 for k, v in registry["datasets"][0].items()}
+        extra.update(label=sibling, publication=pub.model_dump(mode="json"),
+                     rag_build_id=rag, detail_build_id=detail)
+        registry["datasets"].append(extra)
+    path = _write(root / "siblings.json", registry)
+    closed = []
+
+    @asynccontextmanager
+    async def broken_session():
+        raise OSError("cannot start first session")
+        yield
+
+    def intercept(*args, **kwargs):
+        app = create_app_original(*args, **kwargs)
+        children = app.state.dataset_apps
+        assert list(children) == [MOD, "wave", "reef"]
+        children[MOD].state.mcp_http_enabled = True
+        children[MOD].state.mcp_server = SimpleNamespace(session_manager=SimpleNamespace(run=broken_session))
+        for key, child in children.items():
+            service = child.state.search_service
+
+            def close(name=key, original=service.close):
+                closed.append(name)
+                original()
+                if fail_cleanup and name == "reef":
+                    raise RuntimeError("failed sibling cleanup")
+
+            monkeypatch.setattr(service, "close", close)
+        return app
+
+    create_app_original = create_app
+    monkeypatch.setitem(globals(), "create_app", intercept)
+    start = len(opened_databases)
+    with pytest.raises(OSError, match="cannot start first session") as error:
+        with _mount(release, registry=path, withdrawn=frozenset({"comparison", "images"})):
+            pytest.fail("startup succeeded")
+    assert sorted(closed) == sorted([MOD, "wave", "reef"])
+    _assert_closed(opened_databases[start:])
+    if fail_cleanup:
+        assert isinstance(error.value.__cause__, RuntimeError)
+
+
+def test_failed_child_mount_then_restricted_rollback_and_recovery(releases, tmp_path, opened_databases):
+    previous, candidate = releases
+    registry = json.loads((candidate.root / "registry.json").read_bytes())
+    child, = registry["datasets"]
+    for key in ("config_path", "project_root", "data_root", "rag_root", "detail_root", "feedback_root",
+                "hybrid_config_path", "vector_manifest_path", "runtime_manifest_path"):
+        child[key] = str(candidate.root / child[key])
+    # Fail after the child has already opened both repositories.
+    child["detail_build_id"] = "p5-wrong-version"
+    broken = _write(tmp_path / "invalid-child.json", registry)
+    with pytest.raises(ValueError, match="dataset detail build does not match registration"):
+        with _mount(candidate, registry=broken):
+            pytest.fail("the required child cannot be dropped silently")
+    assert len(opened_databases) >= 4
+    _assert_closed(opened_databases)
+
+    with _mount(candidate, registry=broken, optional=frozenset({MOD})) as client:
+        picker = client.get(PICKER)
+        base, missing = picker.json()["datasets"]
+        assert base["available"] and not base["capabilities"].get("dataset_comparison")
+        assert missing["id"] == MOD and not missing["available"] and "catalog_summary" not in missing
+        assert not any(missing["capabilities"].get(key) for key in ("detail", "catalog", "dataset_comparison"))
+        assert not any(token in picker.text for token in ("p5-wrong-version", "ValueError", "invalid-child"))
+        assert [row["id"] for row in client.get("/v1/datasets").json()["datasets"]] == [BASE]
+        assert client.get(PREFIX + f"/v1/entries/{SWORD}/detail").status_code == 404
+        assert client.get(PAIR, params={"entity_id": SWORD}).status_code == 503
+        _media(client, candidate, base["capabilities"], True, True)
+        _positions(client, candidate, base["capabilities"], True, child_mounted=False)
+    _assert_closed(opened_databases)
+
+    # The old package contains media and comparisons, but new withdrawals still apply.
+    withdrawn = frozenset({"comparison", "images"})
+    with _mount(previous, withdrawn=withdrawn) as client:
+        _check(client, previous, ALL - withdrawn)
+        assert client.get(candidate.media_path).status_code == 404
+    _assert_closed(opened_databases)
+    with _mount(candidate) as client:
+        _check(client, candidate, ALL)
+    _assert_closed(opened_databases)
+
+
+def test_concurrent_local_and_forwarded_reads_release_resources_after_interruption(releases, opened_databases):
+    _, candidate = releases
+    gate = Barrier(2, timeout=10)
+    forwarded = {"X-Forwarded-For": "127.0.0.1"}
+
+    def read_pair(public: bool) -> None:
+        headers = forwarded if public else {}
+        gate.wait()
+        picker = client.get(PICKER, headers=headers)
+        assert picker.status_code == 200 and picker.headers["cache-control"] == "private, no-store"
+        base, mod = picker.json()["datasets"]
+        assert (base["id"], mod["id"]) == (BASE, MOD)
+        assert base["capabilities"]["map_markers"] is not public
+        assert base["capabilities"]["map_routes"] is not public
+        gate.wait()
+        response = client.get(MARKERS, params={"entity_id": SWORD}, headers=headers)
+        assert response.status_code == 200
+        assert bool(response.json()["sheets"]) is not public
+        assert response.headers["cache-control"] == "private, no-store"
+
+    with pytest.raises(RuntimeError, match="synthetic interruption"):
+        with _mount(candidate) as client:
+            app = client.app
+            vectors = [weakref.ref(app.state.icon_search.vectors),
+                       weakref.ref(app.state.icon_search.visual.store.vectors)]
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                for order in ((False, True), (True, False)):
+                    list(pool.map(read_pair, order))
+            assert all(ref() is not None for ref in vectors)
+            _media(client, candidate, client.get(PICKER).json()["datasets"][0]["capabilities"], True, True)
+            raise RuntimeError("synthetic interruption")
+    _assert_closed(opened_databases)
+    # Keep both applications alive across these checks, without forcing a GC cycle.
+    for active in (app, app.state.dataset_apps[MOD]):
+        assert active.state.icon_search is active.state.visual_search is None
+        assert not active.state.indexed_icon_sources
+    assert all(ref() is None for ref in vectors)
+    with _mount(candidate, withdrawn=ALL) as restarted:
+        _check(restarted, candidate, frozenset())
+    _assert_closed(opened_databases)

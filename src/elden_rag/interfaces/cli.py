@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 from pathlib import Path
 import sys
-from typing import Sequence
+from typing import TYPE_CHECKING, Sequence
 
 from elden_rag import __version__
 from elden_rag.answering.runtime import AnswerRuntime
@@ -21,6 +22,9 @@ from elden_rag.domain.answer import AnswerRequest, EvidenceBundle, SearchRequest
 from elden_rag.retrieval import SearchRequest, StructuredFilters
 from elden_rag.retrieval.pagination import CursorError, CursorMismatch
 from elden_rag.storage.repository import RepositoryVersionError
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
 
 
 def _load_p24_samples(path: Path) -> list[dict[str, object]]:
@@ -55,6 +59,24 @@ def _load_json_object(path: Path) -> dict[str, object]:
     if not isinstance(value, dict):
         raise ValueError("answer input file must contain a JSON object")
     return dict(value)
+
+
+def _bind_default_search_dataset(service: SearchService, args: argparse.Namespace) -> None:
+    """Use the root API's dataset for cursors from the same default local index."""
+    if getattr(service, "serving_dataset_id", None) is not None:
+        return
+    reader = getattr(service, "repository", None)
+    if (reader is None or getattr(reader, "public_only", False)
+            or getattr(reader, "_overlay_mode", False) or getattr(reader, "is_mod_guide", False)):
+        return
+    root = (args.project_root / "artifacts" / "rag").resolve()
+    if (args.output_root.resolve() != root
+            or getattr(reader, "manifest_path", None) != root / "current-manifest.json"):
+        return
+    manifest = reader.manifest
+    if (manifest.get("dataset_id", "eldenring") == "eldenring"
+            and manifest.get("active_build_id") == reader.build_id == manifest.get("build_id", reader.build_id)):
+        service.serving_dataset_id = "eldenring"
 
 
 def _answer_request_from_args(args: argparse.Namespace) -> AnswerRequest:
@@ -732,6 +754,20 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_stdio_parser.add_argument("--config", type=Path, default=None)
     mcp_stdio_parser.add_argument("--project-root", type=Path, default=Path.cwd())
     return parser
+
+
+async def _serve_stdio(app: FastAPI) -> int:
+    # The HTTP transport is disabled, but the application still owns its
+    # catalogue, child databases, comparison store and search readers.
+    async with app.router.lifespan_context(app):
+        if not app.state.mcp_stdio_enabled or app.state.mcp_server is None:
+            print("mcp stdio error: stdio transport is disabled", file=sys.stderr)
+            return 2
+        if app.state.search_service is None:
+            print("mcp stdio error: search index is not ready", file=sys.stderr)
+            return 2
+        await app.state.mcp_server.run_stdio_async()
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1464,6 +1500,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(report, ensure_ascii=False, sort_keys=True))
         return 0
 
+    if args.command in {"answer", "entity", "search"}:
+        from elden_rag.interfaces.entry_access import active_facade_read
+
     if args.command == "answer":
         try:
             request = _answer_request_from_args(args)
@@ -1473,14 +1512,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 config_path=args.config,
                 project_root=args.project_root,
             ) as service:
+                _bind_default_search_dataset(service, args)
                 runtime = AnswerRuntime.from_config(service, runtime_config)
                 facade = KnowledgeFacade(service, answer_runtime=runtime)
-                response = facade.answer(
-                    request,
-                    timeout_seconds=args.timeout_seconds,
-                    max_retries=args.max_retries,
-                    retry_backoff_seconds=args.retry_backoff_seconds,
-                )
+                with active_facade_read(facade):
+                    response = facade.answer(
+                        request,
+                        timeout_seconds=args.timeout_seconds,
+                        max_retries=args.max_retries,
+                        retry_backoff_seconds=args.retry_backoff_seconds,
+                    )
+                    output = response.model_dump_json()
         except KnowledgeFacadeError as exc:
             if exc.code is FacadeErrorCode.CURSOR_MISMATCH:
                 print(f"answer cursor mismatch: {exc.message}", file=sys.stderr)
@@ -1500,7 +1542,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ) as exc:
             print(f"answer error: {exc}", file=sys.stderr)
             return 2
-        print(response.model_dump_json())
+        print(output)
         return 0
 
     if args.command == "audit-public-fixtures":
@@ -1579,7 +1621,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 config_path=args.config,
                 project_root=args.project_root,
             ) as service:
-                response = KnowledgeFacade(service).get_legacy_entity(args.entity_id)
+                facade = KnowledgeFacade(service)
+                with active_facade_read(facade):
+                    output = facade.get_legacy_entity(args.entity_id).model_dump_json()
         except KnowledgeFacadeError as exc:
             if exc.code is FacadeErrorCode.CURSOR_MISMATCH:
                 print(f"entity cursor mismatch: {exc.message}", file=sys.stderr)
@@ -1595,7 +1639,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ) as exc:
             print(f"entity error: {exc}", file=sys.stderr)
             return 2
-        print(response.model_dump_json())
+        print(output)
         return 0
 
     if args.command == "search":
@@ -1622,7 +1666,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 config_path=args.config,
                 project_root=args.project_root,
             ) as service:
-                response = KnowledgeFacade(service).search(request)
+                _bind_default_search_dataset(service, args)
+                facade = KnowledgeFacade(service)
+                with active_facade_read(facade):
+                    output = facade.search(request).model_dump_json()
         except KnowledgeFacadeError as exc:
             if exc.code is FacadeErrorCode.CURSOR_MISMATCH:
                 print(f"cursor mismatch: {exc.message}", file=sys.stderr)
@@ -1642,7 +1689,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ) as exc:
             print(f"search error: {exc}", file=sys.stderr)
             return 2
-        print(response.model_dump_json())
+        print(output)
         return 0
 
     if args.command == "serve":
@@ -1665,34 +1712,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "mcp-stdio":
-        app = None
         try:
             from elden_rag.interfaces.api import create_app
-            from elden_rag.interfaces.mcp import run_mcp_stdio
 
-            # The stdio process owns only this service instance.  HTTP is
-            # intentionally not constructed, so no ASGI session manager or
-            # listener can be left behind in the subprocess.
             app = create_app(
                 output_root=args.output_root,
                 config_path=args.config,
                 project_root=args.project_root,
                 mcp_http_enabled=False,
             )
-            if not app.state.mcp_stdio_enabled or app.state.mcp_server is None:
-                print("mcp stdio error: stdio transport is disabled", file=sys.stderr)
-                return 2
-            if app.state.search_service is None:
-                print("mcp stdio error: search index is not ready", file=sys.stderr)
-                return 2
-            run_mcp_stdio(app.state.mcp_server)
+            return asyncio.run(_serve_stdio(app))
         except (ConfigurationError, ValueError, OSError, RuntimeError) as exc:
             print(f"mcp stdio error: {exc}", file=sys.stderr)
             return 2
-        finally:
-            if app is not None and app.state.search_service is not None:
-                app.state.search_service.close()
-        return 0
 
     try:
         config = load_config(args.file)

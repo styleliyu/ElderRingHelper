@@ -1,26 +1,34 @@
 """Intrinsic elemental attack on visible, standalone vanilla weapons at a chosen reinforcement level."""
 from __future__ import annotations
 
-from collections import Counter
+from collections import defaultdict
 from collections.abc import Mapping
-import re
+from concurrent.futures import Future
+from dataclasses import dataclass, field
+import math
+from threading import Lock
+from types import MappingProxyType
 from typing import Literal, get_args
+from weakref import WeakKeyDictionary
 
 from pydantic import Field, StrictFloat, StrictInt
 
 from elden_rag.application.catalog import CatalogService
-from elden_rag.application.weapon_effects import UnknownWeaponEntry, _can_read, _local_text, _visible
+from elden_rag.application.weapon_effects import (
+    UnknownWeaponEntry, _can_read, _local_text, _standalone as _standalone, _standalone_weapons, _WEAPON_ID,
+)
 from elden_rag.application.weapon_matrix import _number
 from elden_rag.domain.p0 import StrictModel
+from elden_rag.storage import weapon_effects
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
-from elden_rag.storage.map_routes import _local_record
-from elden_rag.storage.weapon_effects import _REVISIONS
-from elden_rag.storage.weapon_matrix import AFFINITIES, MatrixPoint, MatrixSources, read_matrix_sources, vanilla_matrix_version
+from elden_rag.storage.weapon_effects import weapon_source_stamp
+from elden_rag.storage.weapon_matrix import (
+    AFFINITIES, WeaponAttackRows, iter_weapon_attacks,
+)
 
 ElementField = Literal["magic", "fire", "lightning", "holy"]
 ElementLevel = StrictInt | Literal["max"]
 _ATTRIBUTES = ("strength", "dexterity", "intelligence", "faith", "arcane")
-_WEAPON_ID = r"^er:weapon:[1-9][0-9]{0,9}$"
 
 
 class ElementalWeapon(StrictModel):
@@ -43,111 +51,171 @@ class ElementalWeapons(StrictModel):
     items: tuple[ElementalWeapon, ...]
 
 
-def _standalone(catalog: CatalogService, member: str) -> bool:
-    return (isinstance(member, str) and re.fullmatch(_WEAPON_ID, member) is not None
-            and catalog.member_ids.get(member) == (member,) and _visible(catalog, member, "weapon"))
+@dataclass(frozen=True, slots=True)
+class _Hit:
+    member: str
+    affinity: str
+    level: int
+    attack: int | float
+    requirements: tuple[int, ...] | None
+    weight: float | None
+    weapon_type: int | None
 
 
-def _attack(point: MatrixPoint, member: str, field: ElementField) -> int | float | None:
-    row = point.values
-    if (point.member_id != member or point.state != "recorded" or point.affinity not in AFFINITIES
-            or type(point.level) is not int or not 0 <= point.level <= 25 or not _local_record(row)
-            or row.get("unknown", False) is not False or row.get("entity_id", member) != member
-            or row.get("affinity") != point.affinity or row.get("upgrade_level") != point.level
-            or row.get("member_id", member) != member or row.get("equipment_type", "weapon") != "weapon"
-            or row.get("detail_kind", "weapon") != "weapon" or row.get("context", "shared") != "shared"
-            or not point.sources or any(_REVISIONS.get(table) != revision for table, _, revision in point.sources)):
-        return None
-    omitted = row.get("not_applicable_fields", ())
-    if (not isinstance(omitted, (list, tuple)) or not all(isinstance(key, str) for key in omitted)
-            or {"affinity", "upgrade_level", "attack_power", f"attack_power.{field}"}.intersection(omitted)):
-        return None
-    attacks = row.get("attack_power")
-    value = attacks.get(field) if isinstance(attacks, Mapping) else None
-    return value if _number(value) is not None else None
+_Index = Mapping[tuple[ElementField, ElementLevel], tuple[_Hit, ...]]
+_FIELDS = get_args(ElementField)
+_ATTACK_FIELDS = tuple((key, f"attack_power.{key}") for key in _FIELDS)
+_REQUIRED_FIELDS = tuple((key, f"requirements.{key}") for key in _ATTRIBUTES)
 
 
-def _requirements(point: MatrixPoint) -> dict[str, int] | None:
-    row = point.values
+@dataclass(slots=True)
+class _Slot:
+    key: tuple
+    projection: Future[_Index] = field(default_factory=Future)
+
+
+# The value contains only immutable numbers and IDs. In particular it must not
+# own the repository, the catalogue, names, responses, or their mutable dicts.
+_SLOTS: WeakKeyDictionary[DetailReadOnlyRepository, _Slot] = WeakKeyDictionary()
+_ENTITY_LOCKS: WeakKeyDictionary[DetailReadOnlyRepository, Lock] = WeakKeyDictionary()
+_SLOTS_LOCK = Lock()
+
+
+def _requirements(row: Mapping) -> tuple[int, ...] | None:
     omitted = row.get("not_applicable_fields", ())
     values = row.get("requirements")
     if "requirements" in omitted or not isinstance(values, Mapping):
         return None
-    result: dict[str, int] = {}
-    for key in _ATTRIBUTES:
-        value = _number(values.get(key))
-        if (f"requirements.{key}" in omitted or value is None or not value.is_integer()
-                or value > 99):
+    result = []
+    for key, path in _REQUIRED_FIELDS:
+        value = values.get(key)
+        if (path in omitted or type(value) not in (int, float) or not 0 <= value <= 99
+                or (type(value) is float and not value.is_integer())):
             return None
-        result[key] = int(value)
-    return result
+        result.append(int(value))
+    return tuple(result)
 
 
-def _maximum(matrix: MatrixSources, member: str, field: ElementField) -> int | None:
-    if matrix.partial or not matrix.points:
-        return None
-    # A missing tier must never turn the last available row into a fully upgraded weapon.
-    tracks: dict[str, set[int]] = {}
-    for point in matrix.points:
-        if _attack(point, member, field) is None:
-            return None
-        levels = tracks.setdefault(point.affinity, set())
-        if point.level in levels:
-            return None
-        levels.add(point.level)
-    top = max(tracks.get("standard", ()), default=-1)
-    if top not in (10, 25) or any(levels != set(range(top + 1)) for levels in tracks.values()):
-        return None
-    return top
+def _index_member(
+    index: dict[tuple[ElementField, ElementLevel], list[_Hit]], matrix: WeaponAttackRows,
+) -> bool:
+    # The storage reader already verified every coordinate, owner, context,
+    # permission and reinforcement series. Missing measurements invalidate max
+    # for just that element, including when the missing row would not be a hit.
+    complete = set(_FIELDS)
+    maxima = []
+    reusable = matrix.reusable and matrix.weapon_type is not None
+    for row in matrix.rows:
+        omitted = row.get("not_applicable_fields", ())
+        attacks = row.get("attack_power")
+        if not isinstance(attacks, Mapping) or "attack_power" in omitted:
+            complete.clear()
+            continue
+        for element, path in _ATTACK_FIELDS:
+            value = attacks.get(element)
+            valid = value >= 0 and math.isfinite(value) if type(value) is float else _number(value) is not None
+            if not valid or path in omitted:
+                complete.discard(element)
+                continue
+            if value == 0:
+                continue
+            weight = None if "weight" in omitted else _number(row.get("weight"))
+            requirements = _requirements(row)
+            reusable &= weight is not None and requirements is not None
+            hit = _Hit(matrix.member, row["affinity"], row["upgrade_level"], value, requirements, weight,
+                       matrix.weapon_type)
+            index[element, hit.level].append(hit)
+            if hit.level == matrix.maximum:
+                maxima.append((element, hit))
+    for element, hit in maxima:
+        if element in complete:
+            index[element, "max"].append(hit)
+    return reusable and len(complete) == len(_FIELDS)
+
+
+def _build_index(repository: DetailReadOnlyRepository, members: tuple[str, ...]) -> tuple[_Index, bool]:
+    index: dict[tuple[ElementField, ElementLevel], list[_Hit]] = defaultdict(list)
+    covered = set()
+    for matrix in iter_weapon_attacks(repository, members, weapon_effects._REVISIONS):
+        if _index_member(index, matrix):
+            covered.add(matrix.member)
+    projection = MappingProxyType({key: tuple(hits) for key, hits in index.items()})
+    return projection, bool(members) and len(covered) == len(members)
+
+
+def _projection(repository: DetailReadOnlyRepository, members: tuple[str, ...], stamp: tuple) -> _Index:
+    # Share a single in-flight pass even for incomplete evidence. Only a
+    # complete, unchanged pass can survive for the next request.
+    key = stamp, members
+    with _SLOTS_LOCK:
+        slot = _SLOTS.get(repository)
+        if slot is None or slot.key != key:
+            slot = _SLOTS[repository] = _Slot(key)
+            owner = True
+        else:
+            owner = False
+    if owner:
+        keep = False
+        try:
+            index, complete = _build_index(repository, members)
+            if weapon_source_stamp(repository) != stamp:
+                raise RuntimeError("weapon source changed during read")
+            slot.projection.set_result(index)
+            keep = complete
+        except BaseException as exc:
+            slot.projection.set_exception(exc)
+            raise
+        finally:
+            if not keep:
+                with _SLOTS_LOCK:
+                    if _SLOTS.get(repository) is slot:
+                        del _SLOTS[repository]
+    index = slot.projection.result()
+    if weapon_source_stamp(repository) != stamp:
+        raise RuntimeError("weapon source changed while waiting")
+    return index
 
 
 def read_elemental_weapons(
     catalog: CatalogService, repository: DetailReadOnlyRepository, *,
     dataset_id: str, field: ElementField, permitted: bool, level: ElementLevel = 0,
 ) -> ElementalWeapons:
-    if (permitted is not True or not _can_read(catalog, repository, dataset_id, permitted)
+    if (not _can_read(catalog, repository, dataset_id, permitted)
             or (level != "max" and (type(level) is not int or not 0 <= level <= 25))
-            or vanilla_matrix_version(repository) != "1.17.1" or field not in get_args(ElementField)):
+            or field not in _FIELDS):
         raise UnknownWeaponEntry
+    stamp = weapon_source_stamp(repository)
     build = repository.build_id
-    members = tuple(key for key in catalog.article_types if _standalone(catalog, key))
-    entities = repository.get_entities_many(members)
-    types = repository.shared_weapon_types(members, "1.17.1")
-    items: list[ElementalWeapon] = []
-    for member in members:
+    members = _standalone_weapons(catalog)
+    # Vanilla readers share one SQLite connection. Interleaving fetchall()
+    # across four callers costs more than four serial, freshly authorised reads.
+    with _SLOTS_LOCK:
+        read_lock = _ENTITY_LOCKS.setdefault(repository, Lock())
+    with read_lock:
+        entities = repository.get_entities_many(members)
+
+    def approved_name(member: str) -> str | None:
         entity = entities.get(member)
         if (not entity or not _local_text(entity, member, "weapon", build)
-                or entity.get("availability", "available") not in ("available", "partial")
-                or entity.get("unknown", False) is not False
-                or entity.get("subcategory") in ("arrow", "bolt", "ammo", "shield")
                 or entity.get("name_zh") != catalog.article_names.get(member)):
-            continue
-        # The matrix detects conflicting axes within one article. Different
-        # weapons may legitimately have the same affinity and level.
-        matrix = read_matrix_sources(repository, (member,))
-        if matrix is None or matrix.game_version != "1.17.1":
-            continue
-        selected = _maximum(matrix, member, field) if level == "max" else level
-        if selected is None:
-            continue
-        counts = Counter(point.affinity for point in matrix.points if point.level == selected)
-        for point in matrix.points:
-            if point.level != selected or counts[point.affinity] != 1:
-                continue
-            attack = _attack(point, member, field)
-            if attack is not None and attack > 0:
-                weight = None if "weight" in point.values.get("not_applicable_fields", ()) else _number(
-                    point.values.get("weight")
-                )
-                items.append(ElementalWeapon(
-                    entity_id=member, name_zh=entity["name_zh"], affinity=point.affinity, attack=attack,
-                    upgrade_level=selected, requirements=_requirements(point),
-                    weight=weight, weapon_type=types.get(member),
-                ))
+            return None
+        return entity["name_zh"]
 
-    if (catalog.build_id != build or catalog.repository is not repository or repository.build_id != build
-            or any(not _standalone(catalog, item.entity_id) or catalog.article_names[item.entity_id] != item.name_zh
-                   for item in items)):
-        raise RuntimeError("weapon catalogue changed")
+    names = {member: name for member in members if (name := approved_name(member)) is not None}
+    index = _projection(repository, tuple(names), stamp)
+    items = [
+        ElementalWeapon(
+            entity_id=hit.member, name_zh=names[hit.member], affinity=hit.affinity, attack=hit.attack,
+            upgrade_level=hit.level, weight=hit.weight, weapon_type=hit.weapon_type,
+            requirements=dict(zip(_ATTRIBUTES, hit.requirements, strict=True)) if hit.requirements is not None else None,
+        )
+        for hit in index.get((field, level), ())
+    ]
     items.sort(key=lambda item: (-item.attack, item.entity_id, AFFINITIES.index(item.affinity)))
-    return ElementalWeapons(build_id=build, field=field, level=level, items=tuple(items))
+    result = ElementalWeapons(build_id=build, field=field, level=level, items=tuple(items))
+    if (catalog.build_id != build or catalog.repository is not repository or repository.build_id != build
+            or getattr(catalog, "_closed", False) or _standalone_weapons(catalog) != members
+            or any(approved_name(member) != names.get(member) for member in members)
+            or weapon_source_stamp(repository) != stamp):
+        raise RuntimeError("weapon catalogue changed")
+    return result

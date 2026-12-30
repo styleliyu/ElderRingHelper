@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import runpy
 from types import SimpleNamespace
@@ -16,6 +17,12 @@ from elden_rag.storage.entry_images import EntryImageStore
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = runpy.run_path(str(ROOT / "scripts/prepare_entry_images.py"))
 VERSION = "ei-1234567890abcdef"
+
+
+def _current_rag_root() -> Path:
+    """Use the explicit vanilla rag/detail pair when testing a separate worktree."""
+    root = os.environ.get("ELDEN_RAG_MAP_TEST_ROOT")
+    return Path(root) / "rag" if root else ROOT / "artifacts/rag"
 
 
 def image_release(root: Path, build_id: str, entity_id: str = "er:weapon:9060000") -> dict:
@@ -132,7 +139,7 @@ def test_dataset_images_are_scoped_and_do_not_share_root_routes(tmp_path):
 
 
 def test_api_uses_same_binding_across_queries_catalog_and_detail(tmp_path):
-    with ReadOnlyRepository.open_current(ROOT / "artifacts/rag") as repository:
+    with ReadOnlyRepository.open_current(_current_rag_root()) as repository:
         expected = image_release(tmp_path, repository.build_id)
         active = SearchService(repository)
         with TestClient(create_app(active, entry_images_root=tmp_path, mcp_enabled=False, detail_enabled=True)) as client:
@@ -180,6 +187,50 @@ def test_public_image_requires_at_least_one_still_listed_owner(tmp_path, monkeyp
                 assert retained.status_code == 200 and "no-store" in retained.headers["cache-control"]
 
 
+def test_withdrawn_manifest_blocks_bound_media_until_a_verified_remount(tmp_path, monkeypatch):
+    monkeypatch.delenv("ELDEN_RAG_PUBLIC_BASE_URL", raising=False)
+    with ReadOnlyRepository.open_manifest(ROOT / "tests/fixtures/synthetic_release/release-manifest.json") as repo:
+        eid = next(repo.iter_entities())["entity_id"]
+        image = image_release(tmp_path, repo.build_id, eid)
+        app = create_app(SearchService(repo), entry_images_root=tmp_path, mcp_enabled=False)
+        with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 3210)) as client:
+            url = image["thumbnail"]["url"]
+            assert client.get(url).status_code == 200
+            path = tmp_path / "manifest.json"
+            raw = path.read_bytes()
+            path.unlink()
+            assert client.get(url).status_code == 404
+            path.write_bytes(raw + b" ")
+            assert client.get(url).status_code == 404
+            restored = EntryImageStore(tmp_path, rag_build_id=repo.build_id)
+            assert restored.file(VERSION, "thumb", "10000.webp") is not None
+
+
+@pytest.mark.parametrize("fault", ["removed", "directory", "empty", "replaced"])
+def test_serving_withdrawn_file_returns_not_found_without_breaking_other_assets(tmp_path, monkeypatch, fault):
+    monkeypatch.delenv("ELDEN_RAG_PUBLIC_BASE_URL", raising=False)
+    with ReadOnlyRepository.open_manifest(ROOT / "tests/fixtures/synthetic_release/release-manifest.json") as repo:
+        eid = next(repo.iter_entities())["entity_id"]
+        image = image_release(tmp_path, repo.build_id, eid)
+        app = create_app(SearchService(repo), entry_images_root=tmp_path, mcp_enabled=False)
+        path = tmp_path / VERSION / "detail/10000.webp"
+        with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 3210),
+                        raise_server_exceptions=False) as client:
+            assert client.get(image["detail"]["url"]).status_code == 200
+            path.unlink()
+            if fault == "directory":
+                path.mkdir()
+            elif fault == "empty":
+                path.touch()
+            elif fault == "replaced":
+                path.write_bytes(b"unapproved replacement")
+            for headers in ({}, {"Via": "proxy"}):
+                result = client.get(image["detail"]["url"], headers=headers)
+                assert result.status_code == 404
+                assert b"unapproved" not in result.content
+                assert client.get(image["thumbnail"]["url"], headers=headers).status_code == 200
+
+
 def test_disabled_visual_endpoints_and_invalid_pixels_preserve_search(tmp_path, monkeypatch):
     monkeypatch.delenv("ELDEN_RAG_VISUAL_ROOT", raising=False)
     monkeypatch.delenv("ELDEN_RAG_VISUAL_ENCODER_ROOT", raising=False)
@@ -198,7 +249,7 @@ def test_disabled_visual_endpoints_and_invalid_pixels_preserve_search(tmp_path, 
 
 def test_bad_image_manifest_keeps_text_services_available(tmp_path):
     (tmp_path / "manifest.json").write_text("{}")
-    with ReadOnlyRepository.open_current(ROOT / "artifacts/rag") as repository:
+    with ReadOnlyRepository.open_current(_current_rag_root()) as repository:
         with TestClient(create_app(SearchService(repository), entry_images_root=tmp_path, mcp_enabled=False)) as client:
             assert client.post("/v1/catalog", json={}).status_code == 200
             assert client.post("/v1/search", json={"query": "Moonveil"}).status_code == 200

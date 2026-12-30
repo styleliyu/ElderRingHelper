@@ -11,6 +11,7 @@ from elden_rag.domain.acquisition import disputed_acquisition_field
 from elden_rag.storage.chest_proof import verified_chest_groups
 from elden_rag.storage.dialogue_proof import verified_dialogue_slots
 from elden_rag.storage.landmark_acquisitions import _AP_SOURCE, _CAVE_NOTE, _GATED_SOURCE
+from elden_rag.storage.local_repairs import _RepairInputs
 from elden_rag.storage.map_grace_snapshot import _LOT_SOURCE, _TABLES, _digest, _registered
 from elden_rag.storage.map_routes import acquisition_evidence
 from elden_rag.storage.npc_drop_proof import verified_npc_drops
@@ -49,6 +50,10 @@ def _load(repo: ReadOnlyRepository, grants: dict[str, _Grant]) -> dict[str, list
         if raw["source_flag_id"] == grants[lot].flag:
             rows[lot].append(repo._decode_row("acquisitions", raw))
     return rows
+
+
+def _grant_rows(repo: ReadOnlyRepository, items: tuple[tuple[str, _Grant], ...]) -> dict[str, list[_Row]]:
+    return _load(repo, dict(items))
 
 
 def _project(lot: str, grant: _Grant, ap: _Row, event: _Row, registered: set[str]) -> _Row | None:
@@ -92,13 +97,17 @@ def _project(lot: str, grant: _Grant, ap: _Row, event: _Row, registered: set[str
 
 def _paired(
     repo: ReadOnlyRepository, other: ReadOnlyRepository, grants: dict[str, _Grant], registered: set[str],
-    *, npc_events: dict[str, _Row] | None = None,
+    *, inputs: _RepairInputs | None = None, npc_events: dict[str, _Row] | None = None,
 ) -> dict[str, tuple[_Row, _Row]]:
     result = {}
     if not grants:
         return result
-    peer = _load(other, grants)
-    for lot, rows in _load(repo, grants).items():
+    # Selection also depends on the grant's flag. Keep its entire ordered
+    # record in the key, then compare and project each layer independently.
+    inputs = inputs or _RepairInputs()
+    items = tuple(grants.items())
+    peer = inputs.read(_grant_rows, items, reader=other)
+    for lot, rows in inputs.read(_grant_rows, items, reader=repo).items():
         if len(rows) != 2 or rows != [{**row, "build_id": repo.build_id} for row in peer.get(lot, ())]:
             continue
         ap, event = rows
@@ -110,21 +119,23 @@ def _paired(
 
 
 def verified_methods(
-    repo: ReadOnlyRepository, other: ReadOnlyRepository,
+    repo: ReadOnlyRepository, other: ReadOnlyRepository, *, inputs: _RepairInputs | None = None,
 ) -> tuple[dict[str, tuple[_Row, _Row]], dict[str, _Row]]:
     """Only called after checking both database identities and their common vanilla baseline."""
     try:
-        registered = _registered(repo._ro_conn(), repo.build_id) & _registered(other._ro_conn(), other.build_id)
+        inputs = inputs or _RepairInputs()
+        registered = (inputs.read(_registered, repo._ro_conn(), repo.build_id)
+                      & inputs.read(_registered, other._ro_conn(), other.build_id))
         if not {_LOT_SOURCE, _AP_SOURCE, _SLOTS} <= registered:
             return {}, {}
-        single, mirrored = verified_chest_groups()
+        single, mirrored = inputs.read(verified_chest_groups)
         result = {}
         for slots, expected in ((single, _CHEST_PAIRS), (mirrored, _MIRRORED_PAIRS)):
             chests = {
                 lot: _Grant(member, flag, slot, "chest", f"msb_gated_treasures.tsv:{lot}")
                 for lot, (member, flag, slot) in slots.items()
             }
-            pairs = _paired(repo, other, chests, registered)
+            pairs = _paired(repo, other, chests, registered, inputs=inputs)
             ids = sorted(
                 (key, f"p10-event:chest:{lot}:{lot}:{chests[lot].slot}:{raw['entity_id']}")
                 for key, (raw, _) in pairs.items() if (lot := raw["local_param_row_id"])
@@ -133,17 +144,17 @@ def verified_methods(
                 result.update(pairs)
         gifts = {
             lot: _Grant(member, flag, slot, "quest_reward", record, ap, tag)
-            for lot, (member, flag, slot, ap, record, tag) in verified_dialogue_slots().items()
+            for lot, (member, flag, slot, ap, record, tag) in inputs.read(verified_dialogue_slots).items()
             if lot not in single and lot not in mirrored
         }
-        result.update(_paired(repo, other, gifts, registered))
+        result.update(_paired(repo, other, gifts, registered, inputs=inputs))
         drops = {
             lot: _Grant(member, flag, slot, "enemy_drop", record, ap, npcs=tags)
-            for lot, (member, flag, slot, ap, record, tags) in verified_npc_drops().items()
+            for lot, (member, flag, slot, ap, record, tags) in inputs.read(verified_npc_drops).items()
             if lot not in single and lot not in mirrored and lot not in gifts
         }
         npc_events = {}
-        result.update(_paired(repo, other, drops, registered, npc_events=npc_events))
+        result.update(_paired(repo, other, drops, registered, inputs=inputs, npc_events=npc_events))
         return result, npc_events
     except (OSError, sqlite3.Error, KeyError, ValueError, TypeError, AttributeError, IndexError):
         return {}, {}

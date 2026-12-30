@@ -5,6 +5,7 @@ import pytest
 from elden_rag.answering import AnswerService, FakeProvider
 from elden_rag.application import SearchService
 from elden_rag.domain.answer import Evidence, EvidenceBundle, EvidenceSourceRef
+from elden_rag.retrieval import SearchRequest
 from elden_rag.storage import ReadOnlyRepository
 
 
@@ -30,6 +31,18 @@ def test_external_bundle_must_use_the_selected_build_and_original_chunk(selected
     changed = bundle.evidence[0].model_copy(update={"text": "a fabricated fact using the same entity/chunk ID"})
     with pytest.raises(ValueError, match="selected source chunk"):
         service._prepare_existing_bundle(bundle.model_copy(update={"evidence": (changed,)}))
+
+
+@pytest.mark.parametrize("query", ["焰星短刃", "重量小于5且大于8的武器"])
+def test_saved_search_response_cannot_be_relabelled_by_another_mount_of_the_same_build(selected, query):
+    service, _ = selected
+    search = service.search_service
+    response = search.search(SearchRequest(query))
+    saved = type(response).model_validate_json(response.model_dump_json())
+    assert saved.request["dataset_id"] == "selected-test-dataset"
+    search.serving_dataset_id = "another-mount"
+    with pytest.raises(ValueError, match="another dataset"):
+        service.answer_from_search_response(saved)
 
 
 def test_external_sources_cannot_smuggle_another_dataset_under_a_valid_chunk_id(selected):

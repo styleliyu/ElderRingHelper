@@ -22,6 +22,11 @@ def repo(tmp_path: Path) -> Iterator[DetailReadOnlyRepository]:
     repository._connection = sqlite3.connect(":memory:")
     repository._overlay_mode = False
     repository._owner_tid = threading.get_ident()
+    repository._conn_lock = threading.Lock()
+    repository._conn_tls = threading.local()
+    repository._closed = False
+    repository._extra_connections = []
+    repository._serving_reads = None
     repository._current_manifest = {
         "active_build_id": "build", "database_sha256": "a" * 64,
         "options": {"detail_game_version": "version"},

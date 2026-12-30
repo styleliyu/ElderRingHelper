@@ -138,6 +138,10 @@ def verify_first(client: Any, rows: list[dict], spec: dict, mode: str, samples: 
             verify_visual_api(api, row, expected["detail"][0], mode)
 
 
+def _valid_ids(values: Any) -> bool:
+    return isinstance(values, list) and bool(values) and all(isinstance(v, str) and v.strip() for v in values)
+
+
 def _projection(doc: dict[str, Any], name: str, spec: dict, kind: str) -> Any:
     if doc.get("dataset_id", name) != name:
         raise ValueError("wrong dataset")
@@ -145,29 +149,33 @@ def _projection(doc: dict[str, Any], name: str, spec: dict, kind: str) -> Any:
         raise ValueError("wrong build")
     guide = "publication" in spec
     if kind == "catalog":
-        if doc["total"] != spec["total"]:
+        if type(doc["total"]) is not int or doc["total"] != spec["total"]:
             raise ValueError("catalog size mismatch")
-        if guide:
+        if guide or "items" in doc:
             items = doc["items"]
-            if (doc.get("mod_diff_applicable") or len(items) != 1 or items[0].get("image") is not None
-                    or not items[0].get("id")):
+            if not isinstance(items, list) or len(items) != 1 or not _valid_ids([items[0]["id"]]):
+                raise ValueError("invalid catalog page")
+        if guide:
+            if doc.get("mod_diff_applicable") or items[0].get("image") is not None:
                 raise ValueError("invalid guide catalog")
             return [doc["total"], items[0]["id"]]
         return doc["total"]
     if kind == "search":
-        if doc.get("degraded_reason") or doc["status"] == "no_results":
+        if (doc.get("degraded_reason") or doc["status"] not in ("ok", "ambiguous")
+                or type(doc["total"]) is not int or doc["total"] < 1):
             raise ValueError("search unavailable")
         hits = [hit for group in doc["groups"] for hit in group["results"]]
         ids = [hit["entity_id"] for hit in hits]
-        if not ids:
+        if not _valid_ids(ids):
             raise ValueError("search returned no strong match")
+        ordered = doc.get("ordered_result_ids")
+        if ordered is not None and not _valid_ids(ordered):
+            raise ValueError("invalid result order")
         if guide:
-            ordered = doc["ordered_result_ids"]
-            if (not isinstance(ordered, list) or spec["entity_id"] not in ids or spec["entity_id"] not in ordered[:3]
+            if (not ordered or spec["entity_id"] not in ids or spec["entity_id"] not in ordered[:3]
                     or any(hit.get("image") is not None for hit in hits + doc.get("weak_results", []))):
                 raise ValueError("invalid guide search")
-            return [doc["total"], ids, ordered]
-        return [doc["total"], ids]
+        return [doc["total"], ids, ordered]
     if kind == "detail":
         entity = spec["entity_id"] if guide else SOURCE
         if doc["entry"]["entity_id"] != entity:
@@ -201,8 +209,17 @@ def execute(client: Any, name: str, spec: dict, kind: str, probe: Probe,
         row.update(ms=round((perf_counter() - start) * 1000, 3), bytes=len(res.content), code=res.status_code)
         if probe.status != res.status_code:
             return row
-        if probe.status == 200:
-            doc = res.json()
+        doc = res.json()
+        if probe.status == 503:
+            from elden_rag.domain.search import API_SCHEMA_VERSION
+
+            if (not isinstance(doc, dict) or doc.keys() != {"schema_version", "code", "message", "build_id"}
+                    or doc["schema_version"] != API_SCHEMA_VERSION or doc["code"] != "index_not_ready"
+                    or doc["build_id"] != spec["rag"][0] or not isinstance(doc["message"], str)
+                    or not doc["message"].strip()):
+                row["error"] = "invalid_denial"
+                return row
+        else:
             value = _projection(doc, name, spec, kind)
             row["signature"] = sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
             if capture is not None:

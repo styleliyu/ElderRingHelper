@@ -199,14 +199,15 @@
 .entry-more[aria-expanded=true], .entry-more:hover { color: var(--color-accent-strong); }
 .entry-tools:not([hidden]) {
   flex: 0 0 100%;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(25%, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   border-block-start: 1px solid var(--color-line);
 }
+.entry-tools > * { flex: 1 0 25%; }
 @container entry-actions (max-width: 19rem) {
-  .entry-tools:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .entry-tools:has(> :nth-child(4):not(.entry-replacements)) > :not(.entry-replacements) { flex-basis: 50%; }
 }
-.entry-tools > .entry-replacements { grid-column: 1/-1; }
+.entry-tools > .entry-replacements { flex-basis: 100%; }
 .entry-tools > .save-control { min-width: 0; justify-items: center; }
 .entry-heading .entry-tools > .button, .entry-heading .entry-tools > .save-control > .button {
   color: var(--color-muted);

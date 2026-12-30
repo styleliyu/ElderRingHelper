@@ -15,6 +15,7 @@ from elden_rag.application.wearable_effects import (
 )
 from elden_rag.interfaces.elemental_weapons import _snapshot as _equipment_snapshot
 from elden_rag.interfaces.public_read import show_media
+from elden_rag.interfaces.reader_locks import bind_reader
 from elden_rag.storage import RepositoryVersionError
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
 from elden_rag.storage.wearable_effects import WearableEffectReader
@@ -49,20 +50,20 @@ def _equipment_read(
 
 
 def install_wearable_effects(app: FastAPI, project_root: Path) -> None:
-    reader = WearableEffectReader(project_root)
+    get_reader = bind_reader(app, WearableEffectReader(project_root))
 
     @app.post("/v1/wearable-effects", response_model=WearableEffects)
     def wearable_effects(request: Request, body: WearableRequest, response: Response) -> WearableEffects:
         with _equipment_read(request, response, body.build_id) as (catalog, repository):
             return read_wearable_effects(
-                catalog, repository, reader, body, dataset_id="eldenring", permitted=True,
+                catalog, repository, get_reader(request), body, dataset_id="eldenring", permitted=True,
             )
 
     @app.post("/v1/wearable-effects/catalog")
     def wearable_catalog(request: Request, body: WearableCatalogRequest, response: Response) -> dict[str, Any]:
         with _equipment_read(request, response, body.build_id) as (catalog, repository):
             result = read_wearable_catalog(
-                catalog, repository, reader, body, dataset_id="eldenring", permitted=True,
+                catalog, repository, get_reader(request), body, dataset_id="eldenring", permitted=True,
             )
             images = getattr(request.app.state, "entry_images", None)
             if images is not None and show_media("eldenring", public=False):

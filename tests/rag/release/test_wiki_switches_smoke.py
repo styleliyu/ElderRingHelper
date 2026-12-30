@@ -1,4 +1,5 @@
 """Synthetic checks for the local cross-library browser runner."""
+from collections import Counter
 import json
 import sys
 from types import SimpleNamespace
@@ -10,6 +11,19 @@ from scripts import smoke_wiki_switches as switches
 
 
 pytestmark = pytest.mark.synthetic_contract
+
+
+def test_switch_reports_use_new_directories_inside_the_local_artifact_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(switches.smoke, "ROOT", tmp_path)
+    root = tmp_path / "artifacts/rag"
+    target = root / "run1/switches"
+    assert switches.report_directory(target.relative_to(tmp_path)) == target
+    assert target.is_dir()
+    for invalid in (target, root, tmp_path / "outside", root / "../outside"):
+        with pytest.raises(ValueError):
+            switches.report_directory(invalid)
+    assert not (tmp_path / "outside").exists()
+    assert not (root.parent / "outside").exists()
 
 
 @pytest.fixture
@@ -67,6 +81,59 @@ def test_only_a_matching_direction_and_edition_can_authorize_a_replacement(books
         books[owner]["capabilities"]["dataset_comparison"] = True
     with pytest.raises(switches.Unverified, match="comparison_requires_review"):
         switches.destination(books, source, target, {})
+
+
+@pytest.mark.parametrize("change", [
+    {}, {"dataset_id": "another"}, {"paired_dataset_id": "another"}, {"paired_name_en": " "},
+    {"paired_name_zh": None}, {"status": "removed"}, {"paired_entity_id": "er:weapon:42?level=2"},
+])
+def test_switch_distinguishes_citation_from_verified_replacement(books: dict, change: dict) -> None:
+    item = {"dataset_id": "convergence", "paired_dataset_id": switches.BASE, "status": "modified",
+            "paired_entity_id": "er:weapon:42", "paired_name_zh": "弓", "paired_name_en": "Bow", **change}
+    section = {"kind": "dataset_diff", "availability": "partial", "data": item}
+    detail = {"sections": [section]}
+    assert switches.destination(books, "convergence", switches.BASE, detail) is None
+    assert switches.citation("convergence", switches.BASE, detail) == (None if change else "er:weapon:42")
+    assert switches.citation("convergence", switches.smoke.GUIDE, detail) is None
+    assert switches.citation(switches.smoke.GUIDE, switches.BASE, detail) is None
+    with pytest.raises(switches.Unverified, match="ambiguous_citation"):
+        switches.citation("convergence", switches.BASE, {"sections": [section, section]})
+
+
+def test_no_match_message_tracks_the_target_library(books: dict) -> None:
+    guide = dict(books[switches.smoke.GUIDE], scope="excerpt")
+    assert "图鉴暂无已核实的替换记录" in switches.no_match_message(guide)
+    assert "暂无可靠的对应词条" in switches.no_match_message(books[switches.BASE])
+    guide["capabilities"]["catalog_names_only"] = True
+    assert "只提供名称" in switches.no_match_message(guide)
+
+
+def test_source_reads_track_every_detail_including_related_mechanics() -> None:
+    book, sample = "erte-guide", "er:mechanic:erte-guide-one"
+    base = "/datasets/erte-guide/v1/entries/"
+    own = base + sample + "/detail"
+    reads = Counter({own: 1, "/v1/datasets": 1})
+    assert switches.source_reads_only(reads, book, sample)
+    for item in ("two", "three", "four"):
+        reads[base + "er:mechanic:erte-guide-" + item + "/detail"] += 1
+    assert switches.source_reads_only(reads, book, sample)
+    for extra in (own, base + "er:mechanic:erte-guide-five/detail", base + "er:mechanic:erte-guide-two/detail"):
+        assert not switches.source_reads_only(reads + Counter({extra: 1}), book, sample)
+    for path in ("/v1/entries/er:mechanic:erte-guide-one/detail",
+                 "/datasets/clever-guide/v1/entries/er:mechanic:clever-guide-two/detail",
+                 base + "er:mechanic:clever-guide-two/detail", base + "er:weapon:4520000/detail"):
+        assert not switches.source_reads_only(Counter({own: 1, path: 1}), book, sample)
+    assert not switches.source_reads_only(Counter(), book, sample)
+
+
+def test_base_weapon_only_allows_the_two_implicit_rule_reads_once():
+    sample = "er:weapon:123"
+    load = "/v1/entries/er:mechanic:vanilla-equip-load/detail"
+    reads = Counter({f"/v1/entries/{sample}/detail": 1, load: 1,
+                     "/v1/entries/er:mechanic:vanilla-weapon-scaling/detail": 1})
+    assert switches.source_reads_only(reads, switches.BASE, sample)
+    for extra in (load, "/datasets/convergence" + load, "/v1/entries/er:weapon:124/detail"):
+        assert not switches.source_reads_only(reads + Counter({extra: 1}), switches.BASE, sample)
 
 
 def test_summary_excludes_controls_failures_and_duplicates_from_pair_count() -> None:

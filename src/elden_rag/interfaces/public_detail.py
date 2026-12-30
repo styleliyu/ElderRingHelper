@@ -5,29 +5,82 @@ from collections.abc import Callable
 import re
 from typing import Any
 
+from fastapi import HTTPException
+
 from elden_rag.application.acquisition_presentation import sanitize_acquisition_dict
 from elden_rag.application.entry_chapters import EntryReading, compose_entry, entry_displayable
 from elden_rag.domain.entry_detail import EntryDetail
 
 from .catalog_navigation import catalog_navigation, guide_navigation
+from .entry_access import public_only_state
 from .guide_text import guide_text_parts, visible_guide_links
-from .public_read import GAME_DATASETS
-from .seo_urls import PublicCatalog, listed_article
+from .public_read import GAME_DATASETS, ReadAccess, is_release_state
+from .seo_urls import PublicCatalog, article_membership, listed_article
+
+
+def base_reference_current(
+    editions: dict[str, PublicCatalog], dataset: str, source: str, target: str, *, state: Any = None,
+) -> bool:
+    """A base-game citation belongs to both original editions and both live members."""
+    owner, base = editions.get(dataset), editions.get("eldenring")
+    if owner is None or base is None or owner.baseline is not None and owner.baseline != base.release:
+        return False
+    installed = getattr(state, "public_catalogs", None)
+    if installed is not None:
+        current = {item.dataset_id: item for item in installed}
+        if current.get(dataset) is not owner or current.get("eldenring") is not base:
+            return False
+    return owner.can_link(source) and base.can_link(target)
+
+
+def guide_references_current(
+    state: Any, edition: PublicCatalog, entry: dict[str, Any], links: list[dict[str, Any]],
+) -> bool:
+    """Recheck the names and grants behind published quotes without reading articles again."""
+    if not any(item is edition for item in getattr(state, "public_catalogs", ())):
+        return False
+    catalog = getattr(state, "catalog_service", None)
+    if catalog is None or getattr(catalog, "public_names_only", False) or state.dataset_id != edition.dataset_id:
+        return False
+
+    def listed(eid: str, zh: str, en: str) -> bool:
+        return (
+            catalog.article_names.get(eid) == zh and catalog.article_names_en.get(eid) == en
+            and listed_article(catalog, eid) == eid
+            and (edition.entry_visible is None or edition.entry_visible(eid))
+        )
+
+    for item in (entry, *links):
+        if not listed(item["entity_id"], item["name_zh"], item["name_en"]):
+            return False
+        # A reverse recipe link quotes the other ingredients as well. They
+        # are in the already loaded edge index, not in the displayed links.
+        if item.get("kind") == "crafting_ingredient" and item["direction"] == "incoming":
+            product = item["entity_id"]
+            for edge in catalog.repository.guide_links(product):
+                if (edge.source_id == product and edge.kind == "crafting_ingredient"
+                        and not listed(edge.target_id, edge.target_name_zh, edge.target_name_en)):
+                    return False
+    return True
 
 
 def entry_target_visibility(
     editions: dict[str, PublicCatalog], dataset: str, source: str, visible: Callable[[str], bool],
 ) -> Callable[[str, str], bool]:
-    owner, base = editions.get(dataset), editions.get("eldenring")
+    references: dict[str, bool] = {}
 
     def can_link(key: str, target: str) -> bool:
         if not isinstance(target, str):
             return False
         if key == dataset:
             return visible(target)
-        return (key == "eldenring" and owner is not None and base is not None
-                and (owner.baseline is None or owner.baseline == base.release)
-                and owner.can_link(source) and base.can_link(target))
+        if key != "eldenring":
+            return False
+        # Both translations share the initial check. The completed projection
+        # independently checks every published base reference before returning.
+        if target not in references:
+            references[target] = base_reference_current(editions, dataset, source, target)
+        return references[target]
 
     return can_link
 
@@ -81,16 +134,38 @@ def _chapter_data(kind: str, data: dict[str, Any], visible: Callable[[str], bool
     return data
 
 
+def restrict_unbound_detail(state: Any, raw: dict[str, Any], *, released: bool | None = None) -> bool:
+    """Recheck the reader before displaying a previously materialized public response."""
+    if not public_only_state(state):
+        return False
+    entry = raw["entry"]
+    if (released is not False and is_release_state(state, entity_id=entry["entity_id"])
+            and raw.get("build_id") == state.catalog_service.build_id):
+        return False
+    # raw is this request's JSON copy. The facade's cached chapters remain intact.
+    entry.update(description=None, aliases=[], disambiguation_hint=None, disambiguation_hint_en=None)
+    raw["sections"] = []
+    return True
+
+
 def public_detail(
     state: Any, requested_id: str, response: EntryDetail, *, released: bool = False,
 ) -> EntryDetail | None:
     """Build a fresh envelope. Never mutate a cached or local detail response."""
+    try:
+        access = ReadAccess.public_state(state)
+    except HTTPException:
+        return None
+    released = released and access.released
     raw = response.model_dump(mode="json")
     dataset, catalog = state.dataset_id, state.catalog_service
     article = listed_article(catalog, requested_id)
     entry = raw["entry"]
     if not article or listed_article(catalog, entry["entity_id"]) != article or not entry_displayable(raw):
         return None
+    restricted = restrict_unbound_detail(state, raw, released=released)
+    if restricted:
+        released = False
     if dataset in GAME_DATASETS and entry["entity_type"] == "location":
         entry.update(disambiguation_hint=None, disambiguation_hint_en=None)
     editions = {item.dataset_id: item for item in getattr(state, "public_catalogs", ())}
@@ -146,12 +221,12 @@ def public_detail(
     if not sections:
         sections.append({"kind": "overview", "availability": "restricted_by_profile", "context": {}})
     navigation = None
-    if not zh.description and not en.description and entry["entity_id"] == article:
+    if not restricted and not zh.description and not en.description and entry["entity_id"] == article:
         if guide and entry.get("subcategory") == "mod_guide":
             navigation = guide_navigation(state, edition, article, response.build_id)
         elif not dataset.endswith("-guide"):
             navigation = catalog_navigation(catalog, article, response.build_id)
-    return EntryDetail.model_validate({
+    projected = EntryDetail.model_validate({
         "build_id": response.build_id, "data_version": response.data_version, "profile": response.profile,
         "entry": {**entry, "description": descriptions["zh"] or None, "aliases": []},
         "sections": sections, "links": {
@@ -159,3 +234,18 @@ def public_detail(
         }, "guide_links": links,
         "catalog_navigation": navigation, "guide_layout": layouts,
     })
+    # ReadAccess below checks live readers. The original membership must also
+    # survive a standalone guide renderer losing its optional quote reader.
+    if any(article_membership(catalog, eid) != article for eid in {requested_id, entry["entity_id"]}):
+        return None
+    if links and not guide_references_current(state, edition, entry, links):
+        return None
+    for section in projected.sections:
+        if section.kind == "dataset_diff" and section.data and (target := section.data.paired_entity_id):
+            if not base_reference_current(editions, dataset, entry["entity_id"], target, state=state):
+                return None
+    try:
+        access.require_same(ReadAccess.public_state(state))
+    except HTTPException:
+        return None
+    return projected

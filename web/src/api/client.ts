@@ -63,6 +63,7 @@ export class ApiClient {
   private readonly fetcher: Fetcher;
   private readonly timeoutMs: number;
   private selectedDataset: string;
+  private selection?: AbortController;
   private readonly pending = new Set<AbortController>();
   private readyMap?: string;
 
@@ -75,6 +76,10 @@ export class ApiClient {
   }
 
   get datasetId(): string { return this.selectedDataset; }
+
+  get selectionSignal(): AbortSignal {
+    return (this.selection ??= new AbortController()).signal;
+  }
 
   localReader(): ApiClient | undefined {
     if (this.mode !== "live" || !["http:", "https:"].includes(location.protocol)
@@ -105,9 +110,12 @@ export class ApiClient {
   setDataset(value: string): void {
     if (!/^[a-z][a-z0-9-]{0,47}$/.test(value)) throw new ApiClientError(t("请选择有效的资料库。", "Choose an available library."), "invalid-response");
     if (value === this.selectedDataset) return;
+    const old = this.selection;
+    this.selection = undefined;
     for (const request of this.pending) request.abort("dataset_changed");
     this.pending.clear();
     this.selectedDataset = value;
+    old?.abort();
   }
 
   datasets(signal?: AbortSignal): Promise<{ default: string; datasets: DatasetChoice[] }> {
@@ -701,11 +709,12 @@ export class ApiClient {
     } catch (error) {
       if (error instanceof ApiClientError) throw error;
       if (timeoutController.signal.aborted) {
+        const switched = timeoutController.signal.reason === "dataset_changed";
         throw new ApiClientError(
-          init.signal?.aborted || timeoutController.signal.reason === "dataset_changed"
+          init.signal?.aborted || switched
             ? t("请求已取消。", "Request cancelled.")
             : t("请求超时，请稍后重试。", "Request timed out. Please try again."),
-          "timeout",
+          "timeout", undefined, switched ? "dataset_changed" : undefined,
         );
       }
       throw new ApiClientError(t("连接中断，请确认助手正在运行并重试。", "Connection lost. Check that the helper is running and try again."), "network");

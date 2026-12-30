@@ -1,9 +1,9 @@
 import type { ApiClient } from "../api/client";
 import type { DatasetChoice, EntryDetailResponse, EntrySummaryItem } from "../api/types";
-import { isNameOnlyCatalog } from "../dataset-selection";
+import { datasetRelease, isNameOnlyCatalog } from "../dataset-selection";
 import { element, textLink } from "../dom";
 import { displayEntryNames, t } from "../i18n";
-import { modMechanicNote, modMechanicRows, ownsModMechanic, type MechanicPage } from "../mod-mechanics";
+import { mechanicNoteQuery, modMechanicNote, modMechanicRows, ownsModMechanic, type MechanicPage } from "../mod-mechanics";
 import { entryHash } from "../router";
 import { playerName } from "../search/player-display";
 import "./mod-rules.css";
@@ -87,10 +87,12 @@ export async function mountModRules(options: Options): Promise<void> {
   const owner = book.id;
   const id = detail.entry.entity_id;
   const guide = owner.endsWith("-guide");
-  const current = () => !signal.aborted && api.datasetId === owner && content.dataset.dataset === owner;
-  if (!current() || !book.available || isNameOnlyCatalog(book) || !ownsModMechanic(owner, id)
-    || book.capabilities?.catalog === false || book.capabilities?.detail === false
-    || (book.release && book.release.dataset !== owner) || !detail.build_id?.trim() || detail.status !== "found"
+  const release = datasetRelease(book);
+  const current = () => !signal.aborted && api.datasetId === owner && content.dataset.dataset === owner
+    && book.available && book.id === owner && datasetRelease(book) === release && !isNameOnlyCatalog(book)
+    && book.capabilities?.catalog !== false && book.capabilities?.detail !== false
+    && (!book.release || (book.release.dataset === owner && book.release.game === "eldenring"));
+  if (!current() || !release || !ownsModMechanic(owner, id) || !detail.build_id?.trim() || detail.status !== "found"
     || !modMechanicNote(detail, book)) return;
   const host = content.querySelector<HTMLElement>(guide
     ? '.detail-sections > .guide-profile[data-section-kind="overview"]'
@@ -99,7 +101,8 @@ export async function mountModRules(options: Options): Promise<void> {
   const entries = await mechanismIndex(options);
   const source = entries?.get(id);
   if (!current() || !entries || !source || source.entity_id !== id || source.entity_type !== "mechanic"
-    || source.subcategory !== detail.entry.subcategory || (guide && !source.mod_item)) return;
+    || source.subcategory !== detail.entry.subcategory || playerName(source.name_zh) !== playerName(detail.entry.name_zh)
+    || (guide && !source.mod_item)) return;
 
   const existing = linkedHashes(content);
   for (const link of detail.guide_links ?? []) existing.add(entryHash(link.entity_id));
@@ -112,10 +115,11 @@ export async function mountModRules(options: Options): Promise<void> {
   const best = candidates.filter(candidate => candidate.priority < 3);
   const choices = (best.length ? best : candidates).slice(0, 3);
   const rows = await Promise.all(choices.map(async ({ item, label }) => {
-    const other = await api.entryDetail<EntryDetailResponse>(item.entity_id, new URLSearchParams(), signal)
+    const other = await api.entryDetail<EntryDetailResponse>(item.entity_id, mechanicNoteQuery(owner), signal)
       .catch(() => undefined);
     if (!current() || !other || other.status !== "found" || other.entry?.entity_id !== item.entity_id
-      || other.entry.subcategory !== item.subcategory || other.build_id !== detail.build_id
+      || other.entry.subcategory !== item.subcategory || playerName(other.entry.name_zh) !== playerName(item.name_zh)
+      || other.build_id !== detail.build_id
       || other.data_version !== detail.data_version || other.profile !== detail.profile) return;
     if (guide && guideEdition(detail) !== guideEdition(other)) return;
     const note = modMechanicNote(other, book, item.mod_item?.source_version);

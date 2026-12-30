@@ -7,9 +7,10 @@ An optional --provider-run compares retained XML against an earlier local review
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import closing
 import csv
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -28,6 +29,11 @@ from elden_rag.storage.provider_audit import digest, pinned_manifest
 from elden_rag.storage.topic_remembrances import (
     _BUILD, _CUSTOM_DETAIL, _REGULATION, _TABLE_PATH, _registered, is_remembrance_exchange, remembrances_available,
 )
+
+if __package__:
+    from ._private_output import staged_output
+else:
+    from _private_output import staged_output
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,15 +70,22 @@ def single(values: Iterable[_T], label: str) -> _T:
     return rows[0]
 
 
-def _param(path: Path, key: str) -> dict[str, str]:
-    """Keep XML defaults but never load the entire weapon table into a Python dictionary."""
+def _param(path: Path, key: str, *, on_chunk: Callable[[bytes], None] | None = None) -> dict[str, str]:
+    """Parse a single row and let the caller pin the very same byte stream."""
     defaults, selected = {}, []
-    for _, element in ElementTree.iterparse(path):
-        if element.tag == "field":
-            defaults[element.attrib["name"]] = element.get("defaultValue", "")
-        elif element.tag == "row" and element.attrib["id"] == key:
-            selected.append(defaults | element.attrib)
-        element.clear()
+    parser = ElementTree.XMLPullParser()
+    with path.open("rb") as stream:
+        while chunk := stream.read(64 * 1024):
+            if on_chunk is not None:
+                on_chunk(chunk)
+            parser.feed(chunk)
+            for _, element in parser.read_events():
+                if element.tag == "field":
+                    defaults[element.attrib["name"]] = element.get("defaultValue", "")
+                elif element.tag == "row" and element.attrib["id"] == key:
+                    selected.append(defaults | element.attrib)
+                element.clear()
+    parser.close()
     return single(selected, "missing or ambiguous parameter row")
 
 
@@ -83,13 +96,14 @@ def _inputs(build: dict) -> tuple[dict, dict, dict]:
     manifest_path = source / "detail-structured/source_manifest.json"
     require(all(p.resolve() == p for p in (manifest_path, params / "regulation.bin", ap / "manifest.json")),
             "redirected evidence manifest")
-    manifest_sha = file_hash(manifest_path)
+    manifest_bytes = manifest_path.read_bytes()
+    manifest_sha = sha256(manifest_bytes).hexdigest()
     detail = build["detail_input_manifest"]
     require(detail["game_version"] == VERSION and all(
         build[name]["source_manifest_sha256"] == manifest_sha
         for name in ("detail_input_manifest", "recipe_input_manifest", "structured_input_manifest")
     ), "unbound parameter manifest")
-    manifest = json.loads(manifest_path.read_bytes())
+    manifest = json.loads(manifest_bytes)
     canonical = manifest["canonical_source"]
     regulation = file_hash(params / "regulation.bin")
     require(_local_record(canonical) and _local_record(manifest) and "sha256:" + regulation == _REGULATION
@@ -100,7 +114,9 @@ def _inputs(build: dict) -> tuple[dict, dict, dict]:
         folder = "extracted" if name in ("EquipParamWeapon", "EquipParamGem", "SwordArtsParam") else "regulation-bin"
         path = params / folder / (name + ".param.xml")
         require(path.resolve() == path, "redirected parameter")
-        hashes[name] = file_hash(path)
+        checksum = sha256()
+        parameter_rows[name] = _param(path, key, on_chunk=checksum.update)
+        hashes[name] = checksum.hexdigest()
         if name != "ShopLineupParam":
             record = single((r for r in manifest["tables"] if r["name"] == name), "unbound parameter")
             require(_local_record(record) and ROOT / record["path"] == path and record["sha256"] == hashes[name],
@@ -112,7 +128,6 @@ def _inputs(build: dict) -> tuple[dict, dict, dict]:
             # silently carry the gap forward when a later build starts binding it.
             require(not any(r["name"] == name for r in manifest["tables"])
                     and name not in detail["table_hashes"], "shop binding changed")
-        parameter_rows[name] = _param(path, key)
     snapshot = verify_snapshot(ap, required=tuple(f"greenfield/{name}.tsv" for name in TABLES))
     require(_local_record(snapshot), "withdrawn shop snapshot")
     tables = {name: read_tsv(ap / f"greenfield/{name}.tsv") for name in TABLES}
@@ -136,7 +151,8 @@ def review_configuration(params: dict, tables: dict) -> dict:
     merchant = single((row for row in tables["merchant_shops"] if row["row_id"] == SLOT), "ambiguous merchant")
     slots = [int(r["row_id"]) for r in tables["shop_rows"]
              if int(opener["begin"]) <= int(r["row_id"]) <= int(opener["end"])]
-    require(opener["opener"] == "OpenTranspositionShop" and opener["talk_ids"] == "t" + merchant["talk_id"]
+    require(opener["opener"] == "OpenTranspositionShop" and re.fullmatch(r"[0-9]+", merchant["talk_id"])
+            and opener["talk_ids"] == "t" + merchant["talk_id"]
             and (opener["begin"], opener["end"]) == ("101898", "101949")
             and len(slots) == int(opener["check_rows"]) == 51 and set(slots) == set(range(101898, 101949)),
             "opening or merchant mismatch")
@@ -313,8 +329,8 @@ def main(argv: list[str] | None = None) -> int:
                 require(path.read_bytes() == payload, "review differs")
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                with path.open("xb") as stream:
-                    stream.write(payload)
+                with staged_output(path) as candidate:
+                    candidate.write_bytes(payload)
     except (OSError, ValueError, TypeError, LookupError, RuntimeError, AttributeError, OverflowError,
             sqlite3.Error, ElementTree.ParseError, csv.Error) as error:
         reason = str(error) if isinstance(error, ReviewMismatch) else type(error).__name__

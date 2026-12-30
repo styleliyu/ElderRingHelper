@@ -16,8 +16,8 @@ from functools import cached_property
 from typing import Any
 
 from elden_rag.domain.alias_keys import CJK_CHAR, alias_text, compact_alias_key
-from elden_rag.retrieval.base import SearchRequest, normalize_query
-from elden_rag.retrieval.name_terms import RegionalTitle, regional_title
+from elden_rag.retrieval.base import SearchRequest, current_reader, current_record, normalize_query
+from elden_rag.retrieval.name_terms import RegionalTitle, current_alias, regional_title
 
 
 _FORM_CONTEXT = frozenset({"形态", "形式", "状态", "身份", "本体", "名字是", "名称是"})
@@ -287,14 +287,19 @@ class MentionResolver:
 
     def entities_for_ids(self, entity_ids: tuple[str, ...]) -> Mapping[str, Mapping[str, Any]]:
         if self._repository is not None:
-            return self._repository.get_entities_many(entity_ids)
+            if not current_reader(self._repository):
+                return {}
+            rows = self._repository.get_entities_many(entity_ids)
+            if not current_reader(self._repository):
+                return {}
+            return {key: rows[key] for key in entity_ids if current_record(self._repository, rows.get(key), key)}
         return {key: self.entities[key] for key in entity_ids if key in self.entities}
 
     def regional_title(self, request: SearchRequest) -> RegionalTitle | None:
         finder = getattr(self._repository, "find_name_contains", None)
-        if not callable(finder) or getattr(self._repository, "public_only", False):
+        if not callable(finder) or getattr(self._repository, "public_only", False) or not current_reader(self._repository):
             return None
-        return regional_title(request, finder)
+        return regional_title(request, finder, repository=self._repository)
 
     @staticmethod
     def _optional_text(value: Any) -> str | None:
@@ -307,7 +312,13 @@ class MentionResolver:
         if len(value) == 1 and CJK_CHAR.fullmatch(value):
             by_alias = getattr(self._repository, "find_entities_by_alias", None)
             if callable(by_alias):
-                resolver = MentionResolver(entities=by_alias(value), min_short_alias_length=1)
+                if not current_reader(self._repository):
+                    return None
+                entities = [row for row in by_alias(value)
+                            if current_record(self._repository, row, row.get("entity_id"))]
+                if not current_reader(self._repository):
+                    return None
+                resolver = MentionResolver(entities=entities, min_short_alias_length=1)
                 return resolver.whole_name(value)
             entries = self._aliases.get(value)
             return self._make_match(value, value, 0, len(value), entries, form_context=False) if entries else None
@@ -318,7 +329,12 @@ class MentionResolver:
         if not normalized_query:
             return MentionResolution(query="")
         if self._repository is not None:
-            matches = self._repository.find_alias_mentions(normalized_query)
+            if not current_reader(self._repository):
+                return MentionResolution(query=normalized_query)
+            matches = tuple(
+                value for value in self._repository.find_alias_mentions(normalized_query)
+                if current_alias(self._repository, value)
+            )
             aliases = tuple(
                 {
                     "entity_id": str(value["entity_id"]),
@@ -335,7 +351,10 @@ class MentionResolver:
             for suffix, entities in self._derived_form_entities.items():
                 if suffix in compact_query:
                     for entity in entities:
-                        entity_map.setdefault(str(entity["entity_id"]), entity)
+                        if current_record(self._repository, entity, entity.get("entity_id")):
+                            entity_map.setdefault(str(entity["entity_id"]), entity)
+            if not current_reader(self._repository):
+                return MentionResolution(query=normalized_query)
             resolver = MentionResolver(
                 aliases=aliases,
                 entities=entity_map,

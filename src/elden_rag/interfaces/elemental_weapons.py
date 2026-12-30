@@ -8,40 +8,18 @@ from fastapi import FastAPI, HTTPException, Request, Response
 
 from elden_rag.application.elemental_weapons import ElementField, ElementalWeapons, read_elemental_weapons
 from elden_rag.application.weapon_effects import UnknownWeaponEntry
-from elden_rag.interfaces.entry_access import check_entry_read
-from elden_rag.interfaces.public_read import public_read
-from elden_rag.storage.overlay import file_identity
+from elden_rag.interfaces.weapon_matrix import weapon_snapshot
 from elden_rag.storage.weapon_effects import _approved
-from elden_rag.storage.weapon_matrix import vanilla_matrix_version
 
 _UNAVAILABLE = "属性武器资料暂不可用"
 _HIDDEN = "当前资料库没有这项内容"
 
 
 def _snapshot(request: Request, response: Response) -> tuple:
-    state = request.app.state
-    if public_read(request) or state.dataset_id != "eldenring" or state.detail_enabled is not True:
-        raise HTTPException(404, _HIDDEN)
-    access = check_entry_read(request, response)
-    if access.get("weapon_matrix") is not True or access.get("entry_links") is not True:
-        raise HTTPException(404, _HIDDEN)
-    catalog = state.catalog_service
-    detail = state.detail_projection_service.repository
-    search = state.search_service.repository
-    if vanilla_matrix_version(detail) != "1.17.1":
-        raise HTTPException(404, _HIDDEN)
-    if (catalog.repository is not detail or catalog.build_id != detail.build_id
-            or state.detail_diagnostics.get("build_id") != detail.build_id or getattr(catalog, "_closed", False)
-            or any(getattr(repo, "_closed", False) or getattr(repo, "_overlay_mode", False)
-                   or repo.manifest.get("active_build_id") != repo.build_id
-                   or repo.verified_database_identity != file_identity(repo.database_path)
-                   for repo in (detail, search)) or not _approved(detail)):
+    snapshot = weapon_snapshot(request, response, unavailable=_UNAVAILABLE)
+    if not _approved(snapshot[1]):
         raise HTTPException(503, _UNAVAILABLE)
-    return (
-        catalog, detail, search, detail.build_id, search.build_id,
-        detail.verified_database_identity, search.verified_database_identity,
-        detail.manifest["database_sha256"], search.manifest["database_sha256"],
-    )
+    return snapshot
 
 
 def install_elemental_weapons(app: FastAPI) -> None:

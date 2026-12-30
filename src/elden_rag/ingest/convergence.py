@@ -20,6 +20,7 @@ from elden_rag.domain.detail_mechanics import MechanicalRecord
 from elden_rag.ingest.detail_mechanics import (
     DetailParamImporter, PARAM_IMPORT_WHITELIST, _ParamRow, _ParamTable, _parse_scalar,
 )
+from elden_rag.ingest.param_xml import read_param_xml
 from elden_rag.ingest.structured_data import StructuredDataImporter, STRUCTURED_FIELD_WHITELIST
 from elden_rag.ingest.equipment import project_equipment, ATTRIBUTE_FIELDS, ATTACK_FIELDS
 from elden_rag.ingest.convergence_places import collect_place_bindings, place_enrichments
@@ -107,9 +108,15 @@ def read_text_directory(directory: Path, relative_to: Path) -> tuple[dict[tuple[
 
 def read_param(root: Path, name: str, fields: frozenset[str] | None = None, *, duplicate_issues: list | None = None) -> _ParamTable:
     path = root / f"{name}.param.xml"
-    tree = ET.parse(path).getroot()
+    tree, digest = read_param_xml(path)
+    return _param_table(name, path, tree, digest, fields, duplicate_issues)
+
+
+def _param_table(
+    name: str, path: Path, tree: ET.Element, digest: str, fields: frozenset[str] | None, duplicate_issues: list | None,
+) -> _ParamTable:
     definitions = {node.attrib["name"]: node.attrib for node in tree.findall("./fields/field")}
-    selected = fields if fields is not None else frozenset(definitions)
+    selected = sorted(fields if fields is not None else definitions)
     defaults = {key: _parse_scalar(definitions[key].get("defaultValue"), definitions[key].get("type")) for key in selected if key in definitions}
     rows, duplicates = {}, set()
     for node in tree.findall("./rows/row"):
@@ -124,17 +131,29 @@ def read_param(root: Path, name: str, fields: frozenset[str] | None = None, *, d
             continue
         values = {key: _parse_scalar(node.attrib[key], definitions.get(key, {}).get("type")) if key in node.attrib else defaults.get(key) for key in selected}
         rows[key] = _ParamRow(key, values, dict(defaults))
-    return _ParamTable(name, path, sha256(path), rows, defaults)
+    return _ParamTable(name, path, digest, rows, defaults)
 
 
 def validate_manifest(path: Path) -> dict[str, Any]:
-    manifest = json.loads(path.read_text(encoding="utf-8"))
+    return _manifest_input(path)[0]
+
+
+def _manifest_input(
+    path: Path, previous: tuple[dict[str, Any], str] | None = None,
+) -> tuple[dict[str, Any], str]:
+    data = path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if previous is not None and previous[1] == digest:
+        return previous
+    manifest = json.loads(data.decode("utf-8"))
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("canonical_source"), dict):
+        raise ValueError("unsupported or foreign Convergence source manifest")
     source = manifest.get("canonical_source", {})
     if manifest.get("dataset_id") != DATASET or manifest.get("package_version") != VERSION or source.get("regulation_version_code") != 11711000:
         raise ValueError("unsupported or foreign Convergence source manifest")
     if not re.fullmatch(r"[a-f0-9]{64}", source.get("sha256", "")):
         raise ValueError("Convergence regulation binding is missing")
-    return manifest
+    return manifest, digest
 
 
 def prune_non_primary_form_documents(
@@ -272,21 +291,26 @@ def normalize(raw_root: Path, output: Path) -> dict[str, Any]:
         "Arts": ("skill", "SwordArtsParam", "skill"),
         "Npc": ("npc", None, "npc"), "Place": ("place", None, "location"),
     }
-    tables = {name: read_param(parameter_root, name) for name in {row[1] for row in families.values() if row[1]}
-              | {"Magic", "ReinforceParamWeapon", "BonfireWarpParam", "WorldMapPointParam", "BonfireWarpSubCategoryParam",
-                 "NpcParam", "ItemLotParam_map", "ShopLineupParam", "EquipMtrlSetParam", "GestureParam"}}
-    tables["ItemLotParam_enemy"] = read_param(parameter_root, "ItemLotParam_enemy", duplicate_issues=issues)
+    used = {row[1] for row in families.values() if row[1]} | {
+        "Magic", "ReinforceParamWeapon", "BonfireWarpParam", "WorldMapPointParam", "BonfireWarpSubCategoryParam",
+        "NpcParam", "ItemLotParam_map", "ShopLineupParam", "EquipMtrlSetParam", "GestureParam", "ItemLotParam_enemy",
+    }
+    tables, descriptors = {}, []
+    for name in sorted(set(PARAM_IMPORT_WHITELIST) | set(STRUCTURED_FIELD_WHITELIST) | used):
+        path = parameter_root / f"{name}.param.xml"
+        tree, digest = read_param_xml(path)
+        # The source manifest counts physical rows, including quarantined duplicates.
+        descriptors.append({"name": name, "path": path.name, "sha256": digest,
+                            "rows": sum(1 for _ in tree.iterfind("./rows/row"))})
+        if name in used:
+            duplicates = issues if name == "ItemLotParam_enemy" else None
+            tables[name] = _param_table(name, path, tree, digest, None, duplicates)
+        del tree
     named_goods = {key[1] for key, value in chinese.items() if key[0] == "GoodsName"
                    and display_text(value.text or "").casefold() not in EMPTY_NAMES
                    and not (key[1] in tables["Magic"].rows and tables["Magic"].rows[key[1]].values.get("ezStateBehaviorType") in {0, 1})
                    and not re.match(r"^(?:\[error\]|\[dummy\]|<error>)", display_text(value.text or ""), re.I)}
     reinforcement = reinforcement_groups(tables["EquipParamGoods"], named_goods, issues)
-    required = set(PARAM_IMPORT_WHITELIST) | set(STRUCTURED_FIELD_WHITELIST) | set(tables)
-    descriptors = []
-    for name in sorted(required):
-        path = parameter_root / f"{name}.param.xml"
-        descriptors.append({"name": name, "path": path.name, "sha256": sha256(path),
-                            "rows": len(ET.parse(path).getroot().findall("./rows/row"))})
     output.mkdir(parents=True, exist_ok=False)
     source_manifest_path = output / "source-manifest.json"
     save_json(source_manifest_path, {"schema_version": 1, "dataset_id": DATASET, "package_version": VERSION,
@@ -663,25 +687,27 @@ class ConvergenceParamImporter(DetailParamImporter):
     """Reuse the field/formula projection only with a separate Mod binding."""
     def __init__(self, param_root: Path, source_manifest_path: Path) -> None:
         super().__init__(param_root=param_root, source_manifest_path=source_manifest_path)
-        validate_manifest(self.source_manifest_path)
+        self._initial_manifest = _manifest_input(self.source_manifest_path)
         self.game_version = f"convergence-{VERSION}/regulation-11711000"
         self.gaps: list[dict[str, str]] = []
 
     def _load_tables(self) -> None:
         if self._tables:
             return
-        raw = validate_manifest(self.source_manifest_path)
+        raw, digest = _manifest_input(self.source_manifest_path, self._initial_manifest)
         descriptors = {row["name"]: row for row in raw["tables"]}
-        self._manifest = raw
-        self._source_manifest_sha256 = sha256(self.source_manifest_path)
-        self._extractor_version = raw["canonical_source"]["extractor"]
-        self._captured_at = raw["generated_at"]
+        tables = {}
         for name, allowed in PARAM_IMPORT_WHITELIST.items():
             table = read_param(self.param_root, name, allowed)
             if table.sha256 != descriptors[name]["sha256"] or len(table.rows) != descriptors[name]["rows"]:
                 raise ValueError(f"Convergence parameter source mismatch: {name}")
-            self._tables[name] = table
+            tables[name] = table
+        self._extractor_version = raw["canonical_source"]["extractor"]
+        self._captured_at = raw["generated_at"]
+        self._manifest = raw
+        self._source_manifest_sha256 = digest
         self._table_descriptors = descriptors
+        self._tables = tables
 
     def _normalize_row(self, row: Any, table_name: str, kind: str):
         if table_name != "EquipParamWeapon":
@@ -725,21 +751,27 @@ class ConvergenceStructuredImporter(StructuredDataImporter):
 
     def __init__(self, param_root: Path, source_manifest_path: Path) -> None:
         super().__init__(param_root, source_manifest_path)
-        validate_manifest(self.source_manifest_path)
+        self._initial_manifest = _manifest_input(self.source_manifest_path)
         self.game_version = f"convergence-{VERSION}/regulation-11711000"
 
     def _load_tables(self) -> None:
         if self._tables:
             return
-        raw = validate_manifest(self.source_manifest_path)
+        raw, digest = _manifest_input(self.source_manifest_path, self._initial_manifest)
         descriptors = {row["name"]: row for row in raw["tables"]}
-        self._manifest = raw
-        self._captured_at, self._extractor_version = raw["generated_at"], raw["canonical_source"]["extractor"]
+        tables, paths, hashes = {}, {}, {}
         for name, allowed in STRUCTURED_FIELD_WHITELIST.items():
             table = read_param(self.param_root, name, allowed)
             if table.sha256 != descriptors[name]["sha256"] or len(table.rows) != descriptors[name]["rows"]:
                 raise ValueError(f"Convergence structured source mismatch: {name}")
             # Paramdex/editor names are not game text. Their absence remains a
             # source gap; no vanilla reviewed labels or DLC lookup maps enter.
-            self._tables[name] = {key: {field: str(value) for field, value in row.values.items() if value is not None} for key, row in table.rows.items()}
-            self._table_paths[name], self._table_hashes[name] = table.path, table.sha256
+            tables[name] = {key: {field: str(value) for field, value in row.values.items() if value is not None}
+                            for key, row in table.rows.items()}
+            paths[name], hashes[name] = table.path, table.sha256
+            del table
+        self._captured_at, self._extractor_version = raw["generated_at"], raw["canonical_source"]["extractor"]
+        self._manifest = raw
+        self._source_manifest_sha256 = digest
+        self._table_paths, self._table_hashes = paths, hashes
+        self._tables = tables

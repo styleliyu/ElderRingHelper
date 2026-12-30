@@ -15,10 +15,12 @@ from elden_rag.application.wiki_topics import (
     QuestChoiceTopic, RemembranceTopic, TopicCollections, TopicDirectory, TopicReader, TopicRoute, TopicUnavailable, WikiTopics,
 )
 from elden_rag.config import Profile
-from elden_rag.interfaces.entry_access import check_entry_read
+from elden_rag.interfaces.entry_access import GameReaders, check_entry_read
 from elden_rag.interfaces.public_read import listed_identity, public_read
+from elden_rag.interfaces.reader_locks import bind_reader
 from elden_rag.storage.map_routes import _local_record
 from elden_rag.storage.overlay import file_identity
+from elden_rag.storage.repository import active_manifest
 
 
 _ERRORS = {404: "当前资料库没有该专题", 422: "专题查询不接受额外参数", 503: "专题资料暂不可用"}
@@ -114,7 +116,7 @@ def reading_collections_available(app: FastAPI) -> bool:
 
 
 def install_wiki_topics(app: FastAPI) -> None:
-    reader = TopicReader()
+    get_reader = bind_reader(app, TopicReader())
 
     def read(request: Request, response: Response, topic: TopicRoute | None, *,
              slug: str | None = None, directory: bool = False):
@@ -123,8 +125,16 @@ def install_wiki_topics(app: FastAPI) -> None:
         except HTTPException:
             return _error(503)
         state = request.app.state
-        if (state.dataset_id != "eldenring" or access.get("wiki_topics") is not True
-                or (topic == "collections" and public_read(request))):
+        if state.dataset_id != "eldenring" or public_read(request):
+            return _error(404)
+        if access.get("wiki_topics") is not True:
+            # A withdrawn local edition can be restored. Keep its failure
+            # distinct from a missing topic without revealing it to public readers.
+            for service in (state.detail_projection_service, getattr(state, "search_service", None)):
+                repo = getattr(service, "repository", None)
+                manifest = getattr(repo, "manifest", None)
+                if isinstance(manifest, dict) and not active_manifest(manifest, getattr(repo, "build_id", None)):
+                    return _error(503)
             return _error(404)
         if slug is not None and (
             access.get("map_routes") is not True or getattr(state, "detail_enabled", None) is not True
@@ -134,6 +144,7 @@ def install_wiki_topics(app: FastAPI) -> None:
         if request.query_params and not article:
             return _error(422)
         try:
+            readers = GameReaders.capture(request.app)
             if slug is not None:
                 catalog = state.catalog_service
                 facade = getattr(state, "knowledge_facade", None)
@@ -142,18 +153,19 @@ def install_wiki_topics(app: FastAPI) -> None:
                     access=access, slug=slug, lookup=getattr(facade, "get_entry_detail", None),
                 )
                 current = check_entry_read(request, response)
-                if (catalog is not state.catalog_service or facade is not getattr(state, "knowledge_facade", None)
+                if (not readers.current(request.app, request) or facade is not getattr(state, "knowledge_facade", None)
                         or current.get("map_routes") is not True or current.get("wiki_topics") is not True
                         or getattr(state, "detail_enabled", None) is not True or public_read(request)):
                     return _error(503)
                 return result
             catalog, repo = state.catalog_service, state.detail_projection_service.repository
-            result = reader.read(
+            result = get_reader(request).read(
                 catalog, repo, dataset_id=state.dataset_id, access=access, topic=topic, article=article, directory=directory,
             )
-            if directory and (public_read(request) or state.dataset_id != "eldenring"
-                              or check_entry_read(request, response).get("wiki_topics") is not True
-                              or state.catalog_service is not catalog or state.detail_projection_service.repository is not repo):
+            if not readers.current(request.app, request):
+                return _error(503)
+            current = check_entry_read(request, response)
+            if any(current.get(key) != access.get(key) for key in ("wiki_topics", "map_routes", "quest_rewards")):
                 return _error(503)
             return result
         except CollectionNotFound:

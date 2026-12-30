@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import closing, contextmanager
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import sqlite3
 from typing import Iterator
@@ -21,12 +22,15 @@ def release_id(owner: Release) -> str:
 
 @contextmanager
 def create_store(path: Path) -> Iterator[sqlite3.Connection]:
-    with path.open("xb"):
-        pass
-    with closing(sqlite3.connect(path)) as db:
-        db.row_factory = sqlite3.Row
-        schema = Path(__file__).parents[1] / "storage/knowledge.sql"
-        with db:
+    # Baseline builders may commit, VACUUM and inspect this path inside the
+    # context. A rollback alone leaves even an empty store blocking retries.
+    created = None
+    try:
+        with path.open("xb") as handle:
+            created = os.fstat(handle.fileno())
+        with closing(sqlite3.connect(path)) as db, db:
+            db.row_factory = sqlite3.Row
+            schema = Path(__file__).parents[1] / "storage/knowledge.sql"
             # executescript commits any preceding transaction. Enable foreign keys before BEGIN.
             db.executescript("PRAGMA foreign_keys=ON; BEGIN;\n" + schema.read_text(encoding="utf8"))
             yield db
@@ -34,6 +38,15 @@ def create_store(path: Path) -> Iterator[sqlite3.Connection]:
                 raise ValueError("unpublished draft")
             if db.execute("PRAGMA foreign_key_check").fetchone() or db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise ValueError("invalid knowledge projection")
+    except BaseException as error:
+        try:
+            if created is not None and os.path.samestat(created, path.lstat()):
+                path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as cleanup:
+            error.add_note(f"Failed to remove incomplete knowledge store: {cleanup}")
+        raise
 
 
 class Writer:

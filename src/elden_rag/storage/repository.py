@@ -9,12 +9,11 @@ import threading
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import ExitStack, closing
 from copy import deepcopy
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
-from urllib.parse import quote
 
 from elden_rag.domain.alias_keys import alias_lookup_key, name_lookup_key
 from elden_rag.domain.vector import VectorQueryStore
@@ -42,6 +41,19 @@ class RepositoryVersionError(RuntimeError):
     """Raised when a database and its selected manifest do not agree."""
 
 
+def active_manifest(manifest: Mapping[str, Any], build: str | None) -> bool:
+    """Explicit withdrawals apply to both layers. Older editions omit these flags."""
+    if manifest.get("active_build_id", build) != build or manifest.get("build_id", build) != build:
+        return False
+    for scope in (manifest, manifest.get("options"), manifest.get("rag_baseline"), manifest.get("overlay_base")):
+        if scope is not None and (
+            not isinstance(scope, Mapping) or scope.get("withdrawn", False) is not False
+            or scope.get("revoked", False) is not False
+        ):
+            return False
+    return True
+
+
 def _read_json(path: Path) -> dict[str, Any]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
@@ -62,6 +74,41 @@ def _hash_file(path: Path) -> str:
 
 _IDENTITY_MEMBER_LIMIT = 8192
 _IDENTITY_TEXT_LIMIT = 1024 * 1024
+_OVERLAY_NAME_ROW_LIMIT = 16384
+_OVERLAY_NAME_TEXT_LIMIT = 1024 * 1024
+_NameLabel = tuple[str, str, str | None]
+
+
+def _load_overlay_names(
+    db: sqlite3.Connection, build_id: str,
+) -> dict[str, tuple[_NameLabel, ...]]:
+    """Index both effective spellings without losing spaces, ties or missing translations."""
+    by_name: dict[str, list[_NameLabel]] = {}
+    size = 0
+    seen: set[str] = set()
+    with closing(db.execute(
+        "SELECT entity_id, entity_type, name_zh, name_zh_normalized, name_en_normalized "
+        "FROM entities WHERE build_id=? LIMIT ?",
+        (build_id, _OVERLAY_NAME_ROW_LIMIT + 1),
+    )) as rows:
+        for count, (eid, kind, label, zh, en) in enumerate(rows, 1):
+            if (count > _OVERLAY_NAME_ROW_LIMIT or not isinstance(eid, str) or eid in seen
+                    or not isinstance(kind, str)
+                    or any(v is not None and not isinstance(v, str) for v in (label, zh, en))):
+                return {}
+            size += len(eid) + len(kind) + len(label or "") + len(zh or "") + len(en or "")
+            if size > _OVERLAY_NAME_TEXT_LIMIT:
+                return {}
+            seen.add(eid)
+            item = (eid, kind, label)
+            for name in {zh, en}:
+                if name is not None:
+                    by_name.setdefault(name, []).append(item)
+    return {name: tuple(sorted(items)) for name, items in by_name.items()}
+
+
+def _exact_spellings(name: str) -> tuple[str, str]:
+    return " ".join(unicodedata.normalize("NFKC", name).casefold().split()), " ".join(name.split()).lower()
 
 
 def _load_identity_members(
@@ -77,6 +124,10 @@ def _load_identity_members(
         (build_id, _IDENTITY_MEMBER_LIMIT + 1),
     )) as rows:
         for count, (identity, kind, eid) in enumerate(rows, 1):
+            # An overlay can explicitly clear or replace a field. Do not
+            # publish a partial index or let one unrelated row break a lookup.
+            if not isinstance(identity, str) or not isinstance(kind, str) or not isinstance(eid, str):
+                return {}
             characters += len(identity) + len(kind) + len(eid)
             if count > _IDENTITY_MEMBER_LIMIT or characters > _IDENTITY_TEXT_LIMIT:
                 return {}
@@ -167,7 +218,6 @@ class ReadOnlyRepository:
             if active_mount_ctx is None:
                 local_mount_ctx = OverlayMountContext()
                 active_mount_ctx = local_mount_ctx
-            self._prefetch_overlay_hashes(active_mount_ctx)
         self._overlay_mode = False
         self._overlay_base_info: dict[str, Any] | None = None
         self._overlay_source_defaults: dict[str, Any] | None = None
@@ -177,13 +227,16 @@ class ReadOnlyRepository:
         self._conn_tls = threading.local()
         self._conn_lock = threading.Lock()
         self._identity_members: dict[tuple[str, str], tuple[str, ...]] | None = None
+        self._overlay_names: dict[str, tuple[_NameLabel, ...]] | None = None
         self._extra_connections: list[sqlite3.Connection] = []
         self._closed = False
         self._serving_reads = None
         self._serving_reads_status: dict[str, Any] | None = None
-        uri = f"file:{quote(self.database_path.as_posix(), safe='/:%') }?mode=ro"
+        uri = self.database_path.as_uri() + "?mode=ro"
         self._db_uri = uri
         try:
+            if has_ov_manifest:
+                self._prefetch_overlay_hashes(active_mount_ctx)
             self._validate_selected_path(mount_context=active_mount_ctx)
             # FastAPI executes synchronous handlers in worker threads.  This
             # connection is immutable/query-only, so cross-thread reads are
@@ -193,8 +246,12 @@ class ReadOnlyRepository:
             from elden_rag.storage.overlay import (
                 OverlayBaselineError,
                 attach_overlay_runtime_db,
+                file_identity,
                 is_overlay_database,
             )
+            if (self.verified_database_identity is not None
+                    and file_identity(self.database_path) != self.verified_database_identity):
+                raise RepositoryVersionError("selected database changed while opening")
             has_ov_table = is_overlay_database(self._connection)
             if has_ov_table or has_ov_manifest:
                 if not has_ov_table:
@@ -219,12 +276,14 @@ class ReadOnlyRepository:
             self._serving_reads, self._serving_reads_status = ServingReads.open_with_status(
                 self, mount_context=active_mount_ctx
             )
-        except RepositoryVersionError:
-            self.close()
+        except BaseException as exc:
+            try:
+                self.close()
+            except BaseException as cleanup_error:
+                raise exc from cleanup_error
+            if isinstance(exc, sqlite3.Error):
+                raise RepositoryVersionError(f"cannot open read-only database: {exc}") from exc
             raise
-        except sqlite3.Error as exc:
-            self.close()
-            raise RepositoryVersionError(f"cannot open read-only database: {exc}") from exc
         finally:
             if local_mount_ctx is not None:
                 local_mount_ctx.close()
@@ -251,13 +310,13 @@ class ReadOnlyRepository:
         sr_path = self.database_path.with_name("serving-reads.sqlite3")
         if sr_path.is_file():
             try:
-                sr_uri = f"file:{quote(sr_path.as_posix(), safe='/:%')}?mode=ro"
+                sr_uri = sr_path.as_uri() + "?mode=ro"
                 with closing(sqlite3.connect(sr_uri, uri=True)) as sr_db:
                     row = sr_db.execute("SELECT payload FROM metadata").fetchone()
                     if row is not None and row[0]:
                         meta = json.loads(row[0])
-                        if isinstance(meta, dict) and meta.get("overlay"):
-                            sr_base = (meta.get("overlay_base") or {}).get("path")
+                        if isinstance(meta, dict) and meta.get("overlay") and isinstance(meta.get("overlay_base"), Mapping):
+                            sr_base = meta["overlay_base"].get("path")
                             if isinstance(sr_base, str) and sr_base:
                                 resolved = resolve_base_path(sr_base, sr_path.parent)
                                 if resolved.is_file():
@@ -279,6 +338,18 @@ class ReadOnlyRepository:
                 except OSError:
                     pass
 
+    def _worker_files_unchanged(self) -> bool:
+        from elden_rag.storage.overlay import file_identity
+
+        base = self._overlay_base_info
+        if not base or not base.get("database_identity") or not self.verified_database_identity:
+            return False
+        try:
+            return (file_identity(self.database_path) == self.verified_database_identity
+                    and file_identity(base["database_path"]) == base["database_identity"])
+        except OSError:
+            return False
+
     def _ro_conn(self) -> sqlite3.Connection:
         """Return a thread-local read-only SQLite connection in overlay mode to avoid C-mutex contention."""
         if not self._overlay_mode or threading.get_ident() == self._owner_tid:
@@ -287,23 +358,32 @@ class ReadOnlyRepository:
         if conn is not None:
             return conn
         with self._conn_lock:
-            if self._closed:
+            if self._closed or not self._worker_files_unchanged():
                 return self._connection
-            conn = sqlite3.connect(self._db_uri, uri=True, check_same_thread=False)
-            conn.row_factory = sqlite3.Row
+            # A reload may replace either file after the owner was verified.
+            # Only publish complete worker handles for the same pair.
+            conn = None
             try:
+                conn = sqlite3.connect(self._db_uri, uri=True, check_same_thread=False)
+                conn.row_factory = sqlite3.Row
                 base_info = self._overlay_base_info or {}
                 base_uri = base_info.get("base_uri")
                 views_sql = base_info.get("views_sql")
                 if base_uri:
                     conn.execute("ATTACH DATABASE ? AS base", (base_uri,))
+                if not self._worker_files_unchanged():
+                    conn.close()
+                    return self._connection
                 if views_sql:
                     conn.executescript(views_sql)
                 conn.execute("PRAGMA query_only = ON")
                 conn.execute("PRAGMA foreign_keys = ON")
                 conn.execute("PRAGMA cache_size = -2000")
-            except Exception:
-                conn.close()
+            except BaseException as exc:
+                if conn is not None:
+                    conn.close()
+                if isinstance(exc, (sqlite3.OperationalError, OSError)):
+                    return self._connection
                 raise
             self._conn_tls.conn = conn
             self._extra_connections.append(conn)
@@ -392,7 +472,29 @@ class ReadOnlyRepository:
     @property
     def verified_public_release(self) -> bool:
         """A public reader bound to the same verified, standalone release."""
-        binding = getattr(self, "_public_release_binding", None)
+        return self._verified_public_binding(getattr(self, "_public_release_binding", None))
+
+    def legacy_public_source(self, source: Mapping[str, Any]) -> bool:
+        """Recognize the v1 catalogue's exact prose notice only on that live release."""
+        return (
+            source.get("usage_restrictions") == "Synthetic public-safe records; not a game text dump."
+            and source.get("license") == "CC0-1.0"
+            and source.get("source_id") == "demo:public-catalog"
+            and source.get("dataset") == "elden-rag-public-demo"
+            and source.get("revision") == self._current_manifest.get("release_id") == "p3-public-demo-v1"
+            and self.verified_public_release
+        )
+
+    @property
+    def public_titles_at_mount(self) -> bool:
+        """A conflicting outer release ID permits titles only for the original, active catalogue."""
+        if not self._verified_public_binding(getattr(self, "_titles_binding", None)):
+            return False
+        manifest = self.manifest
+        manifest.pop("build_id", None)
+        return active_manifest(manifest, self.build_id)
+
+    def _verified_public_binding(self, binding: tuple[Any, ...] | None) -> bool:
         if (binding is None or self._closed or self.public_only is not True
                 or self._current_manifest.get("public_only") is not True
                 or binding != (self._current_manifest, self.verified_database_identity)
@@ -400,35 +502,32 @@ class ReadOnlyRepository:
             return False
         from elden_rag.storage.overlay import file_identity
 
-        return self.verified_database_identity == file_identity(self.database_path)
+        try:
+            return self.verified_database_identity == file_identity(self.database_path)
+        except OSError:
+            return False
 
     def close(self) -> None:
-        projection = getattr(self, '_serving_reads', None)
-        if projection is not None:
-            if hasattr(projection, 'close'):
-                projection.close()
-            else:
-                projection.db.close()
-            self._serving_reads = None
-        conn_lock = getattr(self, "_conn_lock", None)
-        extra_conns = getattr(self, "_extra_connections", None)
-        if conn_lock is not None and extra_conns is not None:
-            with conn_lock:
+        # Detach while holding the same lock used to register worker readers.
+        # Run callbacks outside it, even if the projection fails to shut down.
+        with ExitStack() as cleanup:
+            with self._conn_lock:
+                if self._closed:
+                    return
                 self._closed = True
                 self._identity_members = None
-                for extra in extra_conns:
-                    try:
-                        extra.close()
-                    except Exception:
-                        pass
-                extra_conns.clear()
-        conn_tls = getattr(self, "_conn_tls", None)
-        if conn_tls is not None and hasattr(conn_tls, "conn"):
-            conn_tls.conn = None
-        connection = getattr(self, "_connection", None)
-        if connection is not None:
-            connection.close()
-            self._connection = None
+                self._overlay_names = None
+                if hasattr(self._conn_tls, "conn"):
+                    self._conn_tls.conn = None
+                if getattr(self, "_connection", None) is not None:
+                    cleanup.callback(self._connection.close)
+                    self._connection = None
+                for extra in self._extra_connections:
+                    cleanup.callback(extra.close)
+                self._extra_connections.clear()
+                projection, self._serving_reads = self._serving_reads, None
+                if projection is not None:
+                    cleanup.callback(projection.close if hasattr(projection, "close") else projection.db.close)
 
     def __enter__(self) -> "ReadOnlyRepository":
         return self
@@ -898,35 +997,42 @@ class ReadOnlyRepository:
 
     def article_member_ids(self, entity_id: str) -> tuple[str, ...]:
         """Expand only a new canonical article; concrete old links stay concrete."""
-        entity = self.get_entity(entity_id)
+        return self._article_member_ids(entity_id, self.get_entity(entity_id))
+
+    def _article_member_ids(self, entity_id: str, entity: Mapping[str, Any] | None) -> tuple[str, ...]:
         identity = str((entity or {}).get('identity_id') or '')
-        if self.public_only or not identity.startswith('er:identity:entry:') or not entity.get('identity_primary'):
+        if not entity or self.public_only or not identity.startswith('er:identity:entry:') or not entity.get('identity_primary'):
             return (entity_id,)
         parts = identity.split(":")
         if len(parts) >= 6 and parts[3] != "eldenring" and parts[4] in ("weapon", "npc"):
             # The article groups navigation, while stats, acquisitions and
             # active skills must describe only the selected affinity record.
             return (entity_id,)
-        return self.identity_member_ids(entity_id)
+        return self._identity_member_ids(identity, entity["entity_type"])
 
     def identity_member_ids(self, entity_id: str) -> tuple[str, ...]:
         """Read an explicit article identity from either a primary or concrete member."""
         entity = self.get_entity(entity_id)
         identity = str((entity or {}).get('identity_id') or '')
-        if self.public_only or not identity.startswith('er:identity:entry:'):
+        if not entity or self.public_only or not identity.startswith('er:identity:entry:'):
             return (entity_id,)
-        if not self._overlay_mode:
+        return self._identity_member_ids(identity, entity["entity_type"])
+
+    def _identity_member_ids(self, identity: str, entity_type: str) -> tuple[str, ...]:
+        # A bound overlay has a complete, read-only entities view. Index that
+        # view rather than base rows so patches and tombstones stay effective.
+        if not self._overlay_mode or self._overlay_base_info:
             with self._conn_lock:
                 if self._closed:
                     raise RepositoryVersionError("identity lookup on a closed repository")
                 if self._identity_members is None:
                     self._identity_members = _load_identity_members(self._connection, self.build_id)
-                members = self._identity_members.get((identity, entity["entity_type"]))
+                members = self._identity_members.get((identity, entity_type))
                 if members is not None:
                     return members
         return tuple(row[0] for row in self._connection.execute(
             'SELECT entity_id FROM entities WHERE build_id=? AND identity_id=? AND entity_type=? ORDER BY entity_id',
-            (self.build_id, identity, entity['entity_type']),
+            (self.build_id, identity, entity_type),
         ))
 
     def get_evidence(self, evidence_id: str) -> dict[str, Any] | None:
@@ -1415,51 +1521,55 @@ class ReadOnlyRepository:
             for row in rows
         )
 
+    def _indexed_name_labels(self, name: str, limit: int) -> tuple[_NameLabel, ...] | None:
+        # Only a mounted local overlay has an immutable effective view and
+        # no public redaction. Use the ordinary reader in every other case.
+        if not getattr(self, "_overlay_mode", False) or self.public_only or not self._overlay_base_info:
+            return None
+        with self._conn_lock:
+            if self._closed:
+                raise RepositoryVersionError("name lookup on a closed repository")
+            if self._overlay_names is None:
+                self._overlay_names = _load_overlay_names(self._connection, self.build_id)
+            index = self._overlay_names
+        if not index:
+            return None
+        normalized, raw = _exact_spellings(name)
+        items = index.get(normalized, ())
+        if raw != normalized:
+            items = tuple(sorted(set(items).union(index.get(raw, ()))))
+        return items[:limit]
+
+    def find_name_labels(self, name: str, *, limit: int = 50) -> tuple[dict[str, Any], ...]:
+        """Look up display labels with the same ordering and visibility as exact names."""
+        self._validate_limit(limit)
+        labels = self._indexed_name_labels(name, limit)
+        if labels is not None:
+            return tuple({"entity_id": eid, "entity_type": kind, "name_zh": zh} for eid, kind, zh in labels)
+        return tuple(
+            {field: row.get(field) for field in ("entity_id", "entity_type", "name_zh")}
+            for row in self.find_entities_by_name(name, limit=limit)
+        )
+
     def find_entities_by_name(self, name: str, *, limit: int = 50) -> tuple[dict[str, Any], ...]:
         self._validate_limit(limit)
-        normalized = " ".join(unicodedata.normalize("NFKC", name).casefold().split())
-        raw_norm = " ".join(name.strip().split()).lower()
-        match_norms = {normalized, raw_norm}
+        labels = self._indexed_name_labels(name, limit)
+        if labels is not None:
+            entities = self.get_entities_many(eid for eid, _, _ in labels)
+            return tuple(entities[eid] for eid, _, _ in labels if eid in entities)
+        normalized, raw_norm = _exact_spellings(name)
         if getattr(self, "_overlay_mode", False):
-            # Use indexed alias lookup + primary-key point lookup instead of scanning 3-way `entities` view.
-            hits = self.find_alias_matches(normalized, limit=limit * 4)
-            if raw_norm != normalized:
-                hits = (*hits, *self.find_alias_matches(raw_norm, limit=limit * 4))
-            seen_ids: list[str] = []
-            seen_set: set[str] = set()
-            ent_map: dict[str, dict[str, Any]] = {}
-            for h in hits:
-                ent = h["entity"]
-                eid = str(ent["entity_id"])
-                ent_map[eid] = ent
-                if eid in seen_set:
-                    continue
-                if ent.get("name_zh_normalized") in match_norms or ent.get("name_en_normalized") in match_norms:
-                    seen_set.add(eid)
-                    seen_ids.append(eid)
-            if not seen_ids:
-                # Fallback for entities without alias rows or fullwidth/halfwidth differences
-                ph = ",".join("?" for _ in match_norms)
-                m_tuple = tuple(sorted(match_norms))
-                rows = self._connection.execute(
-                    f"""
-                    SELECT * FROM entities
-                    WHERE build_id = ? AND (name_zh_normalized IN ({ph}) OR name_en_normalized IN ({ph}))
-                    ORDER BY entity_id
-                    LIMIT ?
-                    """,
-                    (self.build_id, *m_tuple, *m_tuple, limit),
-                ).fetchall()
-                for row in rows:
-                    value = self._redact_entity(self._decode_row("entities", row))
-                    if value is not None:
-                        eid = str(value["entity_id"])
-                        ent_map[eid] = value
-                        if eid not in seen_set:
-                            seen_set.add(eid)
-                            seen_ids.append(eid)
-            seen_ids.sort()
-            return tuple(ent_map[eid] for eid in seen_ids[:limit] if eid in ent_map)
+            # Alias coverage can be partial even for exact formal-name ties.
+            # Match the same effective columns as the bounded index, including
+            # when a public or oversized reader cannot use it.
+            ids = tuple(row[0] for row in self._ro_conn().execute(
+                "SELECT entity_id FROM entities WHERE build_id = ? "
+                "AND (name_zh_normalized IN (?, ?) OR name_en_normalized IN (?, ?)) "
+                "ORDER BY entity_id LIMIT ?",
+                (self.build_id, normalized, raw_norm, normalized, raw_norm, limit),
+            ))
+            entities = self.get_entities_many(ids)
+            return tuple(entities[eid] for eid in ids if eid in entities)
         # Ordering the bilingual OR directly can make SQLite walk the whole build in ID order.
         # Find IDs with each name index first, then limit the combined, ordered candidates.
         rows = self._connection.execute(
@@ -2447,31 +2557,35 @@ class ReadOnlyRepository:
             base_bid = str(base_info.get("build_id") or "")
             linked_queries = []
             if self._overlay_has_acq_linked:
-                linked_queries.append(overlay_linked_acquisitions_select_sql("?", "?"))
+                linked_queries.append(overlay_linked_acquisitions_select_sql("?", "?", by_entity=True))
             if base_info.get("has_acq_linked_v2"):
-                linked_queries.append(overlay_linked_acquisitions_v2_select_sql("?", "?"))
+                linked_queries.append(overlay_linked_acquisitions_v2_select_sql("?", "?", by_entity=True))
             grouped: dict[str, list[dict[str, Any]]] = {eid: [] for eid in ids}
             for batch in self._batches(ids):
                 ph = ",".join("?" for _ in batch)
+                # Keep the requested IDs outermost. Even a single article with
+                # eleven levels can otherwise trigger a full baseline scan.
+                selected = ",".join("(?)" for _ in batch)
                 base_rows = conn.execute(
                     f"""
+                    WITH selected(entity_id) AS (VALUES {selected})
                     SELECT a.acquisition_id, ? AS build_id, m.entity_id AS entity_id,
                            a.region, a.location, a.acquisition_type, a.source_entity_id,
                            a.requirements_json, a.prerequisites_json, a.earliest_stage,
                            a.is_repeatable, a.local_param_row_id, a.source_flag_id,
                            a.source_record_id, a.source_tags_json, a.verification_status,
                            COALESCE(sp.payload_json, a.source_refs_json) AS source_refs_json
-                    FROM main.ov_members AS m
-                    JOIN base.acquisitions AS a ON a.build_id = ? AND a.entity_id = m.base_entity_id
+                    FROM selected
+                    CROSS JOIN main.ov_members AS m ON m.entity_id = selected.entity_id
+                    CROSS JOIN base.acquisitions AS a ON a.build_id = ? AND a.entity_id = m.base_entity_id
                     LEFT JOIN main.ov_source_pool AS sp ON sp.ref_id = m.source_ref_id
-                    WHERE m.entity_id IN ({ph})
-                      AND m.storage_mode IN ('inherited_full', 'field_override')
+                    WHERE m.storage_mode IN ('inherited_full', 'field_override')
                       AND NOT EXISTS (
                           SELECT 1 FROM main.ov_acquisitions_removed AS r
                           WHERE r.acquisition_id = a.acquisition_id
                       )
                     """,
-                    (self.build_id, base_bid, *batch),
+                    (*batch, self.build_id, base_bid),
                 ).fetchall()
                 local_rows = conn.execute(
                     f"""
@@ -2717,7 +2831,7 @@ class ReadOnlyRepository:
             raise RepositoryVersionError("database semantic manifest hash does not match current manifest")
         try:
             payload = json.loads(row["manifest_json"])
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, UnicodeDecodeError, TypeError) as exc:
             raise RepositoryVersionError("database manifest_json is invalid") from exc
         semantic_hash = hashlib.sha256(
             json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -2727,19 +2841,24 @@ class ReadOnlyRepository:
         # Matching build hashes alone do not bind the external public_only bit
         # to the data. Keep normal local mounts unchanged on any disagreement.
         self._public_release_binding = None
+        self._titles_binding = None
         manifest = self._current_manifest
         if (self.public_only is True and self.verified_database_identity is not None
                 and not self._overlay_mode and isinstance(payload, dict)
                 and manifest.get("public_only") is True and payload.get("public_only") is True
                 and manifest.get("profile") == payload.get("profile") == "public-demo"
                 and manifest.get("schema_version") == payload.get("schema_version") == 1
-                and manifest.get("build_id") == payload.get("build_id") == self.build_id
+                and payload.get("build_id") == self.build_id
                 and isinstance(payload.get("release_id"), str) and payload["release_id"]
                 and manifest.get("release_id") == payload["release_id"]
                 and isinstance(payload.get("source_catalog"), dict)
                 and isinstance(manifest.get("source_catalog_sha256"), str)
                 and manifest["source_catalog_sha256"] == payload["source_catalog"].get("sha256")):
-            self._public_release_binding = (dict(manifest), self.verified_database_identity)
+            binding = (deepcopy(manifest), self.verified_database_identity)
+            if manifest.get("build_id") == self.build_id:
+                self._public_release_binding = binding
+            elif isinstance(manifest.get("build_id"), str) and manifest["build_id"]:
+                self._titles_binding = binding
         self.guide_dataset_id = guide_dataset_id(payload)
         self.is_mod_guide = (
             isinstance(payload, dict) and payload.get("chunk_version") == "mod-guide-v1"

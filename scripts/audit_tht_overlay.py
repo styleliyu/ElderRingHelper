@@ -21,7 +21,8 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 import hashlib
 import json
 from pathlib import Path
@@ -29,7 +30,6 @@ import shutil
 import sqlite3
 import tempfile
 from typing import Any
-from urllib.parse import quote
 
 from fastapi.testclient import TestClient
 
@@ -108,9 +108,16 @@ def _dir_file_breakdown(base_dir: Path) -> dict[str, Any]:
     }
 
 
+@contextmanager
+def _read_only_database(path: Path) -> Iterator[sqlite3.Connection]:
+    # A literal "%20" in a filename must stay distinct from a space.
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        yield db
+
+
 def _sqlite_table_breakdown(db_path: Path) -> dict[str, Any]:
-    uri = f"file:{quote(db_path.resolve().as_posix(), safe='/:%')}?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True)) as db:
+    with _read_only_database(db_path) as db:
         page_size = int(db.execute("PRAGMA page_size").fetchone()[0])
         page_count = int(db.execute("PRAGMA page_count").fetchone()[0])
         tables = [
@@ -384,8 +391,6 @@ def _compare_logical(name_a: str, snap_a: dict[str, Any], name_b: str, snap_b: d
 def _collect_real_examples(ov_dir: Path) -> dict[str, Any]:
     """Capture raw sparse storage rows, per-field physical inventory, effective query rows,
     acquisition link breakdown, vector status, and evidence chains for real showcase cases."""
-    from elden_rag.storage.overlay import ENTITY_OVERLAY_FIELDS, load_overlay_field_defaults
-
     det_m = read(ov_dir / "detail/current-manifest.json")
     det_db_path = ov_dir / "detail" / det_m["database_path"]
     rag_m = read(ov_dir / "rag/current-manifest.json")
@@ -399,9 +404,15 @@ def _collect_real_examples(ov_dir: Path) -> dict[str, Any]:
     }
     review = read(ov_dir / "review-manifest.json")["entities"]
 
-    uri = f"file:{quote(det_db_path.resolve().as_posix(), safe='/:%')}?mode=ro"
-    raw_db = sqlite3.connect(uri, uri=True)
-    raw_db.row_factory = sqlite3.Row
+    with _read_only_database(det_db_path) as raw_db:
+        return _read_examples(ov_dir, raw_db, reused_vec_eids, review)
+
+
+def _read_examples(
+    ov_dir: Path, raw_db: sqlite3.Connection, reused_vec_eids: set[str], review: dict[str, Any],
+) -> dict[str, Any]:
+    from elden_rag.storage.overlay import ENTITY_OVERLAY_FIELDS, load_overlay_field_defaults
+
     field_defaults = load_overlay_field_defaults(raw_db)
     has_acq_linked = (
         raw_db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ov_acquisitions_linked'").fetchone()
@@ -545,7 +556,6 @@ def _collect_real_examples(ov_dir: Path) -> dict[str, Any]:
                 },
                 "evidence_chain": review.get(eid),
             }
-    raw_db.close()
     return examples
 
 
@@ -599,6 +609,19 @@ def _verify_baseline_disconnect_isolation(ov_dir: Path, baseline_dir: Path) -> d
                 "error_recorded": err_recorded,
             }
     return results
+
+
+def _storage_modes(path: Path) -> tuple[Counter[str], Counter[str], Counter[str]]:
+    by_mode: Counter[str] = Counter()
+    by_reason: Counter[str] = Counter()
+    by_diff: Counter[str] = Counter()
+    with _read_only_database(path) as db:
+        for row in db.execute("SELECT entity_id, storage_mode, diff_status, mapping_status, reuse_reason FROM ov_members"):
+            mode = str(row["storage_mode"])
+            by_mode[mode] += 1
+            by_reason[f"{mode}|{row['reuse_reason']}"] += 1
+            by_diff[f"{mode}|{row['diff_status']}"] += 1
+    return by_mode, by_reason, by_diff
 
 
 def run_audit(
@@ -656,15 +679,7 @@ def run_audit(
     # 3. Storage-mode breakdown by primary vs all entities & reasons
     ov1_det_m = read(ov1_dir / "detail/current-manifest.json")
     ov1_det_db = ov1_dir / "detail" / ov1_det_m["database_path"]
-    with closing(sqlite3.connect(f"file:{quote(ov1_det_db.resolve().as_posix(), safe='/:%')}?mode=ro", uri=True)) as rdb:
-        rdb.row_factory = sqlite3.Row
-        storage_by_mode = Counter()
-        storage_by_reason = Counter()
-        storage_by_mode_and_diff = Counter()
-        for r in rdb.execute("SELECT entity_id, storage_mode, diff_status, mapping_status, reuse_reason FROM ov_members"):
-            storage_by_mode[str(r["storage_mode"])] += 1
-            storage_by_reason[f"{r['storage_mode']}|{r['reuse_reason']}"] += 1
-            storage_by_mode_and_diff[f"{r['storage_mode']}|{r['diff_status']}"] += 1
+    storage_by_mode, storage_by_reason, storage_by_mode_and_diff = _storage_modes(ov1_det_db)
 
     # Primary catalog 5-tier breakdown
     prim_mod_diff_counts = Counter(

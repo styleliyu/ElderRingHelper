@@ -1,28 +1,32 @@
 import json
+import shutil
 import sqlite3
+from contextlib import closing
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from elden_rag.application import search_projection
-from elden_rag.storage.serving_reads import ServingReads
+from elden_rag.storage import ReadOnlyRepository
+from elden_rag.storage.serving_reads import ServingReads, prepare
 
 
 @pytest.mark.parametrize("field", [None, "rules", "database_sha256", "build_id", "public_only"])
 def test_v028_read_projection_requires_complete_binding(tmp_path, field):
-    repo = SimpleNamespace(database_path=tmp_path / "knowledge.sqlite3", public_only=False,
-                           manifest={"database_sha256": "source"}, build_id="fixture")
-    meta = dict(version=1, rules="84f4340451007c18418e2d319bcd94a7b1638e94822407681081b9b2d68a82c4",
-                kind="rag", build_id="fixture", public_only=False, database_sha256="source")
-    if field:
-        meta[field] = "other"
-    db = sqlite3.connect(tmp_path / "serving-reads.sqlite3")
-    db.execute("CREATE TABLE metadata(payload TEXT)")
-    db.execute("INSERT INTO metadata VALUES (?)", (json.dumps(meta),))
-    for name in ("chunks", "chunk_payloads", "evidence_selection", "fts_links"):
-        db.execute(f"CREATE TABLE {name}(id TEXT)")
-    db.commit()
-    db.close()
+    release = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"
+    shutil.copytree(release.parent, tmp_path, dirs_exist_ok=True)
+    with ReadOnlyRepository.open_manifest(tmp_path / release.name) as source:
+        path = prepare(source)
+        expected = next(source.iter_chunks())
+        repo = SimpleNamespace(database_path=source.database_path, public_only=source.public_only,
+                               manifest=source.manifest, build_id=source.build_id)
+    with closing(sqlite3.connect(path)) as db, db:
+        meta = json.loads(db.execute("SELECT payload FROM metadata").fetchone()[0])
+        meta["rules"] = "84f4340451007c18418e2d319bcd94a7b1638e94822407681081b9b2d68a82c4"
+        if field:
+            meta[field] = "other"
+        db.execute("UPDATE metadata SET payload=?", (json.dumps(meta),))
     projection = ServingReads.open(repo)
     if field:
         assert projection is None
@@ -30,6 +34,7 @@ def test_v028_read_projection_requires_complete_binding(tmp_path, field):
         assert projection is not None
         try:
             assert projection.db.execute("PRAGMA query_only").fetchone()[0] == 1
+            assert projection.chunk_rows([expected["chunk_id"]]) == {expected["chunk_id"]: expected}
             with pytest.raises(sqlite3.OperationalError):
                 projection.db.execute("DELETE FROM metadata")
         finally:

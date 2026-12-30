@@ -18,7 +18,6 @@ import sqlite3
 import tempfile
 from threading import RLock
 from typing import Any
-from urllib.parse import quote
 
 from elden_rag.retrieval.fuzzy import (
     FuzzySearchConfig, bounded_damerau_levenshtein, normalize_fuzzy_text,
@@ -219,7 +218,7 @@ class SourceSearchService:
             frequency = Counter(data["body_frequency"])
             if any(not isinstance(value, int) or value < 1 for value in frequency.values()):
                 return False
-            uri = "file:" + quote((root / "bodies.sqlite3").as_posix(), safe="/:%") + "?mode=ro"
+            uri = (root / "bodies.sqlite3").resolve().as_uri() + "?mode=ro"
             connection = sqlite3.connect(uri, uri=True, check_same_thread=False)
             connection.execute("PRAGMA query_only=ON")
             if connection.execute("SELECT count(*) FROM bodies").fetchone()[0] != sum(bool(record.body) for record in records.values()):

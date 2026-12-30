@@ -627,8 +627,11 @@ function followReadingColumns(sections: HTMLElement, signal: AbortSignal) {
 export function mountEntryDetailPage(container: HTMLElement, options: EntryDetailPageOptions): () => void {
   const state = parseDetailState(options.query);
   const pageQuery = new URLSearchParams(options.query);
-  for (const key of ["version", "context", "upgrade", "upgrade_level", "affinity"]) pageQuery.delete(key);
+  // Update validated fields in place so removing a workshop choice restores the link exactly.
+  pageQuery.delete("version");
+  pageQuery.delete("upgrade_level");
   if (state.context) pageQuery.set("context", state.context);
+  else pageQuery.delete("context");
   let currentEntityId = options.entityId;
   const setConfig = (query: URLSearchParams, affinity: string, level: number | null): void => {
     if (affinity) query.set("affinity", affinity);
@@ -758,6 +761,8 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       const activeUpgrade = activeStat?.upgrade_level ?? state.upgradeLevel ?? 0;
       if (weaponData && (canonicalId !== options.entityId || next.affinity || next.upgradeLevel !== null)) {
         setConfig(pageQuery, activeAffinity, activeUpgrade);
+      } else {
+        setConfig(pageQuery, "", null);
       }
 
       const replaceEntryQuery = (query: URLSearchParams) => {
@@ -917,6 +922,9 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         });
       }
       const actions = widgetRoots.contentRoot.querySelector<HTMLElement>(".entry-tools");
+      const addTool = (button: HTMLElement) => {
+        actions?.insertBefore(button, actions.querySelector(":scope > .entry-replacements"));
+      };
       if (options.api.datasetId === MARKET_OWNER) {
         const stock = widgetRoots.contentRoot.querySelector(".guide-stock");
         const purchase = response.mod_item?.facts.some(f => {
@@ -932,7 +940,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
             }),
           });
           if (stock) stock.before(button);
-          else actions?.append(button);
+          else addTool(button);
         }
       }
       if (actions && options.savedLibrary && options.saveEntry) {
@@ -1025,13 +1033,13 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       if (response.image && (!options.guide || options.guide.mod_collection?.illustrated)) {
         if (options.multiIcon) {
           const button = multiSimilarIconButton(options.multiIcon, response, controller.signal);
-          if (button) actions?.append(button);
+          if (button) addTool(button);
         } else {
           void options.similarAvailable?.then(available => {
             if (!available || !active()) return;
             const button = iconSearchButton(options.api.iconSearch.bind(options.api), options.api.datasetId,
               () => ({ entity_id: canonicalId }), true, controller.signal, { api: options.api, source: response });
-            actions?.append(button);
+            addTool(button);
           });
         }
       }

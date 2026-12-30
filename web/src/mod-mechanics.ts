@@ -32,6 +32,10 @@ export function hasModMechanics(owner: string) {
   return interests.has(owner);
 }
 
+export function mechanicNoteQuery(owner: string) {
+  return new URLSearchParams({ include: owner.endsWith("-guide") ? "overview" : "mechanic" });
+}
+
 export function ownsModMechanic(owner: string, id: string) {
   const prefix = owner === "convergence" ? "conv" : owner === "the-hollow-throne" ? "tht" : owner;
   return interests.has(owner) && typeof id === "string" && id.startsWith("er:mechanic:" + prefix + "-")
@@ -178,7 +182,7 @@ function noteReader({ api, book, signal, current, stale }: Library, index: Mecha
   let edition: { profile: string; data?: string | null; guide?: string } | undefined;
 
   async function load(row: MechanicTitle) {
-    const detail = await api.entryDetail<EntryDetailResponse>(row.id, new URLSearchParams(), signal);
+    const detail = await api.entryDetail<EntryDetailResponse>(row.id, mechanicNoteQuery(book.id), signal);
     if (!current() || detail.status !== "found") return;
     if (detail.build_id !== index.build || ("dataset_id" in detail && detail.dataset_id !== book.id)
       || (edition && (detail.profile !== edition.profile || detail.data_version !== edition.data))) {

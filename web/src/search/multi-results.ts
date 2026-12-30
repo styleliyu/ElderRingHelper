@@ -8,6 +8,7 @@ import { renderCatalogResults, type ResultActions } from "./catalog";
 import { PageUnavailable, type GroupPage } from "./multi-query";
 import type { ReadingArticle, ReadingPage } from "./multi-reading";
 import { renderSearchResult } from "./page";
+import { allowsResultIntent } from "./intent-links";
 import { bindingLabel, prepareSearchPresentation } from "./question";
 import { renderVisualResults } from "./visual";
 
@@ -187,7 +188,8 @@ function renderMatches(
       if (seen.has(id)) continue;
       seen.add(id);
       const binding = bindingLabel(conditions?.question, item.entity_id);
-      list.append(renderSearchResult(item, controls.actions, choice.id, binding, !weak && data.status === "ok", conditions));
+      list.append(renderSearchResult(item, controls.actions, choice.id, binding,
+        !weak && allowsResultIntent(data, item, choice.id), conditions));
     }
     if (!list.childElementCount) return;
     if (weak) {

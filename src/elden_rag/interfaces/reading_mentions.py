@@ -12,13 +12,14 @@ from elden_rag.application.reading_mentions import (
 )
 from elden_rag.interfaces.entry_access import check_entry_read
 from elden_rag.interfaces.public_read import public_read
+from elden_rag.interfaces.reader_locks import bind_reader
 from elden_rag.retrieval.pagination import CursorError
 from elden_rag.storage import RepositoryVersionError
 
 
 def install_reading_mentions(app: FastAPI) -> None:
-    reader = ReadingMentionsReader()
-    guide_reader = GuideMentionsReader()
+    get_reader = bind_reader(app, ReadingMentionsReader())
+    get_guide_reader = bind_reader(app, GuideMentionsReader())
 
     @app.get("/v1/entries/{entity_id}/mentions", response_model=ReadingMentions, responses={
         404: {"description": "Unknown entry"}, 409: {"description": "Stale mention cursor"},
@@ -38,7 +39,7 @@ def install_reading_mentions(app: FastAPI) -> None:
                 bound = state.guide_reading
                 if state.detail_diagnostics.get("build_id", bound.detail_build) != bound.detail_build:
                     return ReadingMentions(dataset_id=state.dataset_id, entity_id=entity_id, build_id=bound.detail_build)
-                return guide_reader.read(
+                return get_guide_reader(request).read(
                     bound.catalog, dataset_id=state.dataset_id, entity_id=entity_id,
                     items=bound.items, digest=bound.digest, language=lang, limit=limit, cursor=cursor,
                 )
@@ -49,7 +50,7 @@ def install_reading_mentions(app: FastAPI) -> None:
                 candidate = getattr(facade, "_entry_detail_service", None)
                 if getattr(candidate, "search_service", None) is state.detail_projection_service:
                     chapter_reader = candidate
-            return reader.read(
+            return get_reader(request).read(
                 state.catalog_service, state.detail_projection_service.repository,
                 dataset_id=state.dataset_id, entity_id=entity_id, limit=limit, cursor=cursor,
                 permitted=permitted, chapter_reader=chapter_reader,

@@ -6,7 +6,7 @@ import re
 from typing import Callable
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -14,6 +14,8 @@ from starlette.concurrency import run_in_threadpool
 from elden_rag.config import FeedbackConfig
 from elden_rag.domain.entry_feedback import EntryFeedback, SiteFeedback
 from elden_rag.storage.feedback_repository import FeedbackError, FeedbackRepository
+
+from .reader_locks import bind_reader
 
 
 class FeedbackReceipt(BaseModel):
@@ -67,8 +69,10 @@ def _client_address(request: Request, config: FeedbackConfig) -> str:
 
 def create_feedback_router(config: FeedbackConfig, repository: FeedbackRepository,
                            validate_entry: Callable[[EntryFeedback], str], *,
-                           current_profile: Callable[[], str] | None = None) -> APIRouter:
+                           current_profile: Callable[[], str] | None = None,
+                           owner: FastAPI | None = None) -> APIRouter:
     router = APIRouter()
+    lookup = bind_reader(owner, repository) if owner is not None else lambda _: repository
 
     @router.post("/v1/entry-feedback", status_code=201, response_model=FeedbackReceipt,
                  responses={200: {"model": FeedbackReceipt}, **{
@@ -122,14 +126,15 @@ def create_feedback_router(config: FeedbackConfig, repository: FeedbackRepositor
             except (ValueError, UnicodeError, ValidationError, RecursionError):
                 raise FeedbackError(422, "invalid_feedback") from None
             client = _client_address(request, config)
+            store = lookup(request)
 
             def persist() -> tuple[dict[str, str], bool]:
                 if current_profile is not None:
-                    replay = repository.replay(payload, key, current_profile())
+                    replay = store.replay(payload, key, current_profile())
                     if replay is not None:
                         return replay, False
                 profile = (current_profile() if current_profile is not None else "local-full") if isinstance(payload, SiteFeedback) else validate_entry(payload)
-                return repository.submit(payload, key, client, profile)
+                return store.submit(payload, key, client, profile)
 
             receipt, created = await run_in_threadpool(persist)
             return JSONResponse(receipt, status_code=201 if created else 200,

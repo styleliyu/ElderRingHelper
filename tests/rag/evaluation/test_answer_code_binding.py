@@ -8,6 +8,19 @@ import pytest
 from elden_rag.evaluation import final_audit
 
 
+@pytest.mark.parametrize("relative", [
+    "answering/acquisition_gate.py",
+    "application/search_keyword_evidence.py",
+    "application/search_public_stats.py",
+    "application/search_relationships.py",
+    "retrieval/description_target.py",
+])
+def test_answer_proof_sources_are_fingerprinted_once(relative: str) -> None:
+    path = "src/elden_rag/" + relative
+    assert final_audit.P3_CODE_PATHS.count(path) == 1
+    assert (Path(__file__).resolve().parents[3] / path).is_file()
+
+
 def test_answer_guard_dependencies_are_included_in_the_code_binding() -> None:
     assert {
         "src/elden_rag/answering/text_support.py",

@@ -87,8 +87,7 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
             (self.build_id,),
         ).fetchall())
 
-    def article_member_ids(self, entity_id: str) -> tuple[str, ...]:
-        entity = self.get_entity(entity_id)
+    def _article_member_ids(self, entity_id: str, entity: Mapping[str, Any] | None) -> tuple[str, ...]:
         options = self._current_manifest.get('options') or {}
         if (not self.public_only and options.get('entry_content') and entity
                 and entity.get('identity_id') and entity.get('identity_primary')
@@ -97,7 +96,7 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
                 "SELECT entity_id FROM entities WHERE build_id=? AND identity_id=? AND entity_type IN ('character','boss','creature') ORDER BY entity_id",
                 (self.build_id, entity['identity_id']),
             ))
-        return super().article_member_ids(entity_id)
+        return super()._article_member_ids(entity_id, entity)
 
     @property
     def database_schema_version(self) -> int:
@@ -732,21 +731,22 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         with self._conn_lock:
             if self._closed:
                 raise RepositoryVersionError("skill lookup on a closed repository")
-            if self._skill_owner_index is None:
-                self._skill_owner_index = SkillOwnerIndex.load(
-                    self._connection, self.build_id, overlay=getattr(self, "_overlay_mode", False),
-                )
-            return self._skill_owner_index
+            index = SkillOwnerIndex.for_repository(self, self._skill_owner_index)
+            # A rollback to a savepoint can invalidate a transaction's view.
+            self._skill_owner_index = None if self._connection.in_transaction else index
+            return index
 
     def close(self) -> None:
-        super().close()
-        self._weapon_type_ids = None
-        self._skill_owner_index = None
-        if self._scaling_index is not None:
-            self._scaling_index.close()
-            self._scaling_index = None
-        self._guide_link_index = None
-        self._armor_slot_ids = None
+        try:
+            super().close()
+        finally:
+            self._weapon_type_ids = None
+            self._skill_owner_index = None
+            self._guide_link_index = None
+            self._armor_slot_ids = None
+            scaling, self._scaling_index = self._scaling_index, None
+            if scaling is not None:
+                scaling.close()
 
     def counts(self) -> dict[str, int]:
         counts = super().counts()
@@ -1425,7 +1425,7 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
             raise RepositoryVersionError("database semantic manifest hash does not match current manifest")
         try:
             payload = json.loads(row["manifest_json"])
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, UnicodeDecodeError, TypeError) as exc:
             raise RepositoryVersionError("database manifest_json is invalid") from exc
         semantic_hash = hashlib.sha256(
             json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")

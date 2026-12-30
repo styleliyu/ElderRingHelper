@@ -24,6 +24,7 @@ from elden_rag.interfaces.seo_urls import (
     _public_base_url,
     _spa_home_url,
     _with_lang,
+    current_catalogs,
     listed_article,
     mounted_catalogs,
 )
@@ -59,14 +60,18 @@ class _Inventory:
     longest: int
 
     @classmethod
-    def collect(cls, key: str, catalog: CatalogService, *, ui: bool, detail: bool) -> _Inventory:
+    def collect(
+        cls, key: str, catalog: CatalogService, *, ui: bool, detail: bool,
+        primary: tuple[str, ...] | None = None,
+    ) -> _Inventory:
         paths = [_UI_ROOT] if ui and key == "eldenring" else []
         paths.append(_catalog_path(key))
         if detail:
             # Only canonical catalogue keys have public pages. The member
             # lists also contain related and duplicate source records.
-            paths.extend(_entry_path(key, eid) for eid in sorted(catalog.member_ids)
-                         if listed_article(catalog, eid) == eid)
+            if primary is None:
+                primary = tuple(eid for eid in catalog.member_ids if listed_article(catalog, eid) == eid)
+            paths.extend(_entry_path(key, eid) for eid in sorted(primary))
         return cls(tuple(paths), max(map(len, paths)))
 
     def capacity(self, base: bytes) -> int:
@@ -129,40 +134,97 @@ def _index(base: bytes, counts: dict[str, int]) -> Response:
     return Response(xml.getvalue(), media_type=_XML, headers=_CACHE)
 
 
+def _changed() -> HTTPException:
+    return HTTPException(503, "catalogue changed", headers={"Cache-Control": "no-store"})
+
+
 class _Sitemaps:
     """Bound one app's cache to its current immutable catalogues and one origin."""
 
     def __init__(self) -> None:
         self.lock = Lock()
-        self.signature: tuple = ()
+        self.signatures: dict[str, tuple[tuple, tuple[str, ...] | None]] = {}
         self.inventory: dict[str, _Inventory] = {}
         self.base = b""
         self.shards: OrderedDict[tuple[str, int], bytes] = OrderedDict()
         self.size = 0
 
-    def _refresh(self, app: FastAPI, base: bytes) -> None:
+    def _discard(self, key: str) -> None:
+        self.signatures.pop(key, None)
+        self.inventory.pop(key, None)
+        for shard in tuple(self.shards):
+            if shard[0] == key:
+                self.size -= len(self.shards.pop(shard))
+
+    def _complete(self, key: str, catalog: CatalogService, identity: tuple) -> bool:
+        previous = self.signatures.get(key)
+        if previous is None or previous[0] != identity:
+            return False
+        primary = previous[1]
+        return primary is not None and len(primary) == len(catalog.member_ids) and catalog._full_inventory()
+
+    def _refresh(
+        self, app: FastAPI, base: bytes, target: str | None, *, verify: bool = False,
+    ) -> dict[str, _Inventory]:
+        if self.base != base:
+            self.base = base
+            self.shards.clear()
+            self.size = 0
         mounts = {"eldenring": app, **getattr(app.state, "dataset_apps", {})}
-        ui = bool(getattr(app.state, "ui_available", False))
-        sources = {}
-        for public in mounted_catalogs(app):
-            state = mounts[public.dataset_id].state
-            sources[public.dataset_id] = state.catalog_service, getattr(state, "knowledge_facade", None) is not None
-        signature = (ui, tuple(
-            (key, id(catalog), id(catalog.member_ids), catalog.build_id, detail,
-             len(catalog.member_ids) if isinstance(catalog.member_ids, Mapping) else None)
-            for key, (catalog, detail) in sources.items()
-        ))
-        if self.signature == signature and self.base == base:
-            return
-        if self.signature != signature:
-            self.inventory = {
-                key: _Inventory.collect(key, catalog, ui=ui, detail=detail)
-                for key, (catalog, detail) in sources.items()
-            }
-            self.signature = signature
-        self.base = base
-        self.shards.clear()
-        self.size = 0
+        sites = {site.dataset_id: site for site in current_catalogs(app, dataset_id=target) if site.dataset_id in mounts}
+        scope = self.inventory.keys() if target is None else {target}
+        for key in scope - sites.keys():
+            self._discard(key)
+        selected = {}
+        for key, site in sites.items():
+            state = mounts[key].state
+            catalog = state.catalog_service
+            detail = (getattr(state, "knowledge_facade", None) is not None
+                      and getattr(catalog, "_closed", False) is not True)
+            ui = key == "eldenring" and bool(getattr(app.state, "ui_available", False))
+            members = catalog.member_ids
+            primary = None
+            visible = site.entry_visible
+            identity = (id(catalog), id(members), catalog.build_id, detail, ui, id(visible))
+            # A complete indexed catalogue can reuse its previous ordering for preparation.
+            # The response still needs a live per-member check, including on cache hits.
+            if (not verify and visible is None and isinstance(catalog, CatalogService)
+                    and self._complete(key, catalog, identity)):
+                selected[key] = self.inventory[key]
+                continue
+            if detail and isinstance(members, Mapping):
+                # Membership and link permissions can change without replacing the mapping.
+                # The catalogue already resolves canonical owners. Iterate the live groups
+                # directly so each primary needs only one resolution and no second lookup.
+                resolve = getattr(catalog, "article_for_member", None)
+                if not callable(resolve):
+                    resolve = None
+                try:
+                    primary = tuple(
+                        eid for eid, group in members.items()
+                        if isinstance(eid, str) and eid and group and eid in group
+                        and (resolve is None or resolve(eid) == eid) and (visible is None or visible(eid))
+                    )
+                except RuntimeError as exc:
+                    # A withdrawal may resize the live mapping during iteration.
+                    self._discard(key)
+                    raise _changed() from exc
+            elif detail and visible is not None:
+                primary = tuple(eid for eid in members if listed_article(catalog, eid) == eid and visible(eid))
+            signature = (identity, primary)
+            if self.signatures.get(key) != signature:
+                self._discard(key)
+                self.inventory[key] = _Inventory.collect(key, catalog, ui=ui, detail=detail, primary=primary)
+                self.signatures[key] = signature
+            selected[key] = self.inventory[key]
+        return selected
+
+    def _require_current(
+        self, app: FastAPI, base: bytes, target: str | None, selected: dict[str, _Inventory],
+    ) -> None:
+        current = self._refresh(app, base, target, verify=True)
+        if current.keys() != selected.keys() or any(current[key] is not inv for key, inv in selected.items()):
+            raise _changed()
 
     def _encoded(self, key: str, part: int, capacity: int) -> bytes:
         cache_key = (key, part)
@@ -187,23 +249,28 @@ class _Sitemaps:
             key, part = match.groups()
         base = escape(_public_base_url(request)).encode("utf-8")
         with self.lock:
-            self._refresh(request.app, base)
-            if target is not None and key not in self.inventory:
+            requested = key if target is not None else None
+            selected = self._refresh(request.app, base, requested)
+            if target is not None and key not in selected:
                 if key == "eldenring" or key in getattr(request.app.state, "dataset_apps", {}):
-                    raise HTTPException(503, "catalogue not ready")
+                    raise _changed()
                 raise HTTPException(404, "sitemap not found")
-            if not self.inventory:
-                raise HTTPException(503, "catalogue not ready")
+            if not selected:
+                raise _changed()
             counts = {}
-            for name, inventory in self.inventory.items():
-                if target is None or name == key:
-                    capacity = inventory.capacity(base)
-                    counts[name] = (len(inventory.paths) + capacity - 1) // capacity
+            capacities = {name: inv.capacity(base) for name, inv in selected.items()}
+            for name, inventory in selected.items():
+                capacity = capacities[name]
+                counts[name] = (len(inventory.paths) + capacity - 1) // capacity
             if part is None and counts != {key: 1}:
-                return _index(base, counts)
+                response = _index(base, counts)
+                self._require_current(request.app, base, requested, selected)
+                return response
             if part and (counts[key] == 1 or int(part) > counts[key]):
                 raise HTTPException(404, "sitemap not found")
-            data = self._encoded(key, int(part or 1), self.inventory[key].capacity(base))
+            number = int(part or 1)
+            data = self._encoded(key, number, capacities[key])
+            self._require_current(request.app, base, requested, selected)
         headers = {**_CACHE, "Vary": "Accept-Encoding"}
         if _accepts_gzip(request):
             return Response(data, media_type=_XML, headers={**headers, "Content-Encoding": "gzip"})
@@ -229,7 +296,7 @@ def _catalog_link(base: str, public: PublicCatalog) -> str:
 
 def _llms(request: Request) -> str:
     base = _public_base_url(request)
-    catalogs = mounted_catalogs(request.app)
+    catalogs = current_catalogs(request.app)
     lines = [
         f"# {_SITE_NAME} / {_SITE_NAME_EN}", "",
         "> 按版本查阅游戏与模组的词条。 / Browse Elden Ring and mod entries by version.", "",
@@ -247,7 +314,12 @@ def _llms(request: Request) -> str:
         lines.append(f"- [站点地图 / Sitemap]({base}/sitemap.xml)")
     if getattr(request.app.state, "ui_available", False):
         lines.append(f"- [交互检索 / Interactive search]({base}{_UI_ROOT})")
-    if getattr(request.app.state, "mcp_http_enabled", False):
+    transport = getattr(request.app.state, "mcp_http_app", None)
+    # Standalone discovery hosts can provide MCP outside this application.
+    external = transport is None and not hasattr(request.app.state, "dataset_binding")
+    if getattr(request.app.state, "mcp_http_enabled", False) and (
+        external or transport is not None and transport.allows(request)
+    ):
         lines.append(f"- [只读 MCP / Read-only MCP]({base}/mcp)")
     if getattr(request.app.state, "search_service", None) is not None:
         lines.extend(["", "检索按所选库和条件查找候选词条，请核对词条来源。",
@@ -259,19 +331,19 @@ def _llms(request: Request) -> str:
 
 def install_discovery_routes(app: FastAPI) -> None:
     """Register discovery once on the root app, ahead of optional dataset mounts."""
-    sitemaps = _Sitemaps()
+    app.state.sitemaps = _Sitemaps()
 
     @app.get("/sitemap.xml", include_in_schema=False)
     def root_sitemap(request: Request) -> Response:
-        return sitemaps.serve(request)
+        return request.app.state.sitemaps.serve(request)
 
     @app.get("/sitemap-{target}.xml", include_in_schema=False)
     def dataset_sitemap(target: str, request: Request) -> Response:
-        return sitemaps.serve(request, target)
+        return request.app.state.sitemaps.serve(request, target)
 
     @app.get("/llms.txt", include_in_schema=False)
     def llms(request: Request) -> PlainTextResponse:
-        return PlainTextResponse(_llms(request), headers=_CACHE)
+        return PlainTextResponse(_llms(request), headers={"Cache-Control": "private, no-store"})
 
     @app.get("/robots.txt", include_in_schema=False)
     def robots(request: Request) -> PlainTextResponse:

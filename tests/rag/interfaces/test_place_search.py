@@ -12,6 +12,7 @@ from elden_rag.interfaces import place_search
 from elden_rag.retrieval.base import SearchRequest, StructuredFilters
 from elden_rag.retrieval.pagination import filter_hash
 from tests.rag.interfaces.test_map_routes_current import current_vanilla
+from tests.rag.interfaces.test_public_read import PROXY, site
 
 
 @pytest.fixture
@@ -96,6 +97,48 @@ def test_place_role_falls_back_for_unverified_or_unavailable_pair(lookup, cause)
     assert place_search.resolve_place(request, query) is query
     if cause == "no_access":
         rag.find_alias_matches.assert_not_called()
+
+
+@pytest.mark.synthetic_contract
+def test_verified_role_disambiguates_a_bare_location_without_changing_plain_search(site, monkeypatch):
+    app, client = site
+    reader = app.state.search_service.repository
+    entity_id = "demo:location:mist-observatory"
+    title = "雾谷观测台"
+    planner = app.state.search_service.planner
+    rules = replace(planner.rules, ambiguity_terms=(*planner.rules.ambiguity_terms, title))
+    monkeypatch.setattr(planner, "rules", rules)
+    monkeypatch.setattr(planner.classifier, "rules", rules)
+    # Supply the same role and matching game identities as the local two-reader fixture.
+    original = reader.get_entities_many
+
+    def identities(*args, **kwargs):
+        rows = original(*args, **kwargs)
+        if entity_id in rows:
+            rows[entity_id] = {**rows[entity_id], "verification_status": "verified_by_game_id"}
+        return rows
+
+    monkeypatch.setattr(reader, "get_entities_many", identities)
+    monkeypatch.setattr(place_search, "_approved_game", lambda app, request, *, dataset_id: "forwarded" not in request.headers)
+    members = Mock(return_value=(entity_id,))
+    monkeypatch.setattr(place_search, "verified_place_members", members)
+
+    def search(text, **kwargs):
+        response = client.post("/v1/search?view=player", json={"query": text, "retain_results": True}, **kwargs)
+        assert response.status_code == 200
+        payload = response.json()
+        return payload, [row for group in payload["groups"] for row in group["results"]]
+
+    plain, rows = search(title)
+    assert plain["status"] == "ambiguous" and all(not row.get("intent_section") for row in rows)
+    _, forwarded = search(title + "区域", headers=PROXY)
+    assert all(not row.get("intent_section") for row in forwarded)
+    members.assert_not_called()
+    resolved, rows = search(title + "区域")
+    members.assert_called_once_with(app.state.catalog_service, title, "region")
+    assert resolved["total"] == 1 and len(rows) == 1
+    assert rows[0]["entity_id"] == entity_id and "exact" in rows[0]["hit_channels"]
+    assert rows[0]["intent_section"] == "geography"
 
 
 @pytest.mark.private_current

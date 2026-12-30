@@ -19,7 +19,7 @@ from typing import Any
 import tomllib
 import unicodedata
 
-from elden_rag.retrieval.base import SearchRequest, content_scope_allows
+from elden_rag.retrieval.base import SearchRequest, content_scope_allows, current_reader, current_record
 from elden_rag.retrieval.readers import AliasRows, FuzzyReader, ProjectionReader
 
 
@@ -374,7 +374,9 @@ class FuzzyAliasIndex:
 
     def find(self, request: SearchRequest) -> tuple[dict[str, Any], ...]:
         query = normalize_fuzzy_text(request.normalized_query)
-        if not self.config.enabled or len(query) < self.config.min_query_length:
+        if (not self.config.enabled or len(query) < self.config.min_query_length
+                or (request.allowed_entity_ids is not None and not request.allowed_entity_ids)
+                or not current_reader(self.repository)):
             self.last_diagnostics = {
                 "candidate_count": 0,
                 "candidate_truncated": False,
@@ -413,6 +415,8 @@ class FuzzyAliasIndex:
                     continue
                 if not content_scope_allows(record.get("is_dlc"), request.content_scope):
                     continue
+                if record_index not in seen_indexes and not current_record(self.repository, record, record.get("entity_id")):
+                    continue
                 if bucket_count >= self.config.max_bucket_size:
                     break
                 bucket_count += 1
@@ -444,7 +448,9 @@ class FuzzyAliasIndex:
 
         ordered_ids = tuple(dict.fromkeys(item[4] for item in scored if item[4]))
         get_many = getattr(self.repository, "get_entities_many", None)
-        if callable(get_many):
+        if not ordered_ids:
+            entities = {}
+        elif callable(get_many):
             entities = get_many(ordered_ids)
         else:
             entities = {
@@ -455,7 +461,14 @@ class FuzzyAliasIndex:
         results: list[dict[str, Any]] = []
         for distance, negative_similarity, _, _, entity_id, record in scored:
             entity = entities.get(entity_id)
-            if entity is None:
+            if not current_record(self.repository, record, entity_id) or not current_record(self.repository, entity, entity_id):
+                continue
+            if any(record.get(field) is not None and entity.get(field) != record[field]
+                   for field in ("entity_type", "is_dlc")):
+                continue
+            name_field = record.get("alias_type")
+            if (name_field in ("name_zh", "name_en") and name_field in entity
+                    and normalize_fuzzy_text(str(entity[name_field] or "")) != record["fuzzy_normalized_alias"]):
                 continue
             if request.entity_types and entity.get("entity_type") not in request.entity_types:
                 continue
@@ -479,6 +492,9 @@ class FuzzyAliasIndex:
             )
             if len(results) >= min(request.limit, self.config.max_results):
                 break
+        if not current_reader(self.repository):
+            self.last_diagnostics = {"candidate_count": 0, "candidate_truncated": False, "result_count": 0}
+            return ()
         self.last_diagnostics = {
             "candidate_count": len(record_indexes),
             "candidate_truncated": truncated,

@@ -9,6 +9,7 @@ from elden_rag.application.facade import KnowledgeFacadeError
 from elden_rag.application.quest_crossings import QuestCrossings, read_quest_crossings
 from elden_rag.interfaces.entry_access import check_entry_read
 from elden_rag.interfaces.public_read import public_read
+from elden_rag.interfaces.reader_locks import bind_reader
 from elden_rag.storage import RepositoryVersionError
 from elden_rag.storage.overlay import file_identity
 from elden_rag.storage.quest_crossings import QuestCrossingIndex
@@ -29,7 +30,7 @@ def _snapshot(request: Request, response: Response, member: str) -> tuple[dict[s
 
 
 def install_quest_crossings(app: FastAPI) -> None:
-    index = QuestCrossingIndex()
+    get_index = bind_reader(app, QuestCrossingIndex())
     private = {"Cache-Control": "private, no-store"}
 
     @app.get("/v1/entries/{entity_id}/quest-crossings", response_model=QuestCrossings, responses={
@@ -45,7 +46,7 @@ def install_quest_crossings(app: FastAPI) -> None:
             if not catalog.article_for_member(entity_id):
                 raise HTTPException(404, "当前资料库没有该词条")
             result = read_quest_crossings(
-                catalog, detail, index, dataset_id=request.app.state.dataset_id, entity_id=entity_id,
+                catalog, detail, get_index(request), dataset_id=request.app.state.dataset_id, entity_id=entity_id,
                 access=access, read_detail=facade.get_entry_detail,
             )
             _, current = _snapshot(request, response, entity_id)

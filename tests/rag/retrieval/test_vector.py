@@ -110,9 +110,9 @@ def _builder(tmp_path: Path) -> VectorIndexBuilder:
     )
 
 
-def test_qdrant_build_is_reproducible_and_payload_is_metadata_only(tmp_path: Path) -> None:
+def test_qdrant_build_is_reproducible_and_payload_is_metadata_only(qdrant_dir: Path) -> None:
     chunks, vectors, entities, stats = _fixture_inputs()
-    builder = _builder(tmp_path)
+    builder = _builder(qdrant_dir)
     first = builder.build(chunks, vectors, entities=entities, stats_by_entity=stats)
     second = builder.build(chunks, vectors, entities=entities, stats_by_entity=stats)
 
@@ -183,9 +183,9 @@ class _FixtureRepository:
     public_only = False
 
 
-def test_vector_retriever_applies_entity_filters_and_disabled_fallback(tmp_path: Path) -> None:
+def test_vector_retriever_applies_entity_filters_and_disabled_fallback(qdrant_dir: Path) -> None:
     chunks, vectors, entities, stats = _fixture_inputs()
-    result = _builder(tmp_path).build(chunks, vectors, entities=entities, stats_by_entity=stats)
+    result = _builder(qdrant_dir).build(chunks, vectors, entities=entities, stats_by_entity=stats)
     with VectorStore.open(result.manifest_path) as store:
         retriever = VectorRetriever(
             _FixtureRepository(),
@@ -214,10 +214,10 @@ def test_vector_retriever_applies_entity_filters_and_disabled_fallback(tmp_path:
 
 
 def test_vector_retriever_can_defer_entity_type_filter_until_after_semantic_top_k(
-    tmp_path: Path,
+    qdrant_dir: Path,
 ) -> None:
     chunks, vectors, entities, stats = _fixture_inputs()
-    result = _builder(tmp_path).build(chunks, vectors, entities=entities, stats_by_entity=stats)
+    result = _builder(qdrant_dir).build(chunks, vectors, entities=entities, stats_by_entity=stats)
     with VectorStore.open(result.manifest_path) as store:
         retriever = VectorRetriever(
             _FixtureRepository(),
@@ -243,9 +243,9 @@ def test_vector_retriever_can_defer_entity_type_filter_until_after_semantic_top_
     assert candidates[0].diagnostics["vector_requested_entity_types"] == ("incantation",)
 
 
-def test_vector_store_detects_payload_tampering(tmp_path: Path) -> None:
+def test_vector_store_detects_payload_tampering(qdrant_dir: Path) -> None:
     chunks, vectors, entities, stats = _fixture_inputs()
-    result = _builder(tmp_path).build(chunks, vectors, entities=entities, stats_by_entity=stats)
+    result = _builder(qdrant_dir).build(chunks, vectors, entities=entities, stats_by_entity=stats)
     client = QdrantClient(path=str(result.qdrant_path))
     try:
         client.set_payload(
@@ -261,9 +261,9 @@ def test_vector_store_detects_payload_tampering(tmp_path: Path) -> None:
         VectorStore.open(result.manifest_path)
 
 
-def test_vector_retriever_rejects_wrong_same_dimension_model(tmp_path: Path) -> None:
+def test_vector_retriever_rejects_wrong_same_dimension_model(qdrant_dir: Path) -> None:
     chunks, vectors, entities, stats = _fixture_inputs()
-    result = _builder(tmp_path).build(chunks, vectors, entities=entities, stats_by_entity=stats)
+    result = _builder(qdrant_dir).build(chunks, vectors, entities=entities, stats_by_entity=stats)
 
     class WrongModelAdapter(_FixtureAdapter):
         candidate = EmbeddingCandidate(

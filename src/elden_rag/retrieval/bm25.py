@@ -61,6 +61,8 @@ class BM25Retriever:
     def retrieve(self, request: SearchRequest | str, **kwargs: Any) -> tuple[Candidate, ...]:
         request = coerce_request(request, **kwargs)
         allowed = request.allowed_entity_ids
+        if allowed is not None and not allowed:
+            return ()
         scope_kwargs = {"allowed_entity_ids": allowed} if allowed is not None else {}
         terms = self.candidate.query_terms(request.normalized_query, lexicon=self.lexicon)
         if not terms:

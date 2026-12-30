@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from functools import partial
+import re
 from typing import Any, Literal
 
 from elden_rag.application.acquisition_search import RouteMatches
@@ -22,13 +23,17 @@ from elden_rag.application.mod_fact_lookup import ReviewedAnswer
 from elden_rag.application.requirement_queries import weapon_requirement_text
 from elden_rag.application.search_facets import catalog_subtypes, equipment_projection
 from elden_rag.application.search_projection import directional_place_lookup
-from elden_rag.application.search_subjects import explicit_conditions, focus_question, numbered_title, question_notice
+from elden_rag.application.search_relationships import paired_relationship
+from elden_rag.application.search_subjects import (
+    explicit_conditions, focus_question, numbered_title, question_notice, quoted_subject,
+)
 from elden_rag.application.search_timing import SearchTiming
 from elden_rag.application.skill_search import SkillMatches, focus_skill, skill_scope
 from elden_rag.domain.weapon_scaling import ScalingUnavailable
 from elden_rag.retrieval.base import SearchRequest, StructuredFilters, normalize_query, shared_game_search
-from elden_rag.retrieval.conditions import only_condition_target
+from elden_rag.retrieval.conditions import only_condition_target, parse_conditions
 from elden_rag.retrieval.described_spirits import summon_acquisition
+from elden_rag.retrieval.description_target import unverified_name
 from elden_rag.retrieval.equipment_language import asks_for_upgrade_source
 from elden_rag.retrieval.intent import QueryIntent
 from elden_rag.retrieval.intent_classifier import IntentClassifier
@@ -36,6 +41,7 @@ from elden_rag.retrieval.planner import QueryPlan, QueryPlanner
 from elden_rag.retrieval.route_query import RouteQuery
 from elden_rag.retrieval.structured import theme_relation
 from elden_rag.retrieval.vector import VectorRetriever
+from elden_rag.storage import ReadOnlyRepository
 from elden_rag.storage.equipment_filtering import DISPLAY_LIMIT
 
 
@@ -156,8 +162,19 @@ def _plan_query(
     vector: VectorRetriever | None, structured: Any = None,
 ) -> QueryPlan:
     plan = planner.plan(request)
+    if (not planner.guide_text and request.automatic_conditions and "question" not in request.ignored_conditions
+            and not request.semantic_queries and unverified_name(request.query)
+            and not {"known_full_name", "scoped_name_lookup"}.intersection(plan.matched_rules)):
+        return question_notice(
+            plan, "clarify", message="当前库无法核实这个完整名称。请核对名称，或改用具体特征搜索。",
+            message_en="This library could not confirm the full name. Check the name or describe the item.",
+        )
+    if not planner.guide_text and planner.mention_resolver is not None and (quoted := quoted_subject(plan, request)):
+        return quoted
     if plan.skill is not None:
         return focus_skill(plan, request, guide=planner.guide_text is True)
+    if not planner.guide_text and (pair := paired_relationship(plan, request, structured)):
+        return pair
     if not planner.guide_text and (person := titled_character(plan, request, structured)):
         return person
     if (request.automatic_conditions and not planner.guide_text
@@ -274,6 +291,20 @@ def _equipment_subject_scope(
         add_notice(conditions, "指定装备不在当前筛选范围内。", "The named equipment is outside the selected filters.")
     return replace(plan, request=replace(request, allowed_entity_ids=eligible),
                    diagnostics={**plan.diagnostics, "query_conditions": conditions})
+
+
+def guide_zero_filter(request: SearchRequest) -> bool:
+    """Absence is a numeric filter even when a guide query contains no digits."""
+    if not request.automatic_conditions or not re.search(
+        r"不|无|没|非|禁|拒绝|排除|别|\b(?:no|never|neither|without|zero|excluding|exclude)\b", request.query, re.I,
+    ):
+        return False
+    parsed = parse_conditions(guide_numeric_text(request.query), ignored=request.ignored_conditions)
+    return bool(set(parsed.entity_types) & {"weapon", "shield"}) and any(
+        atom.field.startswith(("status_buildup.", "requirements."))
+        and atom.operator in {"eq", "not_gt"} and atom.value == 0
+        for branch in parsed.branches for atom in branch
+    )
 
 
 def _guide_numeric_scope(
@@ -423,7 +454,7 @@ def prepare_query(
         plan.diagnostics.get("described_subject") == "spirit_ash" and plan.request is not None
         and plan.request.entity_types == ("spirit_ash",) and len(plan.request.allowed_entity_ids or ()) == 1
     )
-    if not reviewed and planner.guide_text is not True and not verified_summon:
+    if not reviewed and planner.guide_text is not True and not verified_summon and not plan.diagnostics.get("relation_scope"):
         plan = focus_character_request(plan, request, retrievers.get("structured"))
         if allow_full_text:
             plan = focus_legendary_armaments(plan, request, retrievers.get("structured"), detail, weapon_scope)
@@ -453,8 +484,19 @@ def prepare_query(
         if not guide_numeric and not conditions.get("issues") and (issue := guide_configuration_issue(request, conditions)):
             conditions.update(issues=[issue[0]], issues_en=[issue[1]])
     subjects = tuple(plan.diagnostics.get("condition_subject_ids") or ())
-    numeric_subject = bool(plan.skill or subjects) and (
-        request.filters.stat_min is not None or request.filters.stat_max is not None
+    bounded = request.filters.stat_min is not None or request.filters.stat_max is not None
+    # Manual bounds must not consult private structured rows via either the
+    # legacy min/max inputs or the newer list of predicates.
+    if (not planner.guide_text and isinstance(repository, ReadOnlyRepository) and shared_game_search(request, repository)
+            and (bounded or request.numeric_conditions or request.condition_branches)):
+        plan = question_notice(
+            plan, "unsupported", message="公开目录无法核验这组数值，请移除数值条件后按名称查询。",
+            message_en="The public catalogue cannot verify these values. Remove the bounds to search by name.",
+        )
+        timing.end("configuration_filtering", configurations_started)
+        return PreparedQuery(plan, plan.diagnostics["query_conditions"], request.limit, stopped="conditions")
+    numeric_subject = bounded and bool(
+        plan.skill or subjects or not planner.guide_text and getattr(repository, "public_only", False) is True
     )
     if not guide_numeric and (conditions.get("branches") or conditions.get("equipment") or request.numeric_conditions or numeric_subject
             or request.condition_branches) and plan.request is not None:

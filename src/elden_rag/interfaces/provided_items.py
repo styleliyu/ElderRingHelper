@@ -7,13 +7,14 @@ from fastapi import FastAPI, HTTPException, Query, Request, Response
 
 from elden_rag.application.provided_items import ProvidedItems, UnknownProvider, read_provided_items
 from elden_rag.interfaces.entry_access import check_entry_read
+from elden_rag.interfaces.reader_locks import bind_reader
 from elden_rag.retrieval.pagination import CursorError
 from elden_rag.storage import RepositoryVersionError
 from elden_rag.storage.provided_items import ProvidedMethod, ProviderEvidence
 
 
 def install_provided_items(app: FastAPI) -> None:
-    evidence = ProviderEvidence()
+    get_evidence = bind_reader(app, ProviderEvidence())
 
     @app.get("/v1/entries/{entity_id}/provided-items", response_model=ProvidedItems, responses={
         404: {"description": "Unknown provider"}, 409: {"description": "Stale provider cursor"},
@@ -33,7 +34,7 @@ def install_provided_items(app: FastAPI) -> None:
         try:
             return read_provided_items(
                 state.catalog_service, state.detail_projection_service.repository,
-                getattr(state, "map_reader", None), evidence, dataset_id=state.dataset_id,
+                getattr(state, "map_reader", None), get_evidence(request), dataset_id=state.dataset_id,
                 entity_id=entity_id, permitted=access.get("provided_items") is True,
                 method=method, limit=limit, cursor=cursor,
             )

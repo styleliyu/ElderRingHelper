@@ -39,7 +39,9 @@ def setup_registry(tmp_path, monkeypatch, *, foreign=False, wrong_build=False):
     monkeypatch.setattr(SearchService, "open", open_dataset)
     actual_create = api_module.create_app
     def child_app(*args, **kwargs):
-        child = actual_create(*args, **kwargs, mcp_enabled=False, mcp_http_enabled=False,
+        # The registry propagates the parent's HTTP restriction into the factory.
+        assert kwargs["mcp_http_enabled"] is False
+        child = actual_create(*args, **kwargs, mcp_enabled=False,
                              answer_provider_probe=lambda *args: None)
         # This unit test substitutes only the already validated detail binding.
         # Full detail/RAG compatibility is exercised by the local real-data run.

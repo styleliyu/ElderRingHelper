@@ -5,7 +5,7 @@ from collections import Counter
 from typing import Literal
 
 from elden_rag.application.catalog import CatalogService
-from elden_rag.application.weapon_effects import UnknownWeaponEntry, _can_read, _local_text, _visible
+from elden_rag.application.weapon_effects import UnknownWeaponEntry, _can_read, _listed_text, _visible
 from elden_rag.domain.p0 import StrictModel
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
 from elden_rag.storage.weapon_matrix import AFFINITIES, vanilla_matrix_version
@@ -71,25 +71,30 @@ def read_weapon_smithing(
         return result
     result = result.model_copy(update={"equipment_type": kind})
     costs = reader.read(repository, entity_id, affinity=affinity, shield=kind == "shield")
-    if costs is None:
+    if costs is None or any(
+        type(cost.level) is not int or cost.level != step or type(cost.quantity) is not int or cost.quantity <= 0
+        for step, cost in enumerate(costs, 1)
+    ):
         return result
     material_ids = tuple(dict.fromkeys(cost.material_id for cost in costs))
     rows = repository.get_entities_many((entity_id, *material_ids))
-    if not _local_text(rows.get(entity_id), entity_id, kind, result.build_id):
+    if (not _can_read(catalog, repository, dataset_id, permitted) or repository.build_id != result.build_id
+            or catalog.member_ids.get(article) != (entity_id,)
+            or not _listed_text(catalog, rows.get(entity_id), entity_id, kind, result.build_id)):
         return result
     if not costs:
         return result.model_copy(update={"availability": "not_applicable", "max_level": 0, "game_version": "1.17.1"})
 
     tracks = set()
     for key in material_ids:
-        if (catalog.member_ids.get(key) != (key,) or not _visible(catalog, key, "material")
-                or not _local_text(rows.get(key), key, "material", result.build_id)):
+        if (catalog.member_ids.get(key) != (key,)
+                or not _listed_text(catalog, rows.get(key), key, "material", result.build_id)):
             return result
         tracks.add(_TRACKS.get(rows[key].get("subcategory")))
     if len(tracks) != 1 or None in tracks:
         return result
     maximum = costs[-1].level
-    if kind == "shield" and (("regular" in tracks and maximum != 25) or ("somber" in tracks and maximum != 10)):
+    if maximum != (25 if "regular" in tracks else 10):
         return result
     target = maximum if to_level is None else to_level
     result = result.model_copy(update={
@@ -103,9 +108,11 @@ def read_weapon_smithing(
     runes: int | None = 0
     for cost in costs[from_level:target]:
         counts[cost.material_id] += cost.quantity
-        runes = runes + cost.runes if runes is not None and cost.runes is not None else None
+        # Missing or malformed fees do not invalidate independent material counts.
+        fee = cost.runes if type(cost.runes) is int and cost.runes > 0 else None
+        runes = runes + fee if runes is not None and fee is not None else None
         steps.append(SmithingStep(
-            level=cost.level, material_id=cost.material_id, quantity=cost.quantity, runes=cost.runes,
+            level=cost.level, material_id=cost.material_id, quantity=cost.quantity, runes=fee,
         ))
     materials = tuple(
         SmithingMaterial(id=key, name=catalog.article_names[key], quantity=quantity)

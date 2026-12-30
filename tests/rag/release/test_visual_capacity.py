@@ -198,25 +198,35 @@ def test_timed_out_worker_is_stopped_and_never_counts_as_complete(group, monkeyp
     with pytest.raises(TimeoutError):
         verify._start(SimpleNamespace(timeout=0), group, "start", "off", {})
     assert activity == ["start", "kill", "join", "close"]
-    assert json.loads((group / "workers.jsonl").read_text(encoding="utf-8"))["phase"] == "start"
+    event = json.loads((group / "workers.jsonl").read_text(encoding="utf-8"))
+    assert event["phase"] == "start" and event["worker_status"] == "timeout"
+
+
+def _worker_events():
+    events = [dict(phase="before", mode="upload"), dict(phase="startup")]
+    for phase, n in (("first", 1), ("warm", 2), ("concurrent", 2), ("idle", 0), ("wake", 1)):
+        events.append(dict(phase=phase, requests=n, errors=0) if n else dict(phase=phase))
+    events.extend([dict(phase="lifetime"), dict(phase="complete", signatures={"sample": "ok"})])
+    return [dict(event, catalog_version="player-v5") for event in events]
 
 
 @pytest.mark.parametrize("recorded", ["player-v5", "player-v4", None])
 def test_spawn_and_all_worker_events_must_agree_with_parent(group, monkeypatch, recorded):
     monkeypatch.setattr(verify, "CGROUP", group)
-    args = SimpleNamespace(timeout=30, catalog_version="player-v5")
+    args = SimpleNamespace(timeout=30, rounds=2, catalog_version="player-v5")
     known = {}
 
     def process(*, target, args):
         options, out, name, mode, _ = args
         assert target is verify._run and options.catalog_version == "player-v5"
-        first = {"phase": "before", "mode": mode}
+        events = _worker_events()
         if recorded:
-            first["catalog_version"] = recorded
-        last = {"phase": "complete", "catalog_version": "player-v5", "signatures": {"sample": "ok"}}
+            events[0]["catalog_version"] = recorded
+        else:
+            del events[0]["catalog_version"]
         live = iter([True, True, False, False])
         return SimpleNamespace(
-            start=lambda: (out / f"{name}.jsonl").write_text(json.dumps(first) + "\n" + json.dumps(last)),
+            start=lambda: (out / f"{name}.jsonl").write_text("\n".join(map(json.dumps, events))),
             is_alive=lambda: next(live), join=lambda timeout: None, close=lambda: None, exitcode=0,
         )
 
@@ -232,6 +242,35 @@ def test_spawn_and_all_worker_events_must_agree_with_parent(group, monkeypatch, 
         assert json.loads((group / f"{name}.jsonl").read_bytes())["catalog_version"] == "player-v5"
 
 
+@pytest.mark.parametrize("fault", ["no_idle", "duplicate", "mode", "errors", "short", "changed", "missing"])
+def test_worker_complete_line_cannot_override_failed_or_incomplete_evidence(group, monkeypatch, fault):
+    events = _worker_events()
+    if fault == "no_idle":
+        del events[5]
+    elif fault == "duplicate":
+        events.insert(4, events[4])
+    elif fault == "mode":
+        events[0]["mode"] = "off"
+    elif fault == "errors":
+        events[4]["errors"] = 1
+    elif fault == "short":
+        events[4]["requests"] = 1
+    elif fault == "changed":
+        events[-1]["signatures"] = {"sample": "changed"}
+    else:
+        events[-1]["signatures"] = {"other": "ok"}
+    (group / "candidate.jsonl").write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
+    worker = SimpleNamespace(start=lambda: None, is_alive=lambda: False, close=lambda: None, exitcode=0)
+    monkeypatch.setattr(verify, "CGROUP", group)
+    monkeypatch.setattr(verify.multiprocessing, "get_context",
+                        lambda _: SimpleNamespace(Process=lambda **kwargs: worker))
+    known = {"sample": "ok"}
+    args = SimpleNamespace(timeout=30, rounds=2, catalog_version="player-v5")
+    with pytest.raises(ValueError, match="worker"):
+        verify._start(args, group, "candidate", "upload", known)
+    assert known == {"sample": "ok"}
+
+
 def test_event_stream_detects_missing_or_changed_signatures():
     rows = [{"key": "eldenring/catalog", "ok": True, "signature": "a"}]
     known = {}
@@ -241,6 +280,88 @@ def test_event_stream_detects_missing_or_changed_signatures():
         verify.validate_calls([{**rows[0], "signature": "b"}], known)
     with pytest.raises(ValueError):
         verify.validate_calls([{**rows[0], "ok": False}], known)
+
+
+def test_drift_and_missing_success_signatures_are_excluded_from_latency(group, monkeypatch):
+    monkeypatch.setattr(verify, "CGROUP", group)
+    monkeypatch.setattr(verify, "mounted", lambda *args, **kwargs: [])
+    key = "eldenring/search"
+    known = {key: "previous"}
+    rows = [
+        dict(key=key, ok=True, signature="previous", code=200, bytes=3, ms=7),
+        dict(key=key, ok=True, signature="changed", code=200, bytes=4, ms=200),
+        dict(key=key, ok=True, signature=None, code=200, bytes=5, ms=300),
+        dict(key="eldenring/detail", ok=True, signature="new", code=200, bytes=6, ms=9),
+    ]
+    monkeypatch.setattr(verify, "_stage", lambda *args, **kwargs: rows)
+    log = group / "drift.jsonl"
+    with pytest.raises(ValueError):
+        verify.exercise(None, {}, "off", "", SimpleNamespace(rounds=1, concurrency=2), log, known)
+    assert known == {key: "previous"}
+    event = json.loads(log.read_bytes())
+    assert event["requests"] == 4 and event["errors"] == 2 and event["bytes"] == 18
+    assert event["results"][key] == dict(requests=3, errors=2, p50_ms=7, p95_ms=7, bytes=12)
+    assert event["failures"] == {"unstable_result": 1, "missing_signature": 1}
+
+
+def test_failed_batch_does_not_publish_partial_signatures():
+    known = {"test/search": "old"}
+    rows = [
+        dict(key="test/detail", ok=True, signature="new", code=200),
+        dict(key="test/search", ok=False, signature=None, code=500),
+    ]
+    with pytest.raises(ValueError):
+        verify.validate_calls(rows, known)
+    assert known == {"test/search": "old"}
+
+
+@pytest.mark.parametrize("kind", ["text", "upload", "similar"])
+def test_disabled_probe_requires_a_bound_error_without_stale_cards(kind):
+    spec = {"rag": ["current", "sha"]}
+    probe = requests_for("off", "sample", gate=True)[kind]
+    body = dict(schema_version="p1-search-v1", code="index_not_ready", build_id="current", message="disabled")
+
+    def call(doc):
+        response = SimpleNamespace(status_code=503, content=b"redacted", json=lambda: doc)
+        return execute(SimpleNamespace(request=lambda *a, **kw: response), "eldenring", spec, kind, probe)
+
+    assert call(body)["ok"]
+    for wrong in ({}, dict(body, build_id="stale"), dict(body, code="unknown"),
+                  dict(body, cards=["withdrawn"]), dict(body, schema_version="unrelated")):
+        row = call(wrong)
+        assert not row["ok"] and row["code"] == 503 and "withdrawn" not in json.dumps(row)
+
+
+def test_capacity_observes_order_across_groups_in_the_player_view():
+    probe = requests_for("off", "sample")["search"]
+    spec = {"rag": ["current", "sha"]}
+
+    def call(order):
+        doc = dict(build_id="current", total=2, status="ok", ordered_result_ids=order,
+                   groups=[{"results": [{"entity_id": name}]} for name in ("a", "b")])
+        response = SimpleNamespace(status_code=200, content=b"sample", json=lambda: doc)
+        return execute(SimpleNamespace(request=lambda *a, **kw: response), "eldenring", spec, "search", probe)
+
+    first, second = call(["a", "b"]), call(["b", "a"])
+    assert first["ok"] and second["ok"] and first["signature"] != second["signature"]
+
+
+def test_worker_start_failure_closes_process_and_records_failure(group, monkeypatch):
+    monkeypatch.setattr(verify, "CGROUP", group)
+    closed = []
+
+    def start():
+        raise OSError("private-path")
+
+    worker = SimpleNamespace(start=start, close=lambda: closed.append(True), is_alive=lambda: False, exitcode=None)
+    context = SimpleNamespace(Process=lambda **kw: worker)
+    monkeypatch.setattr(verify.multiprocessing, "get_context", lambda _: context)
+    with pytest.raises(OSError, match="private-path"):
+        verify._start(SimpleNamespace(timeout=1), group, "candidate", "upload", {})
+    assert closed == [True]
+    event = json.loads((group / "workers.jsonl").read_bytes())
+    assert event["phase"] == "candidate" and event["worker_status"] == "start_failed"
+    assert "private-path" not in json.dumps(event)
 
 
 @pytest.mark.parametrize("guides,catalog_version", [
@@ -324,7 +445,8 @@ def test_synthetic_asgi_activation_fallback_rollback_and_restart(group, monkeypa
             query = await request.json()
             kind = "text" if endpoint == "visual-search" else "upload" if "rgb" in query else "similar"
             if kind not in selected(mode):
-                return JSONResponse({"detail": "disabled"}, status_code=503)
+                return JSONResponse(dict(schema_version="p1-search-v1", build_id="s-" + ds,
+                                         code="index_not_ready", message="disabled"), status_code=503)
             eid = "neighbor" if kind == "similar" else SOURCE
             cards = [{"entries": [{"id": eid, "type": "weapon"}], "thumbnail": eid}]
             return {**meta, "cards": cards if query.get("rgb", sample) == sample else []}
@@ -345,6 +467,8 @@ def test_synthetic_asgi_activation_fallback_rollback_and_restart(group, monkeypa
         assert all(event["catalog_version"] == catalog_version for event in stages)
         loads = [event for event in stages if "requests" in event]
         assert [event["phase"] for event in loads] == ["first", "warm", "concurrent", "wake"]
+        verify._verify_phases([dict(phase="before", mode=mode), dict(phase="startup"), *stages,
+                               dict(phase="lifetime"), dict(phase="complete")], mode, options.rounds, models=False)
         assert loads[0]["requests"] == 18 + len(guides) * 3
         assert loads[-1]["requests"] == (3 + len(selected(mode))) * 3 + len(guides) * 3
         assert all(event["errors"] == 0 for event in loads)

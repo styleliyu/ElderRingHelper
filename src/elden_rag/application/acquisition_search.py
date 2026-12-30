@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import re
 import sqlite3
 from typing import Any
@@ -11,7 +11,7 @@ from typing import Any
 from elden_rag.domain.acquisition import disputed_acquisition_field, sanitize_public_location
 from elden_rag.domain.detail_mechanics import DETAIL_GAME_VERSION
 from elden_rag.domain.search import EvidenceView, ResultView, SearchResponse
-from elden_rag.retrieval.base import SearchRequest, content_scope_allows, normalize_query
+from elden_rag.retrieval.base import SearchRequest, content_scope_allows, current_reader, current_record, normalize_query
 from elden_rag.retrieval.description_target import obtain_subject
 from elden_rag.retrieval.fusion import FusedCandidate
 from elden_rag.retrieval.query import description_text
@@ -20,6 +20,7 @@ from elden_rag.retrieval.route_query import RouteQuery
 from elden_rag.retrieval.structured import StructuredRetriever
 from elden_rag.storage import RepositoryVersionError
 from elden_rag.storage.map_routes import acquisition_evidence
+from elden_rag.storage.repository import active_manifest
 
 
 def _has_shop_slot(menu: dict[str, Any], offers: Sequence[dict[str, Any]]) -> bool:
@@ -132,18 +133,24 @@ def _available(row: Mapping[str, Any]) -> bool:
 
 
 def _paired(repository: Any, detail: Any, response: SearchResponse) -> bool:
+    return _paired_build(repository, detail, response.build_id, response.request, response.query_plan)
+
+
+def _paired_build(
+    repository: Any, detail: Any, build: str, request: Mapping[str, Any], plan: Mapping[str, Any],
+) -> bool:
     rag, mounted = getattr(repository, "manifest", {}), getattr(detail, "manifest", {})
     baseline, options = mounted.get("rag_baseline"), mounted.get("options")
     return bool(
         isinstance(baseline, Mapping) and isinstance(options, Mapping)
         and options.get("detail_game_version") == DETAIL_GAME_VERSION
-        and baseline.get("build_id") == response.build_id == repository.build_id
+        and baseline.get("build_id") == build == repository.build_id
         and baseline.get("database_sha256") and baseline["database_sha256"] == rag.get("database_sha256")
         and ("manifest_sha256" not in baseline or baseline["manifest_sha256"] == rag.get("manifest_sha256"))
         and all(m.get("overlay_base") is None and not m.get("public_only")
                 and m.get("profile", "local-full") == "local-full" for m in (rag, mounted))
         and all(scope.get("dataset_id") in (None, "eldenring") for scope in
-                (rag, mounted, response.request, response.query_plan, response.query_plan.get("diagnostics") or {}))
+                (rag, mounted, request, plan, plan.get("diagnostics") or {}))
         and all(callable(getattr(repo, "acquisitions_for_entities", None)) for repo in (repository, detail))
     )
 
@@ -197,7 +204,15 @@ class DescriptionAcquisition:
                 or original.get("stat_context", "any") != "any"
                 or (original.get("entity_types") and "talisman" not in original["entity_types"])):
             return None
-        if (response.status != "ok" or plan.get("intent") not in ("entity_detail", "acquisition")
+        if response.status != "ok":
+            return None
+        return cls.from_plan(request, plan, conditions)
+
+    @classmethod
+    def from_plan(
+        cls, request: SearchRequest, plan: Mapping[str, Any], conditions: Mapping[str, Any],
+    ) -> DescriptionAcquisition | None:
+        if (plan.get("intent") not in ("entity_detail", "acquisition")
                 or plan.get("entity_anchor_ids") or plan.get("identity_anchor_ids") or plan.get("mention_matches")
                 or not conditions.get("description")
                 or any(v for k, v in conditions.items() if k not in ("description", "entity_types", "applied"))
@@ -328,6 +343,114 @@ def _acquisition_hydration(response: SearchResponse) -> Mapping[str, Any]:
     return hydration
 
 
+@dataclass
+class PairedRouteReader:
+    """Request-local batch reader for a descriptive acquisition query.
+
+    An obsolete lookup can identify a key to check, never supply its value.
+    Only the current independent item and route tables can attest that key.
+    """
+
+    repository: Any
+    detail: Any
+    request: SearchRequest
+    plan: Mapping[str, Any]
+    description: DescriptionAcquisition
+    route_only: set[str] = field(default_factory=set, init=False)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.repository, name)
+
+    def get_evidence_many(self, ids: Sequence[str]) -> Mapping[str, Mapping[str, Any]]:
+        rows = self.repository.get_evidence_many(ids)
+        if not isinstance(rows, Mapping):
+            return rows
+        replacements = self.refresh(ids, rows)
+        return {**rows, **replacements} if replacements else rows
+
+    def _current(self, build: str, edition: str) -> bool:
+        return bool(
+            build and edition and self.detail.build_id == edition and self.repository is not self.detail
+            and all(current_reader(reader) and getattr(reader, "public_only", None) is False
+                    and not getattr(reader, "is_mod_guide", False) and not getattr(reader, "_overlay_mode", False)
+                    and active_manifest(reader.manifest, reader.build_id)
+                    for reader in (self.repository, self.detail))
+            and _paired_build(self.repository, self.detail, build, {}, self.plan)
+        )
+
+    def refresh(
+        self, ids: Sequence[str], rows: Mapping[str, Mapping[str, Any]], *, retained: SearchResponse | None = None,
+    ) -> dict[str, Mapping[str, Any]]:
+        build = self.repository.build_id
+        stale = {}
+        for key in ids:
+            if not key.startswith("er-ap:"):
+                continue
+            raw = rows.get(key)
+            if (not isinstance(raw, Mapping) or raw.get("evidence_type") != "acquisition"
+                    or not isinstance(raw.get("build_id"), str) or not raw["build_id"] or raw["build_id"] == build
+                    or raw.get("acquisition_id") != key or raw.get("evidence_id", key) != key
+                    or not _available(raw) or not acquisition_evidence(raw)
+                    or any(raw.get(part) for part in ("payload", "source_ref", "sources"))):
+                continue
+            owner = raw.get("entity_id")
+            if (not isinstance(owner, str) or key.split(":", 3)[-1] != owner
+                    or self.request.allowed_entity_ids is not None and owner not in self.request.allowed_entity_ids
+                    or any(raw.get(k, owner) != owner for k in ("member_id", "owner_entity_id"))
+                    or not all(current_record(self.repository, ref, owner) for ref in raw["source_refs"])):
+                continue
+            stale[owner] = key
+        if not stale:
+            return {}
+        if retained is not None:
+            admitted = _acquisition_hydration(retained).get("evidence_by_entity", {})
+            stale = {eid: key for eid, key in stale.items() if admitted.get(eid) == [key]}
+        try:
+            edition = getattr(self.detail, "build_id", None)
+            if not stale or not self._current(build, edition):
+                return {}
+            owners = list(stale)
+            entities = self.repository.get_entities_many(owners)
+            displayed = self.detail.get_entities_many(owners)
+            search = self.repository.acquisitions_for_entities(owners)
+            detail = self.detail.acquisitions_for_entities(owners)
+            result = {}
+            for eid, key in stale.items():
+                entity, other = entities.get(eid), displayed.get(eid)
+                if (not current_record(self.repository, entity, eid) or not current_record(self.detail, other, eid)
+                        or entity.get("entity_id") != eid or entity.get("build_id") != build
+                        or other.get("build_id") != edition or entity.get("entity_type") != "talisman"
+                        or entity.get("verification_status") != "verified_by_game_id"
+                        or not all(entity.get(k) for k in ("game_id", "name_zh", "name_en", "description"))
+                        or any(entity.get(k) != other.get(k) for k in _MEMBER_FIELDS)
+                        or not content_scope_allows(entity.get("is_dlc"), self.request.content_scope)
+                        or not self.description.matches(entity["name_zh"], entity["description"])):
+                    continue
+                left, right = search.get(eid, ()), detail.get(eid, ())
+                if len(left) != 1 or len(right) != 1:
+                    continue
+                first = _verified_routes(left, entity, build)
+                second = _verified_routes(right, other, edition)
+                if first.keys() != {key} or second.keys() != {key}:
+                    continue
+                route, mounted = first[key], second[key]
+                fields = (*_ROUTE_FIELDS, "source_refs")
+                if (all(current_record(reader, row, eid) and row.get("evidence_id", key) == key
+                        and row.get("evidence_type", "acquisition") == "acquisition"
+                        and all(part not in row or current_record(reader, row[part], eid)
+                                for part in ("payload", "source_ref"))
+                        for reader, row in ((self.repository, route), (self.detail, mounted)))
+                        and all(route[k] == mounted[k] for k in fields)):
+                    result[key] = {**{k: route[k] for k in fields}, "entity_id": eid, "build_id": build,
+                                   "evidence_type": "acquisition", "publicly_releasable": False, "_route_only": True}
+            if not self._current(build, edition):
+                return {}
+            self.route_only.update(result)
+            return result
+        except (RepositoryVersionError, OSError, sqlite3.Error, AttributeError, KeyError, TypeError, ValueError):
+            return {}
+
+
 def _own_hydrated_route(
     row: ResultView, entity: Mapping[str, Any], evidence: Mapping[str, Mapping[str, Any]],
     hydration: Mapping[str, Any],
@@ -339,7 +462,8 @@ def _own_hydrated_route(
     hit = row.evidence[0]
     aid = hit.evidence_id
     raw = evidence.get(aid)
-    if (not raw or raw.get("evidence_type") != "acquisition" or hit.entity_id != row.entity_id
+    if (not raw or raw.get("_route_only") or aid in hydration.get("route_only_ids", ())
+            or raw.get("evidence_type") != "acquisition" or hit.entity_id != row.entity_id
             or hit.evidence_type != "acquisition" or hit.chunk_id or hit.text
             or hydration["evidence_by_entity"].get(row.entity_id) != [aid]
             or aid not in _verified_routes([dict(raw)], entity, entity["build_id"])):

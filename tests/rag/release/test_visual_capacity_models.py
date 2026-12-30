@@ -272,7 +272,14 @@ def test_worker_completion_must_match_its_initial_model_record(model_bundle, mon
     loaded = expected_models(spec, "text", pins)
     startup = dict(catalog_version=args.catalog_version, phase="models", model_sha256=pins, loaded_models=loaded)
     final = dict(startup, phase="complete", signatures={"query": "ok"})
-    events = [startup, final]
+    events = [dict(phase="before", mode="text"), dict(phase="startup"), startup,
+              dict(phase="first", requests=1, errors=0),
+              dict(phase="warm", requests=args.rounds, errors=0),
+              dict(phase="concurrent", requests=args.rounds, errors=0),
+              dict(phase="idle"), dict(phase="wake", requests=1, errors=0),
+              dict(phase="lifetime"), final]
+    for event in events:
+        event.setdefault("catalog_version", args.catalog_version)
     if change == "wrong-pin":
         final["model_sha256"] = {**pins, "intent": "a" * 64}
     elif change == "no-mounts":

@@ -11,6 +11,7 @@ from elden_rag.application.mod_change_index import (
 )
 from elden_rag.interfaces.entry_access import _approved_game
 from elden_rag.interfaces.public_read import public_read
+from elden_rag.interfaces.reader_locks import bind_reader
 from elden_rag.storage.overlay import file_identity
 
 
@@ -37,10 +38,15 @@ def _snapshot(request: Request) -> tuple:
     )
 
 
+class _ChangeReader:
+    def __init__(self) -> None:
+        self.lock = Lock()
+        self.bound: tuple | None = None
+        self.index: ModChangeIndex | None = None
+
+
 def install_mod_change_index(app: FastAPI) -> None:
-    lock = Lock()
-    bound: tuple | None = None
-    index: ModChangeIndex | None = None
+    get_reader = bind_reader(app, _ChangeReader())
 
     @app.get("/v1/mod-changes", response_model=ModChangePage)
     def mod_changes(
@@ -50,7 +56,6 @@ def install_mod_change_index(app: FastAPI) -> None:
         q: str = Query(default="", max_length=64),
         offset: int = Query(default=0, ge=0, le=100_000), limit: int = Query(default=24, ge=1, le=40),
     ) -> ModChangePage:
-        nonlocal bound, index
         response.headers["Cache-Control"] = "private, no-store"
         params = request.query_params
         if (set(params) - {"entity_type", "original_id", "kind", "q", "offset", "limit"}
@@ -59,14 +64,15 @@ def install_mod_change_index(app: FastAPI) -> None:
             raise HTTPException(422, "无效的改动筛选条件")
         try:
             snapshot = _snapshot(request)
-            with lock:
-                if index is None or bound != snapshot:
+            reader = get_reader(request)
+            with reader.lock:
+                if reader.index is None or reader.bound != snapshot:
                     owner, catalog, *_ = snapshot
                     current = ModChangeIndex(catalog, owner)
                     if snapshot != _snapshot(request):
                         raise HTTPException(503, "改动索引暂不可用")
-                    bound, index = snapshot, current
-                current = index
+                    reader.bound, reader.index = snapshot, current
+                current = reader.index
             if entity_type != "all" and entity_type not in current.entity_types:
                 raise HTTPException(422, "当前资料库没有这一类改动")
             page = current.page(kind, q, offset, limit, entity_type, original_id)

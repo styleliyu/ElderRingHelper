@@ -9,15 +9,15 @@ from pydantic import Field
 
 from elden_rag.application.catalog import CatalogService
 from elden_rag.application.weapon_effects import (
-    AshOption, UnknownWeaponEntry, WeaponEffects, _can_read, _ENCHANTMENTS, _local_text, _visible,
-    read_weapon_effects,
+    AshOption, UnknownWeaponEntry, WeaponEffects, _can_read, _conditions, _ENCHANTMENTS, _listed_text,
+    _OptionEvidence, _visible,
 )
-from elden_rag.application.weapon_matrix import WeaponMatrix, WeaponMatrixRow, read_weapon_matrix
+from elden_rag.application.weapon_matrix import WeaponMatrix, WeaponMatrixRow, _project_matrix
 from elden_rag.domain.detail_mechanics import DETAIL_GAME_VERSION
 from elden_rag.domain.p0 import StrictModel
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
 from elden_rag.storage.weapon_correction import AttackScaling
-from elden_rag.storage.weapon_effects import WeaponEffectReader
+from elden_rag.storage.weapon_effects import WeaponEffectReader, weapon_source_stamp
 from elden_rag.storage.weapon_matrix import AFFINITIES, vanilla_matrix_version
 
 _FACT_ID = r"^matrix:[a-f0-9]{64}$"
@@ -78,13 +78,20 @@ def read_affinity_options(
     if (entity_id not in members or len(set(members)) != len(members)
             or any(catalog.article_for_member(member) != entity_id for member in members)):
         raise UnknownWeaponEntry
-    weapon = repository.get_entities_many((entity_id,)).get(entity_id)
-    if not _local_text(weapon, entity_id, "weapon", repository.build_id):
+    stamp = weapon_source_stamp(repository)
+    evidence = _OptionEvidence()
+    weapon = evidence.entities(repository, (entity_id,)).get(entity_id)
+    if not _listed_text(catalog, weapon, entity_id, "weapon", repository.build_id):
         raise UnknownWeaponEntry
 
-    matrix = read_weapon_matrix(
-        catalog, repository, dataset_id=dataset_id, entity_id=entity_id, permitted=permitted,
-    )
+    group = reader.read_level(repository, members, level=level)
+    if group is None:
+        raise UnknownWeaponEntry
+    sources, points = group
+    matrix = _project_matrix(WeaponMatrix(
+        dataset_id=dataset_id, entity_id=entity_id, build_id=repository.build_id,
+        availability="no_data", equipment_type="weapon",
+    ), sources)
     if (matrix.dataset_id != dataset_id or matrix.entity_id != entity_id or matrix.build_id != repository.build_id
             or matrix.equipment_type != "weapon" or matrix.context != "shared"
             or matrix.game_version != DETAIL_GAME_VERSION or matrix.availability not in ("available", "partial")):
@@ -101,16 +108,29 @@ def read_affinity_options(
                 or row.affinity not in AFFINITIES or row.affinity not in matrix.affinities
                 or counts[row.affinity] != 1 or not row.fact_id or facts[row.fact_id] != 1):
             continue
-        effects = read_weapon_effects(
-            catalog, repository, reader, dataset_id=dataset_id, entity_id=entity_id,
-            affinity=row.affinity, level=level, permitted=permitted,
+        point = points.get(row.affinity)
+        if point is None or not point.matches(entity_id, row.affinity, level, reader.weapon_revision):
+            continue
+        effects = WeaponEffects(
+            dataset_id=dataset_id, entity_id=entity_id, build_id=matrix.build_id, affinity=row.affinity,
+            upgrade_level=level, game_version=DETAIL_GAME_VERSION, availability="available",
+            conditions=_conditions(catalog, repository, reader, point, evidence=evidence),
         )
         option = _option(matrix, row, effects, reader.weapon_revision)
         if option is not None:
             rows.append(row)
             options.append(option)
 
-    if (not _visible(catalog, entity_id, "weapon") or catalog.member_ids.get(entity_id) != members
+    if weapon_source_stamp(repository) != stamp:
+        raise RuntimeError("weapon source changed during comparison")
+    media = {key for option in options for key in option.media}
+    ashes = {(item.id, item.skill_id): item for option in options for item in option.ashes or ()}
+    if (not _can_read(catalog, repository, dataset_id, permitted)
+            or not _listed_text(catalog, weapon, entity_id, "weapon", matrix.build_id)
+            or any(not _listed_text(catalog, evidence.rows.get(key), key, _ENCHANTMENTS[key][0], matrix.build_id)
+                   for key in media)
+            or any(not evidence.ash_current(catalog, item, matrix.build_id) for item in ashes.values())
+            or catalog.member_ids.get(entity_id) != members
             or any(catalog.article_for_member(member) != entity_id for member in members)):
         raise UnknownWeaponEntry
     availability = matrix.availability

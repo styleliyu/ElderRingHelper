@@ -1,6 +1,7 @@
 """Typed search results and evidence shared by retrieval clients and answer validation."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
@@ -10,6 +11,16 @@ from elden_rag.domain.mod_items import ModItemFact, ModItemPreview
 
 
 API_SCHEMA_VERSION = "p1-search-v1"
+
+
+def public_source_ref(value: Any) -> dict[str, Any]:
+    """Use identical path-free source fields for projections and live evidence checks."""
+    if hasattr(value, "model_dump"):
+        value = value.model_dump(mode="json")
+    if not isinstance(value, Mapping):
+        return {}
+    allowed = ("source_id", "url", "revision", "record_ids")
+    return {key: value[key] for key in allowed if key in value and value[key] is not None}
 
 
 class _Model(BaseModel):

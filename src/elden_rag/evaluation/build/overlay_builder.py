@@ -33,7 +33,6 @@ import subprocess
 import tempfile
 from time import perf_counter
 from typing import Any
-from urllib.parse import quote
 
 from elden_rag.application.catalog import CatalogService
 from elden_rag.domain.dataset import Publication, Release, ReleaseSpec
@@ -70,11 +69,12 @@ from elden_rag.storage.overlay import (
     sha256_file,
     sha256_text,
 )
+from elden_rag.storage.overlay_standard_validation import mechanical_values
 from elden_rag.storage.serving_reads import prepare_overlay as prepare_overlay_reads
 from elden_rag.storage.vector_store import P22NumpyVectorIndexBuilder, build_overlay_numpy_vector_index
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
-OVERLAY_BUILDER_RULES_VERSION = f"overlay-plan-b-v4-reviewed-routes|{DIFF_RULES_VERSION}"
+OVERLAY_BUILDER_RULES_VERSION = f"overlay-plan-b-v5-standard-remaps|{DIFF_RULES_VERSION}"
 
 _ASCII_LOWER_TRANS = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
@@ -131,7 +131,7 @@ def _load_base_vector_text_hashes(
     del sidecar
     diag["base_vector_rows"] = len(chunk_ids)
 
-    uri = f"file:{quote(base_rag_db_path.resolve().as_posix(), safe='/:%')}?mode=ro"
+    uri = base_rag_db_path.resolve().as_uri() + "?mode=ro"
     by_sha: dict[str, dict[str, Any]] = {}
     ws_norm_set: set[str] = set()
     with closing(sqlite3.connect(uri, uri=True)) as db:
@@ -566,19 +566,6 @@ def _build_equipment_row_patch(
     )
 
 
-def _strip_source_refs_from_computed(computed: Any) -> Any:
-    """Recursively strip dataset-specific source_refs/formula_version before comparing mechanical values."""
-    if isinstance(computed, dict):
-        return {
-            k: _strip_source_refs_from_computed(v)
-            for k, v in computed.items()
-            if k not in ("source_refs", "formula_version")
-        }
-    if isinstance(computed, list):
-        return [_strip_source_refs_from_computed(item) for item in computed]
-    return computed
-
-
 def _detail_record_value_sig(dr: dict[str, Any]) -> str:
     return canonical_json({
         "detail_kind": dr["detail_kind"],
@@ -588,7 +575,7 @@ def _detail_record_value_sig(dr: dict[str, Any]) -> str:
         "base": dr["base"],
         "multipliers": dr["multipliers"],
         "scaling": dr["scaling"],
-        "computed": _strip_source_refs_from_computed(dr["computed"]),
+        "computed": mechanical_values(dr["computed"]),
         "effects": dr["effects"],
     })
 
@@ -719,7 +706,7 @@ def _build_chunk_text(
 
 
 def _load_base_runtime_maps(base_det_db: Path, base_det_bid: str) -> dict[str, Any]:
-    uri = f"file:{quote(base_det_db.resolve().as_posix(), safe='/:%')}?mode=ro"
+    uri = base_det_db.resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.row_factory = sqlite3.Row
         entities = {str(r["entity_id"]): dict(r) for r in db.execute("SELECT * FROM entities WHERE build_id=?", (base_det_bid,))}
@@ -846,6 +833,52 @@ def _load_base_runtime_maps(base_det_db: Path, base_det_bid: str) -> dict[str, A
     }
 
 
+def _standard_member_plan(
+    entity: Mapping[str, Any],
+    runtime_plan: Mapping[str, Any],
+    original_id: str | None,
+    base: Mapping[str, Any] | None,
+    *,
+    has_aliases: bool,
+) -> tuple[dict[str, Any], dict[str, tuple[str, Any]]]:
+    """Choose storage against the independently bound standard baseline."""
+    eid = entity["entity_id"]
+    mapping, diff = runtime_plan["mapping_status"], runtime_plan["diff_status"]
+    reason = runtime_plan["reuse_reason"]
+    overrides: dict[str, tuple[str, Any]] = {}
+    if mapping == "new" or diff == "added":
+        mode = "local_full"
+    elif diff in ("partial", "unknown") or mapping != "matched" or base is None:
+        mode = "standalone_unverified"
+    elif original_id != eid:
+        # Inherited child rows carry the original entity and configuration
+        # keys. Keep the reviewed correspondence but materialize the target.
+        mode = "local_full"
+        reason = "standard_reassigned_entity_id"
+    else:
+        fields = (
+            ("game_id", "game_id"), ("entity_type", "kind"), ("subcategory", "subtype"),
+            ("identity_id", "identity_id"), ("form_id", "form"), ("identity_primary", "primary_flag"),
+            ("is_dlc", "dlc"), ("description", "description"), ("verification_status", "verification"),
+        )
+        for key, column in fields:
+            value = entity[key]
+            if value != base[column]:
+                overrides[key] = (FIELD_OP_CLEAR, None) if value is None else (FIELD_OP_SET, value)
+        if diff == "unchanged" and not overrides and not has_aliases:
+            mode, reason = "inherited_full", "verified_full_match_with_vanilla_1.17.1"
+        else:
+            mode, reason = "field_override", "standard_sparse_override"
+    return {
+        "entity_id": eid,
+        "base_entity_id": original_id if mode in ("inherited_full", "field_override") else None,
+        "storage_mode": mode,
+        "diff_status": diff,
+        "mapping_status": mapping,
+        "reuse_reason": reason,
+    }, overrides
+
+
 def _compute_standard_deltas(
     *,
     staging_db: sqlite3.Connection,
@@ -855,7 +888,7 @@ def _compute_standard_deltas(
     member_plans: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     """Compute exact row-level deltas for the sparse offline standard.sqlite3."""
-    base_uri = f"file:{quote(base_std_path.resolve().as_posix(), safe='/:%')}?mode=ro"
+    base_uri = base_std_path.resolve().as_uri() + "?mode=ro"
     staging_db.row_factory = sqlite3.Row
     with closing(sqlite3.connect(base_uri, uri=True)) as bdb:
         bdb.row_factory = sqlite3.Row
@@ -943,7 +976,7 @@ def _compute_standard_deltas(
                 "base": json.loads(row["base"]),
                 "multipliers": json.loads(row["multipliers"]),
                 "scaling": json.loads(row["scaling"]),
-                "computed": _strip_source_refs_from_computed(comp),
+                "computed": mechanical_values(comp),
                 "effects": json.loads(row["effects"]),
             })
 
@@ -1366,7 +1399,7 @@ def build_tht_overlay_release(
                 else {}
             )
             # Load standard-base entity table for offline standard.sqlite3 sparse planning
-            std_base_uri = f"file:{quote(base_std_path.resolve().as_posix(), safe='/:%')}?mode=ro"
+            std_base_uri = base_std_path.resolve().as_uri() + "?mode=ro"
             with closing(sqlite3.connect(std_base_uri, uri=True)) as sb_conn:
                 sb_conn.row_factory = sqlite3.Row
                 std_base_entities = {
@@ -1615,38 +1648,13 @@ def build_tht_overlay_release(
                 members_list.append(plan)
                 mode_counts[smode] += 1
 
-                # Offline standard store plan (bound to standard-base.sqlite3 which has all 8,155 vanilla rows)
-                std_base_ent = std_base_entities.get(orig_eid) if orig_eid else None
-                if m_status == "new" or d_status == "added":
-                    std_smode = "local_full"
-                    std_reason = reason
-                elif d_status in ("partial", "unknown") or m_status != "matched" or std_base_ent is None:
-                    std_smode = "standalone_unverified"
-                    std_reason = reason
-                else:
-                    std_col_map = (
-                        ("game_id", "game_id"), ("entity_type", "kind"), ("subcategory", "subtype"),
-                        ("identity_id", "identity_id"), ("form_id", "form"), ("identity_primary", "primary_flag"),
-                        ("is_dlc", "dlc"), ("description", "description"), ("verification_status", "verification"),
-                    )
-                    std_ov: dict[str, tuple[str, Any]] = {}
-                    for ov_k, std_c in std_col_map:
-                        mv, bv = ent[ov_k], std_base_ent[std_c]
-                        if mv == bv:
-                            continue
-                        std_ov[ov_k] = (FIELD_OP_CLEAR, None) if (mv is None and bv is not None) else (FIELD_OP_SET, mv)
-                    if std_ov:
-                        entity_field_overrides_std[eid] = std_ov
-                    std_smode = "inherited_full" if (d_status == "unchanged" and not std_ov and not aliases_by_entity.get(eid)) else "field_override"
-                    std_reason = "standard_sparse_override" if std_smode == "field_override" else "verified_full_match_with_vanilla_1.17.1"
-                member_plans_std[eid] = {
-                    "entity_id": eid,
-                    "base_entity_id": orig_eid if std_smode in ("inherited_full", "field_override") else None,
-                    "storage_mode": std_smode,
-                    "diff_status": d_status,
-                    "mapping_status": m_status,
-                    "reuse_reason": std_reason,
-                }
+                std_plan, std_overrides = _standard_member_plan(
+                    ent, plan, orig_eid, std_base_entities.get(orig_eid) if orig_eid else None,
+                    has_aliases=bool(aliases_by_entity.get(eid)),
+                )
+                member_plans_std[eid] = std_plan
+                if std_overrides:
+                    entity_field_overrides_std[eid] = std_overrides
 
                 # Populate local entity / alias / stat / detail_record / acquisition deltas per storage_mode
                 if smode in ("local_full", "standalone_unverified"):

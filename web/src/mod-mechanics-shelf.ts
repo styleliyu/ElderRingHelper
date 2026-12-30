@@ -6,7 +6,7 @@ import { element as el, textLink } from "./dom";
 import { readingPairTitle, readingSide } from "./entry-detail/reading-pairs";
 import { displayEntryNames, getLocale, t } from "./i18n";
 import { eligibleMechanicBook, mechanicLibrary, mechanicPair, type MechanicLibrary } from "./mod-mechanic-pair";
-import { guideFact, modMechanicNote } from "./mod-mechanics";
+import { guideFact, mechanicNoteQuery, modMechanicNote } from "./mod-mechanics";
 import type { MechanicTitle } from "./mod-mechanics-directory";
 import { modReadingPicker, type ModReadingOption } from "./mod-reading-picker";
 import { playerName } from "./search/player-display";
@@ -65,7 +65,7 @@ async function readings(
   for (const question of shared) {
     for (const item of (matches.get(question) ?? []).slice(0, 3)) {
       if (!library.current()) return result;
-      const detail = await api.entryDetail<EntryDetailResponse>(item.id, new URLSearchParams(), signal).catch(() => undefined);
+      const detail = await api.entryDetail<EntryDetailResponse>(item.id, mechanicNoteQuery(book.id), signal).catch(() => undefined);
       if (!library.current() || detail?.status !== "found" || detail.build_id !== index.build
         || detail.entry?.entity_id !== item.id || detail.entry.subcategory !== item.subcategory
         || playerName(detail.entry.name_zh) !== item.name) continue;

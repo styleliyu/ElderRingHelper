@@ -50,12 +50,45 @@ def question_notice(
 
 
 _CLAUSE_BOUNDARY = re.compile(r"[，,;；。！？!?]")
+_QUOTED_SUBJECT = re.compile(
+    r"(?:请问|帮我找|给我找|查找|查询|搜索)?\s*"
+    r'(?P<title>「[^「」]+」|『[^『』]+』|“[^“”]+”|"[^"]+")\s*'
+    r"(?:(?P<source>(?:怎么|如何|在哪[里儿]?)(?:获得|获取|入手|拿到?|买到?)?|哪里获得|的?获取方式)"
+    r"|(?P<detail>的?(?:重量|属性|效果|面板|详情)|有多重|多重)|这(?:把武器|件装备|个道具))?[?？。!！]?"
+)
 _TITLE_NUMBER = re.compile(r"\+\s*[0-9]+$")
 _UNMATCHED_NUMBER = re.compile(
     r"\s*\+\s*([0-9]+)\s*(?=$|\.$|[?!。:」”]|的|怎么|如何|哪|在|有|从|能|什么|是|位置|效果|获取|获得|入手|"
     r"好用|重量|多重|重不重|重多少|属性|面板|详情|说明|(?:['’]s\s+)?(?:location|effects?|stats?|where|how|"
     r"weigh(?:s|t)?|details?|description)\b)"
 )
+
+
+def quoted_subject(plan: QueryPlan, request: SearchRequest) -> QueryPlan | None:
+    """A direct title lookup cannot borrow a substring or a result for the question alone."""
+    if (not request.automatic_conditions or not plan.request or request.semantic_queries
+            or "question" in request.ignored_conditions):
+        return None
+    match = _QUOTED_SUBJECT.fullmatch(plan.normalized_query)
+    if not match:
+        return None
+    start, end = match.span("title")
+    exact = tuple(
+        mention for mention in plan.mention_matches
+        if tuple(mention["span"]) in ((start, end), (start + 1, end - 1)) and mention["entity_ids"]
+    )
+    if not exact:
+        return question_notice(
+            plan, "clarify", message="当前库未能核实引号里的完整名称。请核对名称，或去掉引号按描述搜索。",
+            message_en="This library could not confirm the quoted name. Check it or search without quotes.",
+        )
+    conditions = plan.diagnostics["query_conditions"]
+    if plan.skill or plan.relationship_enabled or any(
+        conditions.get(key) for key in ("issues", "route", "equipment", "branches", "clauses")
+    ):
+        return None
+    goal = "acquisition" if match["source"] else "detail" if match["detail"] else "lookup"
+    return _focus_names(replace(plan, mention_matches=exact), request, {goal})
 
 
 def numbered_title(plan: QueryPlan, request: SearchRequest, resolver: MentionResolver | None) -> QueryPlan | None:

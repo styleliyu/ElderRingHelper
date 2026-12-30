@@ -38,14 +38,37 @@ class _Scenario(BaseModel):
     expected_gate: str | None = None
 
 
+def _route_facts(items: list[EvidenceView]) -> dict[str, dict[str, Any]]:
+    """Decode only the v0.6.0 pair of separate location and prerequisite observations."""
+    if len(items) != 2 or items[0].evidence_id == items[1].evidence_id:
+        return {}
+    remaining = {"location", "prerequisites"}
+    facts = {}
+    for item in items:
+        fact = item.structured_fact or {}
+        field, route = fact.get("field"), fact.get("acquisition_id")
+        if (item.evidence_type != "acquisition" or not item.evidence_id.strip()
+                or not isinstance(field, str) or field not in remaining
+                or set(fact) != {"field", "acquisition_id", field}
+                or not isinstance(route, str) or not route.strip()):
+            return {}
+        remaining.remove(field)
+        # The legacy ID names the route. Each fact has a separate citation ID.
+        facts[item.evidence_id] = {**fact, "route_id": route, "acquisition_id": item.evidence_id}
+    return facts
+
+
 class _FixtureSearch:
     serving_dataset_id = "synthetic"
     build_id = "synthetic-v060"
 
     def __init__(self, case: _Scenario):
         evidence = []
+        route_facts = _route_facts(case.evidence)
         for item in case.evidence:
             evidence.append(item.model_copy(update={
+                "entity_id": item.entity_id if item.entity_id is not None else "synthetic:item",
+                "structured_fact": route_facts.get(item.evidence_id, item.structured_fact),
                 "source_refs": item.source_refs or [{"source_id": f"source-{item.evidence_id}"}],
             }))
         row = ResultView(

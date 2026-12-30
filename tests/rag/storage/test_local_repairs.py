@@ -190,21 +190,21 @@ def test_evidence_change_during_load_invalidates_both_layers_until_next_request(
 
 def test_search_cursors_and_evidence_cache_partition_revisions():
     repo = _repo()
-    service = SimpleNamespace(build_id="rag", repository=repo, quest_projection_repository=_repo("detail"),
-                              serving_dataset_id="eldenring")
     hydrator = EvidenceHydrator(repo)
     contract = EvidenceContract("acquisition", ("acquisition",))
 
     def keys():
-        return (SearchService._results_version(service), hydrator._cache_key(None, "sword", contract))
+        return (service._results_version(), hydrator._cache_key(None, "sword", contract))
 
-    plain = keys()
-    versions = [plain]
-    for plan in (_plan(), _plan("new-build"), _plan(excluded=()), _plan(sources=["extra"]), _plan(region="another")):
-        with use_repairs((repo, plan)):
-            versions.append(keys())
-        assert plain == keys()
-    for column in zip(*versions, strict=True):
-        assert len(set(column)) == len(versions)
-    with use_repairs((repo, _plan())):
-        assert keys() == versions[1]
+    with SearchService(repo, quest_projection_repository=_repo("detail"), defer_retrieval=True) as service:
+        service.serving_dataset_id = "eldenring"
+        plain = keys()
+        versions = [plain]
+        for plan in (_plan(), _plan("new-build"), _plan(excluded=()), _plan(sources=["extra"]), _plan(region="another")):
+            with use_repairs((repo, plan)):
+                versions.append(keys())
+            assert plain == keys()
+        for column in zip(*versions, strict=True):
+            assert len(set(column)) == len(versions)
+        with use_repairs((repo, _plan())):
+            assert keys() == versions[1]

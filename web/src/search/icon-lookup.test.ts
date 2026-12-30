@@ -92,6 +92,17 @@ function skillHeadings(root: ParentNode) {
   return [...root.querySelectorAll(".icon-lookup__group[data-kind] > strong")].map(title => title.textContent);
 }
 
+function boundWeapon(article: string, member: string, useSkill = skill.id, useAsh = ash.id) {
+  const item = links(useSkill, "ash_compatible").items[0]!;
+  item.id = article;
+  item.bindings.push({
+    edge_id: "edge-" + article, weapon_id: member, skill_id: useSkill, ash_id: useAsh,
+    slot_role: "compatible_candidate", source_kind: "equipment_binding",
+    weapon_type: null, replacement_basis: "slot", replaceable: true,
+  });
+  return item;
+}
+
 function scrolledPicker() {
   const f = setup();
   const { lookup } = f.picker();
@@ -127,6 +138,69 @@ afterEach(() => {
 });
 
 describe("reverse lookup by object", () => {
+  for (const type of ["material", "skill"]) {
+    it.each(["normal", "first", "second", "alias", "blank", "empty", "space", "absent"])(
+      "checks both confirmed " + type + " crops before reading relations (%s)", async mode => {
+        const targets = [1, 2].map(i => ({
+          id: (type === "material" ? "er:goods:" : "er:skill:") + i, type, owner, build: version,
+          name: "选区" + i, name_en: "Crop " + i,
+        }));
+        const calls: string[] = [];
+        const api = new ApiClient({ fetcher: async input => {
+          const path = decodeURIComponent(new URL(String(input), location.origin).pathname);
+          const id = path.split("/")[3]!;
+          calls.push(path);
+          const reply = (data: unknown) => new Response(JSON.stringify(data));
+          if (path.endsWith("/detail")) {
+            const item = targets.find(target => target.id === id)!;
+            const response = detail(item);
+            if (type === "material") response.links.crafting = "/crafting";
+            if (mode === "empty") response.data_version = "";
+            if (mode === "space") response.data_version = " \t";
+            if (mode === "absent") delete response.data_version;
+            if (mode === "blank") Object.assign(response.entry, { name_zh: " ", name_en: null });
+            if ((mode === "first" && item === targets[0]) || (["second", "alias"].includes(mode) && item === targets[1])) {
+              response.entry.name_zh = "其他条目";
+              if (mode === "alias") response.entry.aliases = [item.name];
+            }
+            return reply(response);
+          }
+          return reply(type === "skill" ? {
+            ...links(id, "ash_compatible"), availability: "empty", total: 0, items: [], next_cursor: null,
+          } : {
+            schema_version: "crafting-links-v1", build_id: version, profile: "local-full", entity_id: id, direction: "outputs",
+            status: "empty", relationship_state: "empty", total_links: 0, links: [], is_truncated: false, next_cursor: null,
+          });
+        } });
+        const book = { ...base, capabilities: { detail: true, entry_links: true, icon_search: true } };
+        const lookup = createIconLookup({ root: api, choices: [book], ids: [owner], client: () => api, href: (_, id) => entryHash(id) });
+        document.body.append(lookup.panel);
+        try {
+          lookup.inspectCrops(targets[0]!, lookup.panel, { other: targets[1]!, current: () => true });
+          await vi.waitFor(() => expect(lookup.panel.textContent).toMatch(/没有|无法核实/), { interval: 5 });
+          expect(calls.filter(path => !path.endsWith("/detail"))).toHaveLength(mode === "normal" ? 2 : 0);
+          expect(lookup.panel.textContent).toContain(mode === "normal" ? "没有" : "无法核实");
+        } finally { lookup.dispose(); }
+      },
+    );
+  }
+
+  it("checks a single confirmed crop in the active language while allowing a text alias", async () => {
+    const f = setup();
+    const { lookup } = f.picker();
+    const target = { ...skill, name: "另一招", owner, build: version };
+    lookup.inspectCrops(target, lookup.panel, { current: () => true });
+    await vi.waitFor(() => expect(lookup.panel.textContent).toMatch(/未能核对|自带此战技/));
+    expect(f.read).not.toHaveBeenCalled();
+    lookup.choose(target, lookup.panel);
+    await vi.waitFor(() => expect(lookup.panel.textContent).toContain("自带此战技"));
+    expect(f.read).toHaveBeenCalledTimes(2);
+    setLocale("en", false);
+    lookup.inspectCrops({ ...target, name: target.name_en }, lookup.panel, { current: () => true });
+    await vi.waitFor(() => expect(lookup.panel.textContent).toContain("Default skill on"));
+    expect(f.read).toHaveBeenCalledTimes(4);
+  });
+
   it.each(["a", "button"])("does not activate a replacement candidate's %s under a held finger", async tag => {
     const f = setup();
     let reply!: (data: EntrySuggestions) => void;
@@ -217,6 +291,51 @@ describe("reverse lookup by object", () => {
     f.dialog.scrollTop = 0;
     f.choose(second);
     await vi.waitFor(() => expect(f.shown[2]).toContain("没有两种战技都能装的"));
+  });
+
+  it.each(["member", "selected skill", "selected ash", "ash skill"])(
+    "does not publish a single lookup with conflicting %s evidence", async fault => {
+      const f = setup();
+      const { lookup, cards } = f.picker();
+      const byAsh = fault.includes("ash");
+      f.read.mockImplementation(async (id, _, filter) => {
+        if (filter.kind === "built_in") return links(id, filter.kind);
+        const items = [
+          boundWeapon(weapon.id, "er:weapon:201"),
+          boundWeapon("er:weapon:102", fault === "member" ? "er:weapon:201" : "er:weapon:202",
+            fault.endsWith("skill") ? "er:skill:999" : skill.id,
+            fault === "selected ash" ? "er:gem:999" : ash.id),
+        ];
+        return { ...links(id, filter.kind), items, next_cursor: null };
+      });
+      cards.querySelectorAll<HTMLButtonElement>(".icon-lookup-confirm")[byAsh ? 0 : 1]!.click();
+      await vi.waitFor(() => expect(lookup.panel.textContent).toMatch(/未能核对|可安装此战灰/));
+      expect(lookup.panel.querySelector('[data-kind="ash_compatible"]')).toBeNull();
+      expect(lookup.panel.textContent).toContain("重试");
+      if (!byAsh) expect(skillHeadings(lookup.panel)).toEqual(["自带此战技 · 1"]);
+    },
+  );
+
+  it("discards a conflicting page without reserving its members or advancing the cursor", async () => {
+    const f = setup();
+    const { lookup, cards } = f.picker();
+    const first = { ...links(ash.id, "ash_compatible"), total: 3, items: [boundWeapon(weapon.id, "er:weapon:201")] };
+    const last = { ...first, next_cursor: null };
+    f.read.mockResolvedValueOnce(first).mockResolvedValueOnce({
+      ...last, items: [boundWeapon("er:weapon:102", "er:weapon:202"), boundWeapon("er:weapon:103", "er:weapon:201")],
+    }).mockResolvedValueOnce({
+      ...last, items: [boundWeapon("er:weapon:104", "er:weapon:202"), boundWeapon("er:weapon:103", "er:weapon:203")],
+    });
+    cards.querySelector<HTMLButtonElement>(".icon-lookup-confirm")!.click();
+    const rows = () => [...lookup.panel.querySelectorAll<HTMLAnchorElement>("li > a")].map(a => a.hash);
+    await vi.waitFor(() => expect(rows()).toEqual([entryHash(weapon.id)]));
+    const more = lookup.panel.querySelector<HTMLButtonElement>(".icon-lookup__more button")!;
+    more.click();
+    await vi.waitFor(() => expect(more.hidden || more.textContent!.includes("重试")).toBe(true));
+    expect(rows()).toEqual([entryHash(weapon.id)]);
+    more.click();
+    await vi.waitFor(() => expect(rows()).toEqual([weapon.id, "er:weapon:104", "er:weapon:103"].map(id => entryHash(id))));
+    expect(f.read.mock.calls.map(([, , q]) => [q.limit, q.cursor])).toEqual([[4, undefined], [12, "next"], [12, "next"]]);
   });
 
   it("keeps a confirmed screenshot match when an earlier name lookup finishes late", async () => {

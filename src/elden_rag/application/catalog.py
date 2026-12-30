@@ -8,7 +8,7 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping
-from contextlib import closing, nullcontext
+from contextlib import nullcontext
 from itertools import islice, zip_longest
 import hashlib
 import inspect
@@ -34,6 +34,7 @@ from elden_rag.application.catalog_conditions import NumericCondition, STAT_FIEL
 from elden_rag.application.entry_chapters import public_use_restricted
 from elden_rag.application.guide_title_search import matches_guide_title
 from elden_rag.application.mod_replacements import verified_replacements
+from elden_rag.application.search_public_stats import released_measurements
 from elden_rag.domain.acquisition import QUEST_REGION_MEMBERS, quest_reward_region_conflict
 from elden_rag.domain.item_categories import ITEM_CATEGORY_LABELS
 from elden_rag.retrieval.acquisition_language import canonical_catalog_regions
@@ -76,6 +77,29 @@ def _literal_name(value: str) -> str:
 
 def _display_name(value: str) -> str:
     return " ".join(_literal_name(value).split())
+
+
+def _close_catalog_readers(readers: Iterable[Any], *, primary: BaseException | None = None) -> None:
+    """Attempt every owned close, keeping an interrupted open as the primary failure."""
+    failures = []
+    for reader in readers:
+        try:
+            reader.close()
+        except BaseException as exc:
+            failures.append(exc)
+    if failures:
+        _raise_catalog_failures(primary, failures)
+
+
+def _raise_catalog_failures(primary: BaseException | None, failures: list[BaseException]) -> None:
+    if primary is None:
+        primary = failures.pop(0)
+    if failures:
+        if primary.__cause__ is not None:
+            failures.insert(0, primary.__cause__)
+        raise primary from BaseExceptionGroup("Catalog cleanup failures", failures)
+    raise primary
+
 
 _WEAPON_BRANCH_TYPES = ('weapon', 'shield', 'ammo')
 _CHARACTER_BRANCH_TYPES = ('character', 'boss', 'creature', 'other_npc', 'npc')
@@ -176,15 +200,22 @@ def _public_names_only(repository: Any) -> bool:
 
 
 class CatalogService:
+    # Identity-only projections may supply a reverse index and titles without
+    # enumerating every member. Only a loaded inventory can prove a withdrawal.
+    _indexed_members: dict[str, tuple[str, ...]] | None = None
+    _public_reader: Any = None
+
     def __init__(self, repository: Any, *, use_prepared: bool = True) -> None:
         self.repository = repository
         self.build_id = repository.build_id
+        self._public_reader = repository if getattr(repository, "public_only", False) is True else None
         self.public_names_only = _public_names_only(repository)
         self.lock = RLock()
         self._cache_lock = RLock()
         self._conn_lock = RLock()
         self._name_lock = RLock()
         self._name_variants: dict[str, tuple[str, ...]] = {}
+        self._name_variant_members: dict[str, tuple[str, ...]] = {}
         self._name_candidates: dict[str, str] | None = None
         self._facet_cache: OrderedDict[str, dict[str, list[dict[str, Any]]]] = OrderedDict()
         self._numeric_cache: OrderedDict[str, frozenset[str]] = OrderedDict()
@@ -220,9 +251,9 @@ class CatalogService:
                 for field, value in CatalogBuilder(repository, self.db).build().items():
                     setattr(self, field, value)
             self._load_memory_facet_index()
-        except BaseException:
+        except BaseException as exc:
             if hasattr(self, 'db'):
-                self.close()
+                _close_catalog_readers((self,), primary=exc)
             raise
 
     def _load_memory_facet_index(self) -> None:
@@ -297,6 +328,9 @@ class CatalogService:
         self._weapon_branch_ids = categories['weapons']
         self._character_branch_ids = article_ids(_CHARACTER_BRANCH_TYPES)
 
+        # Keep the original tuples for the immutable projection. An article can
+        # be unlisted while the index, facet buckets and cached pages still exist.
+        self._indexed_members = self.member_ids.copy()
         self._canonical_by_member = {
             member_id: cid
             for cid, members in self.member_ids.items()
@@ -332,9 +366,50 @@ class CatalogService:
 
     def article_for_member(self, member: str) -> str | None:
         article = self._canonical_by_member.get(member)
-        if article is not None and article in self.article_names and article in self._all_entity_ids:
-            return article
-        return None
+        if article is None or article not in self.article_names or article not in self._all_entity_ids:
+            return None
+        if self._indexed_members is not None and member not in self._listed_members(article):
+            return None
+        return article
+
+    def _listed_members(self, article: str) -> tuple[str, ...]:
+        registry = getattr(self, "member_ids", None)
+        members = registry.get(article) if registry is not None else None
+        if (not isinstance(members, tuple) or article not in members
+                or article not in self.article_names or article not in self._all_entity_ids):
+            return ()
+        if self._indexed_members is not None and members is self._indexed_members.get(article):
+            return members
+        # A changed group may withdraw an existing member, never adopt one
+        # from a different article or silently promote a new canonical ID.
+        return tuple(mid for mid in members if self._canonical_by_member.get(mid) == article)
+
+    def _full_inventory(self) -> bool:
+        return (self._indexed_members is not None and getattr(self, "member_ids", None) == self._indexed_members
+                and self.article_names.keys() == self._all_entity_ids)
+
+    def _listed_articles(self) -> frozenset[str]:
+        if self._full_inventory():
+            return self._all_entity_ids
+        return frozenset(cid for cid in self._all_entity_ids if self._listed_members(cid))
+
+    def _withdrawn_variants(self) -> dict[str, set[str]]:
+        """Only surviving articles need their folded text checked against live members."""
+        if self._indexed_members is None or getattr(self, "member_ids", None) == self._indexed_members:
+            return {}
+        return {
+            cid: missing for cid, indexed in self._indexed_members.items()
+            if len(indexed) > 1 and (listed := self._listed_members(cid))
+            and (missing := set(indexed).difference(listed))
+        }
+
+    def _scope_exclusions(self, scope: str) -> set[str]:
+        # scope_flags is an OR over the members present at build time.
+        wanted = int(scope == "dlc")
+        return {
+            owner for owner in self._withdrawn_variants()
+            if not any(self._member_dlc.get(mid) == wanted for mid in self._listed_members(owner))
+        }
 
     def _unsupported_quest_regions(self) -> set[tuple[str, str]]:
         """The prepared catalogue folds members and discards acquisition IDs. Check every owner of a pair."""
@@ -345,7 +420,7 @@ class CatalogService:
         articles = {owner for eid in QUEST_REGION_MEMBERS if (owner := self.article_for_member(eid))}
         if not articles:
             return set()
-        members = {member for owner in articles for member in self.member_ids[owner]}
+        members = {member for owner in articles for member in self._listed_members(owner)}
         lookup = getattr(repo, "acquisitions_for_entities", None)
         if callable(lookup):
             records = (row for batch in lookup(sorted(members)).values() for row in batch)
@@ -552,7 +627,7 @@ class CatalogService:
 
     def summary(self) -> dict[str, Any]:
         """The full inventory for registry discovery, independent of any current filter."""
-        cacheable = active_repairs(self.repository) is None
+        cacheable = active_repairs(self.repository) is None and self._full_inventory()
         summary = self._summary if cacheable else None
         if summary is None:
             result = self.browse(CatalogQuery(limit=1))
@@ -560,8 +635,9 @@ class CatalogService:
                 "total", "category_counts", "type_counts", "numeric_fields", "mod_diff_applicable",
                 "facets", "category_labels",
             )}
-            if cacheable:
-                self._summary = summary
+            if not cacheable:
+                return {**summary, "illustrated": result["illustrated"]}
+            self._summary = summary
         return {**summary, "illustrated": len(self._illustrated)}
 
     def _conn_context(self):
@@ -581,11 +657,15 @@ class CatalogService:
                     if self._place_name_length is not None:
                         install_place_view(conn, self._place_name_length)
                     conn.execute('PRAGMA query_only=ON')
-                except BaseException:
-                    conn.close()
+                    self._thread_conns.append(conn)
+                    self._thread_local.conn = conn
+                except BaseException as exc:
+                    if self._thread_conns and self._thread_conns[-1] is conn:
+                        self._thread_conns.pop()
+                    if getattr(self._thread_local, 'conn', None) is conn:
+                        del self._thread_local.conn
+                    _close_catalog_readers((conn,), primary=exc)
                     raise
-                self._thread_conns.append(conn)
-                self._thread_local.conn = conn
             return conn, nullcontext()
 
     def resolve_regions(self, values: list[str]) -> list[str]:
@@ -612,6 +692,7 @@ class CatalogService:
         if path is None or not path.is_file():
             return False
         db = None
+        failure = None
         try:
             uri = path.resolve().as_uri() + '?mode=ro'
             db = sqlite3.connect(uri, uri=True, check_same_thread=False)
@@ -632,7 +713,6 @@ class CatalogService:
                     place_length = correct_place_hint(db, metadata)
                     install_place_view(db, place_length)
                 else:
-                    db.close()
                     logging.getLogger(__name__).info('Prepared catalog version changed; rebuilding from the selected repository')
                     return False
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
@@ -647,13 +727,19 @@ class CatalogService:
             db.row_factory = sqlite3.Row
             db.execute('PRAGMA query_only=ON')
             self._place_name_length = place_length
-            self.db, self.prepared, self._db_uri = db, True, uri
+            self.prepared, self._db_uri = True, uri
+            self.db = db
             return True
-        except (sqlite3.Error, OSError, ValueError, KeyError, TypeError, AttributeError):
-            if db is not None:
-                db.close()
+        except BaseException as exc:
+            failure = exc
+            if not isinstance(exc, (sqlite3.Error, OSError, ValueError, KeyError, TypeError, AttributeError)):
+                raise
             logging.getLogger(__name__).warning('Prepared catalog is invalid; rebuilding from the selected repository')
             return False
+        finally:
+            # The constructor can close only the handle it has adopted.
+            if db is not None and getattr(self, "db", None) is not db:
+                _close_catalog_readers((db,), primary=failure)
 
     def write_projection(self) -> Path:
         """Prepare this derived read-only catalog outside service startup."""
@@ -668,18 +754,27 @@ class CatalogService:
         metadata['numeric_fields'] = {key: sorted(value) for key, value in self.numeric_fields.items()}
         payload = json.dumps({'binding': self._projection_binding(), 'metadata': metadata}, ensure_ascii=False)
         fd, temporary = tempfile.mkstemp(prefix='.catalog-', suffix='.sqlite3', dir=path.parent)
-        os.close(fd)
         try:
-            with closing(sqlite3.connect(temporary)) as destination:
+            os.close(fd)
+            destination = sqlite3.connect(temporary)
+            try:
                 self.db.backup(destination)
                 destination.execute('CREATE TABLE IF NOT EXISTS catalog_projection(payload TEXT NOT NULL)')
                 destination.execute('DELETE FROM catalog_projection')
                 destination.execute('INSERT INTO catalog_projection VALUES(?)', (payload,))
                 destination.commit()
+            except BaseException as exc:
+                _close_catalog_readers((destination,), primary=exc)
+                raise
+            # A failed close must not publish the new projection.
+            destination.close()
             os.replace(temporary, path)
-        finally:
-            if Path(temporary).exists():
-                Path(temporary).unlink()
+        except BaseException as exc:
+            try:
+                Path(temporary).unlink(missing_ok=True)
+            except BaseException as cleanup:
+                _raise_catalog_failures(exc, [cleanup])
+            raise
         return path
 
     def close(self) -> None:
@@ -688,15 +783,36 @@ class CatalogService:
                 return
             self._closed = True
             self._thread_local = threading.local()
-            for conn in self._thread_conns:
-                try:
-                    conn.close()
-                except sqlite3.Error:
-                    pass
-            self._thread_conns.clear()
-            self.db.close()
+            readers, self._thread_conns = self._thread_conns, []
+            _close_catalog_readers((*readers, self.db))
+
+    def _released_numeric_ids(self, request: CatalogQuery) -> frozenset[str]:
+        # Public projections deliberately store no private numeric rows. Only
+        # the original release can supply measurements, on this request.
+        reader = self._public_reader
+        if reader is None or reader is not self.repository or self._closed:
+            return frozenset()
+        owners = frozenset(self._canonical_by_member)
+        verified = released_measurements(reader, self.build_id, owners)
+        if reader is not self.repository or self._closed:
+            return frozenset()
+        predicates = tuple(NumericPredicate(**item.model_dump()) for item in request.numeric_conditions)
+        return frozenset(
+            owner for owner, records in verified.items()
+            if self.article_for_member(owner) == owner and any(
+                row.get("context") in ("shared", "pve") and row.get("affinity") in (None, "standard")
+                and (row.get("upgrade_level") is None
+                     or type(row["upgrade_level"]) is int and row["upgrade_level"] == 0)
+                and all(predicate.matches(row) for predicate in predicates)
+                for row in records.values()
+            )
+        )
 
     def _numeric_ids(self, request: CatalogQuery) -> frozenset[str]:
+        if not self.uses_guide_traits and (self._public_reader is not None
+                                           or getattr(self.repository, "public_only", False)):
+            return self._released_numeric_ids(request)
+        complete = self._full_inventory()
         cache_key = json.dumps(
             {
                 'nc': [row.model_dump() for row in request.numeric_conditions],
@@ -710,7 +826,7 @@ class CatalogService:
             cached = self._numeric_cache.get(cache_key)
             if cached is not None:
                 self._numeric_cache.move_to_end(cache_key)
-                return cached
+                return cached if complete else frozenset(mid for mid in cached if self.article_for_member(mid))
         checks, args = numeric_sql(request.numeric_conditions)
         if self.uses_guide_traits:
             # Use exactly the same predicates as native numeric_row, including SQL NULL for unknowns.
@@ -730,13 +846,16 @@ class CatalogService:
             sourced, equipment_ids = matcher(
                 branches=branches,
                 manual=manual,
-                entity_ids=frozenset(eid for ids in self.member_ids.values() for eid in ids),
+                entity_ids=frozenset(mid for cid in self._all_entity_ids for mid in self._listed_members(cid)),
                 contexts=frozenset(('shared', 'pve')),
                 include_configurations=False,
             )
             matches.difference_update(equipment_ids)
             matches.update(sourced)
         result = frozenset(matches)
+        if not complete:
+            # A partially enumerated equipment pass must not poison a later restoration.
+            return frozenset(mid for mid in result if self.article_for_member(mid))
         with self._cache_lock:
             self._numeric_cache[cache_key] = result
             self._numeric_cache.move_to_end(cache_key)
@@ -751,15 +870,16 @@ class CatalogService:
         """Read original spellings once per article, switching to one scan for broad queries."""
         reader = getattr(self.repository, "iter_alias_records", None)
         lookup = getattr(self.repository, "aliases_for_entity", None)
-        count = sum(len(self.member_ids[cid]) for cid in missing)
+        count = sum(len(self._listed_members(cid)) for cid in missing)
         scan = callable(reader) and (not callable(lookup) or count > _NAME_LOOKUP_LIMIT)
         if scan:
-            missing = self.member_ids.keys() - self._name_variants.keys()
+            missing.update(self._listed_articles() - self._name_variants.keys())
+        members = {cid: self._listed_members(cid) for cid in missing}
         variants: dict[str, set[str]] = {cid: set() for cid in missing}
-        pending = {mid for cid in missing for mid in self.member_ids[cid] if mid != cid}
+        pending = {mid for cid, group in members.items() for mid in group if mid != cid}
 
         def add(mid: str, row: Mapping[str, Any]) -> None:
-            cid = self._canonical_by_member.get(mid)
+            cid = self.article_for_member(mid)
             value = row.get("alias") or row.get("alias_text")
             kind = row.get("alias_type", "alias")
             if cid not in variants or not value:
@@ -778,7 +898,7 @@ class CatalogService:
                 add(row["entity_id"], row)
         elif callable(lookup):
             for cid in missing:
-                for mid in self.member_ids[cid]:
+                for mid in members[cid]:
                     for row in lookup(mid):
                         add(mid, row)
         # Some repositories expose aliases separately from their member names.
@@ -795,6 +915,7 @@ class CatalogService:
             cid: tuple(sorted(values, key=lambda v: (len(v), v.casefold(), v)))
             for cid, values in variants.items()
         })
+        self._name_variant_members.update(members)
 
     def _matching_place_titles(self, query: str, *, all_terms: bool = False) -> set[str]:
         key = normalize_query(query)
@@ -808,7 +929,8 @@ class CatalogService:
         self, query: str, *, all_terms: bool = False, released: bool = False,
     ) -> frozenset[str] | None:
         """Restrict location hits, including folded members, before ranking and facet relaxation."""
-        if self._non_place_members is None:
+        complete = self._full_inventory()
+        if self._non_place_members is None and complete:
             return None
         places = self._matching_place_titles(query, all_terms=all_terms)
         if released and not all_terms:
@@ -819,9 +941,14 @@ class CatalogService:
                 cid for cid, titles in self._place_titles.items()
                 if any(title and f" {title} " in text for title in titles)
             )
+        if not complete:
+            return frozenset(
+                mid for cid in self._all_entity_ids if cid not in self._place_titles or cid in places
+                for mid in self._listed_members(cid)
+            )
         if not places:
             return self._non_place_members
-        return self._non_place_members.union(member for cid in places for member in self.member_ids[cid])
+        return self._non_place_members.union(member for cid in places for member in self._listed_members(cid))
 
     def _public_browse_ids(self, query: str) -> frozenset[str]:
         # Stored entity.names includes local aliases and bilingual geographic hints.
@@ -830,7 +957,10 @@ class CatalogService:
             others = {row[0] for row in conn.execute(
                 "SELECT id FROM entity WHERE type <> 'location' AND instr(names, ?) > 0", (query.strip().casefold(),)
             ) if row[0] not in self._place_titles}
-        return frozenset(others | self._matching_place_titles(query))
+        matches = others | self._matching_place_titles(query)
+        if changed := self._withdrawn_variants().keys() & matches:
+            matches.difference_update(changed - self._name_matches(query, public_places=True).keys())
+        return frozenset(cid for cid in matches if self._listed_members(cid))
 
     def _name_matches(self, query: str, *, public_places: bool = False) -> dict[str, str | None]:
         needle = _literal_name(query.strip())
@@ -853,6 +983,8 @@ class CatalogService:
                     }
         candidates = set()
         for eid, title in self.article_names.items():
+            if not self._listed_members(eid):
+                continue
             name_en = self.article_names_en[eid]
             if matches(title) or matches(name_en or ""):
                 found[eid] = None
@@ -865,7 +997,8 @@ class CatalogService:
         if not candidates:
             return found
         with self._name_lock:
-            if missing := candidates.difference(self._name_variants):
+            missing = {cid for cid in candidates if self._name_variant_members.get(cid) != self._listed_members(cid)}
+            if missing:
                 self._load_name_variants(missing)
             for eid in candidates:
                 for name in self._name_variants[eid]:
@@ -915,6 +1048,9 @@ class CatalogService:
         if request.scope != 'all':
             clauses.append('(e.scope_flags & ?)<>0')
             args.append(2 if request.scope == 'dlc' else 1)
+            if excluded := self._scope_exclusions(request.scope):
+                clauses.append('e.id NOT IN (SELECT value FROM json_each(?))')
+                args.append(json.dumps(sorted(excluded)))
         if request.illustrated:
             clauses.append('e.id IN (SELECT value FROM json_each(?))')
             args.append(self._illustrated_json)
@@ -932,10 +1068,19 @@ class CatalogService:
         elif request.query.strip() and not request.require_all_terms:
             clauses.append('instr(e.names,?)>0')
             args.append(request.query.strip().casefold())
+            if changed := self._withdrawn_variants():
+                # The stored name string combines titles and aliases from every form.
+                hidden = changed.keys() - self._name_matches(request.query).keys()
+                if hidden:
+                    clauses.append('e.id NOT IN (SELECT value FROM json_each(?))')
+                    args.append(json.dumps(sorted(hidden)))
         if request.query.strip() and request.require_all_terms and not request.numeric_conditions:
             terms = normalize_query(request.query).split()
             text_checks = ' AND '.join('instr(m.text,?)>0' for _ in terms)
             args.extend(terms)
+            if changed := self._withdrawn_variants():
+                text_checks += ' AND m.id NOT IN (SELECT value FROM json_each(?))'
+                args.append(json.dumps(sorted(set().union(*changed.values()))))
             if request.scope != 'all':
                 text_checks += ' AND m.dlc=?'
                 args.append(1 if request.scope == 'dlc' else 0)
@@ -1067,6 +1212,8 @@ class CatalogService:
         else:
             cur = set(self._all_entity_ids if base_canonical_ids is None else base_canonical_ids)
 
+        if request.scope != 'all':
+            cur.difference_update(self._scope_exclusions(request.scope))
         if request.illustrated:
             cur.intersection_update(self._illustrated)
         if request.guide_roles and skip_dim != 'guide_roles':
@@ -1212,10 +1359,14 @@ class CatalogService:
         if plan is None:
             return flat, paired
         revision = repair_revision(self.repository)
-        with self._cache_lock:
-            cached = self._repaired_acquisitions.get(by_region)
-            if cached is not None and cached[0] == revision:
-                return cached[1]
+        # Corrections are bound to source members. A partial view can neither
+        # use the original corrected buckets nor replace them for later reads.
+        cacheable = self._full_inventory()
+        if cacheable:
+            with self._cache_lock:
+                cached = self._repaired_acquisitions.get(by_region)
+                if cached is not None and cached[0] == revision:
+                    return cached[1]
 
         # Each direction keeps one read-only view per current revision.
         flat, paired = flat.copy(), paired.copy()
@@ -1231,7 +1382,7 @@ class CatalogService:
         # The reviewed shops retain their method elsewhere. A different method can still support the region.
         for member, region in plan.removed_merchant_regions:
             owner = self.article_for_member(member)
-            if owner is None or self.member_ids[owner] != (member,):
+            if owner is None or self._listed_members(owner) != (member,):
                 continue
             region = REGION_ALIASES.get(region, region)
             first, second = (region, "merchant") if by_region else ("merchant", region)
@@ -1261,8 +1412,9 @@ class CatalogService:
             links = paired.get(first, {})
             paired[first] = {**links, second: links.get(second, frozenset()) | {owner}}
         result = (flat, paired)
-        with self._cache_lock:
-            self._repaired_acquisitions[by_region] = revision, result
+        if cacheable:
+            with self._cache_lock:
+                self._repaired_acquisitions[by_region] = revision, result
         return result
 
     def _acquisition_matches(self, regions: Collection[str], methods: Collection[str]) -> set[str]:
@@ -1272,7 +1424,8 @@ class CatalogService:
         return set().union(*(index.get(key, ()) for key in regions or methods))
 
     def _facet_cache_key(self, request: CatalogQuery, base_canonical_ids: frozenset[str] | None) -> str | None:
-        if base_canonical_ids is not None:
+        if base_canonical_ids is not None or (request.numeric_conditions and (
+                self._public_reader is not None or getattr(self.repository, "public_only", False))):
             return None
         payload = request.model_dump(exclude={'offset', 'limit', 'sort'})
         if revision := repair_revision(self.repository):
@@ -1513,19 +1666,25 @@ class CatalogService:
         base_entity_ids: frozenset[str],
     ) -> dict[str, list[dict[str, Any]]]:
         """Compute dynamic facets restricted to a set of strong-matched search entity IDs."""
+        facets, _ = self.facets_and_matches(request, base_entity_ids=base_entity_ids)
+        return facets
+
+    def facets_and_matches(
+        self, request: CatalogQuery, *, base_entity_ids: frozenset[str],
+    ) -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+        """Return both relaxed facet counts and the articles matching every active filter."""
         canonical_base = frozenset(
-            self._canonical_by_member.get(eid, eid)
-            for eid in base_entity_ids
-            if self._canonical_by_member.get(eid, eid) in self._all_entity_ids
+            owner for eid in base_entity_ids if (owner := self.article_for_member(eid)) is not None
         )
         if request.name_only and request.query.strip():
             canonical_base = canonical_base.intersection(self._name_matches(request.query))
         numeric_ids = self._numeric_ids(request) if request.numeric_conditions else None
-        return self._compute_facets(
-            request.model_copy(update={'query': ''}),
-            numeric_ids=numeric_ids,
-            base_canonical_ids=canonical_base,
+        selected = request.model_copy(update={'query': ''})
+        current = self._matching_canonical_ids(selected, numeric_ids=numeric_ids, base_canonical_ids=canonical_base)
+        facets = self._compute_facets(
+            selected, numeric_ids=numeric_ids, base_canonical_ids=canonical_base, current_ids=current,
         )
+        return facets, current
 
     def eligible_entity_ids(self, request: CatalogQuery) -> frozenset[str]:
         """Resolve the entire selected range, without a page or Top-K budget."""
@@ -1535,6 +1694,8 @@ class CatalogService:
             numeric_ids=numeric_ids,
         )
         conn, ctx = self._conn_context()
+        if not where and not request.require_all_terms and not request.numeric_conditions and self._full_inventory():
+            return frozenset(self._canonical_by_member)
         if request.numeric_conditions or request.require_all_terms:
             member_checks: list[str] = []
             if request.numeric_conditions:
@@ -1549,11 +1710,13 @@ class CatalogService:
                 args.append(1 if request.scope == 'dlc' else 0)
             suffix = (' AND ' if where else ' WHERE ') + ' AND '.join(member_checks) if member_checks else ''
             with ctx:
-                return frozenset(row[0] for row in conn.execute(
-                    'SELECT m.id FROM member m JOIN entity e ON e.id=m.canonical_id' + where + suffix, args))
+                rows = conn.execute(
+                    'SELECT m.id, m.canonical_id FROM member m JOIN entity e ON e.id=m.canonical_id' + where + suffix, args,
+                )
+                return frozenset(mid for mid, owner in rows if self.article_for_member(mid) == owner)
         with ctx:
             rows = conn.execute('SELECT id FROM entity e' + where, args).fetchall()
-        return frozenset(member for row in rows for member in self.member_ids[row['id']])
+        return frozenset(member for row in rows for member in self._listed_members(row['id']))
 
     def names_for_browse(self, sort: str) -> Iterator[dict[str, Any]]:
         """Read only catalogue identities, without gallery priority or private search fields."""
@@ -1561,6 +1724,8 @@ class CatalogService:
             return
         for row in self._orders["name_asc" if sort == "default" else sort]:
             eid = row["id"]
+            if not self._listed_members(eid):
+                continue
             yield {
                 "id": eid, "name": row["name"], "type": row["type"], "dlc": row["dlc"],
                 "name_en": self.article_names_en[eid], "types": list(self.article_types[eid]),
@@ -1568,7 +1733,7 @@ class CatalogService:
 
     def nearby_articles(self, article: str, request: CatalogQuery) -> Iterator[dict[str, Any]]:
         """Alternate next and previous matches in name order, independent of gallery paging."""
-        if self._closed or article not in self.article_names:
+        if self._closed or not self._listed_members(article):
             return
         matches = self._matching_canonical_ids(request)
         if article not in matches or len(matches) < 2:
@@ -1581,7 +1746,7 @@ class CatalogService:
         def walk(indices: range) -> Iterator[dict[str, Any]]:
             for i in indices:
                 row = rows[i]
-                if row["id"] in matches:
+                if row["id"] in matches and self._listed_members(row["id"]):
                     yield {**row, "name_en": self.article_names_en.get(row["id"])}
 
         after = walk(range(index + 1, len(rows)))
@@ -1611,6 +1776,11 @@ class CatalogService:
             else:
                 base_ids = self._all_entity_ids & title_ids
             request = request.model_copy(update={"query": "", "require_all_terms": False})
+        inventory = self._listed_articles()
+        if inventory is not self._all_entity_ids:
+            # Limit all relaxed dimensions too. A scoped query bypasses the
+            # full-projection cache until the original membership is restored.
+            base_ids = inventory if base_ids is None else base_ids & inventory
         all_id_set = self._matching_canonical_ids(request, numeric_ids=numeric_ids, base_canonical_ids=base_ids)
         total = len(all_id_set)
         order = self._orders[request.sort]
@@ -1635,7 +1805,17 @@ class CatalogService:
                 if t == 'npc':
                     allowed_type_ids.update(type_buckets.get('other_npc', ()))
                     allowed_type_ids.update(self._inv_facet.get('raw_type', {}).get('npc', ()))
-            type_unfiltered_total = len(allowed_type_ids)
+            type_unfiltered_total = len(allowed_type_ids & inventory)
+        type_counts = self._type_counts
+        category_counts = self._category_counts
+        if inventory is not self._all_entity_ids:
+            # Inventory counts ignore the query and page, but exclude unlisted
+            # articles. An article carrying two roles counts once per category.
+            buckets = self._inv_facet.get("type", {})
+            type_counts = {kind: len(ids & inventory) for kind, ids in buckets.items() if not ids.isdisjoint(inventory)}
+            category_counts = {"all": len(inventory)}
+            for key, kinds in _CATALOG_CATEGORIES.items():
+                category_counts[key] = len(inventory.intersection(set().union(*(buckets.get(k, ()) for k in kinds))))
         mod_diff_applicable = any(
             opt.get('value') in {'added', 'modified', 'unchanged'} and opt.get('count', 0) > 0
             for opt in facets.get('mod_diff', ())
@@ -1646,9 +1826,9 @@ class CatalogService:
             'offset': request.offset,
             'limit': request.limit,
             'type_unfiltered_total': type_unfiltered_total,
-            'category_counts': dict(self._category_counts),
-            'illustrated': len(self._illustrated),
-            'type_counts': dict(self._type_counts),
+            'category_counts': dict(category_counts),
+            'illustrated': len(self._illustrated & inventory),
+            'type_counts': dict(type_counts),
             'mod_diff_applicable': mod_diff_applicable,
             'items': [
                 {

@@ -1,6 +1,6 @@
 import { element, button as makeButton } from "../dom";
 import { createSearchForm, stateFromForm, withPlayerFilters } from "./filters";
-import { renderVisualResults, type VisualResponse } from "./visual";
+import { matchesVisualResponse, renderVisualResults, type VisualResponse } from "./visual";
 import { iconSearchButton } from "./icon-dialog";
 import { multiIconButton, type MultiIconOptions } from "./multi-icon";
 import { canLookupInLibrary, objectLookupButton } from "./icon-lookup";
@@ -13,7 +13,7 @@ import { showTopicShortcut } from "./topic-shortcut";
 import { showElementalQuery, type WorkshopSource } from "./elemental-query";
 import { configurationHash, matchingConfigurations } from "./configurations";
 import { placeLinks } from "../entry-detail/place-variants";
-import { intentLink } from "./intent-links";
+import { allowsResultIntent, intentLink } from "./intent-links";
 import { playerName, playerText } from "./player-display";
 import { SearchCache, type SearchPosition } from "./cache";
 import { bindingLabel, originalQueryButton, prepareSearchPresentation, renderQuestionNotice, type SearchPresentation } from "./question";
@@ -245,7 +245,8 @@ function renderResponse(
     const list = element("ul", "catalog-results");
     for (const result of main) {
       const binding = bindingLabel(presentation.conditions?.question, result.entity_id);
-      list.append(renderSearchResult(result, actions, datasetId, binding, response.status === "ok", presentation.conditions));
+      list.append(renderSearchResult(result, actions, datasetId, binding,
+        allowsResultIntent(response, result, datasetId), presentation.conditions));
     }
     groups.append(list);
     target.append(groups);
@@ -365,7 +366,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     form.querySelector(".search-bar")?.append(button);
   });
   const visualReady = options.visualAvailable?.then(available => {
-    if (!available || disposed || !options.api.visualSearch) return false;
+    if (!available || disposed || !options.api.visualSearch || (options.api.datasetId ?? "eldenring") !== dataset) return false;
     form.dispatchEvent(new Event("enablevisual"));
     return true;
   });
@@ -747,7 +748,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
             ...toCatalogRequest(nextState), query: nextState.query, offset: 0,
           }, controller.signal);
           if (isStaleResponse(sequence, controller)) return;
-          if (response.dataset_id !== dataset) throw new Error("Unexpected visual dataset");
+          if (!matchesVisualResponse(response, dataset)) throw new Error("Invalid visual response");
           displayed = null;
           firstCursor = null;
           renderVisualResults(results, response, actions);
@@ -1000,7 +1001,8 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         loadFacets(false);
       }
     } catch (error) {
-      if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
+      if (isStaleResponse(sequence, controller)
+        || (error instanceof ApiClientError && error.kind === "timeout" && error.code === "dataset_changed")) return;
       results.setAttribute("aria-busy", "false");
       const details = errorState(error);
       const panel = createStatePanel({ kind: "error", title: details.title, message: details.message });

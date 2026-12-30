@@ -226,6 +226,13 @@ def test_topic_probe_checks_home_tile_and_reports_only_verified_totals(monkeypat
     wrong = smoke.run_case(browser, 320, 5198, "test_topic", 1000)
     assert not wrong["ok"] and wrong["failure"] == "wrong_topic_tile"
     tile.evaluate.return_value = "#/topic/quest-choices"
+    outdated = smoke.run_case(browser, 320, 5198, "test_topic", 1000)
+    assert not outdated["ok"] and outdated["failure"] == "wrong_topic_tile"
+    label.inner_text.return_value = "人物支线"
+    tile.evaluate.return_value = "#/topic/remembrances"
+    mismatch = smoke.run_case(browser, 320, 5198, "test_topic", 1000)
+    assert not mismatch["ok"] and mismatch["failure"] == "wrong_topic_tile"
+    tile.evaluate.return_value = "#/topic/quest-choices"
     label.count.return_value = 1
     extra = smoke.run_case(browser, 320, 5198, "test_topic", 1000)
     assert not extra["ok"] and extra["failure"] == "redundant_topic_counts"
@@ -237,7 +244,7 @@ def test_topic_probe_checks_home_tile_and_reports_only_verified_totals(monkeypat
     result = smoke.run_case(browser, 320, 5198, "test_topic", 1000)
     assert result["ok"]
     assert (result["topic_groups"], result["topic_articles"], result["topic_relations"]) == (1, 1, 2)
-    assert "private" not in json.dumps([wrong, extra, stale, result])
+    assert "private" not in json.dumps([wrong, outdated, mismatch, extra, stale, result])
 
 
 def test_location_target_distinguishes_display_order_and_character_from_stage_id() -> None:

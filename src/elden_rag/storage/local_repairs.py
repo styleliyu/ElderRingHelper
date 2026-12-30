@@ -1,7 +1,7 @@
 """Bind corrections or public omissions to the exact repositories of one request."""
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Hashable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import cached_property
@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 import sqlite3
 from threading import Lock
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
     from elden_rag.storage.acquisition_repairs import AcquisitionRepairs
@@ -18,6 +18,28 @@ if TYPE_CHECKING:
 
 
 _active: ContextVar[tuple[tuple[object, Any], ...]] = ContextVar("acquisition_repairs", default=())
+_T = TypeVar("_T")
+
+
+class _RepairInputs:
+    """Read-only inputs shared only while building the two directions of one local pair."""
+
+    def __init__(self, *, shared: bool = False) -> None:
+        # Public omissions and standalone audit calls retain direct reads.
+        self._reads: dict[tuple, Any] | None = {} if shared else None
+
+    def read(
+        self, load: Callable[..., _T], *args: Hashable, reader: ReadOnlyRepository | None = None,
+    ) -> _T:
+        if self._reads is None:
+            return load(*args) if reader is None else load(reader, *args)
+        # Both readers stay alive throughout _load. Never key on build ID alone
+        # or share a lookup between the two different source registries.
+        binding = () if reader is None else (id(reader), reader._ro_conn(), reader.build_id)
+        key = load, binding, args
+        if key not in self._reads:
+            self._reads[key] = load(*args) if reader is None else load(reader, *args)
+        return self._reads[key]
 
 
 @contextmanager
@@ -132,12 +154,13 @@ class LocalRepairPair:
     def _load(self) -> tuple[AcquisitionRepairs, AcquisitionRepairs] | None:
         from elden_rag.storage.acquisition_repairs import acquisition_repairs
 
-        inputs = _method_inputs()
-        left = acquisition_repairs(self.search, self.detail)
-        right = acquisition_repairs(self.detail, self.search)
-        if inputs != _method_inputs():
+        stamps = _method_inputs()
+        inputs = _RepairInputs(shared=True)
+        left = acquisition_repairs(self.search, self.detail, inputs=inputs)
+        right = acquisition_repairs(self.detail, self.search, inputs=inputs)
+        if stamps != _method_inputs():
             return None
-        self._inputs = inputs
+        self._inputs = stamps
         if not left or not right or left.by_id.keys() != right.by_id.keys():
             return None
         if _revision(left, compare_layers=True) != _revision(right, compare_layers=True):

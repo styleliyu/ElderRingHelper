@@ -3,14 +3,18 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, fields, is_dataclass, replace
 import json
 from threading import RLock
 import time
 from typing import Any
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
-from elden_rag.retrieval.pagination import CursorMismatch, PageCursor, decode_cursor, encode_cursor
+from elden_rag.retrieval.pagination import (
+    CursorMismatch, PageCursor, decode_cursor, encode_cursor, filter_hash, validate_group_offsets,
+)
 from elden_rag.retrieval.folding import DisplayGroup
 
 
@@ -28,7 +32,7 @@ def _reference(group: DisplayGroup) -> DisplayGroup:
     def trimmed(candidate: Any) -> Any:
         channels = candidate.diagnostics.get('channel_diagnostics', {})
         diagnostics = {'channel_diagnostics': {
-            channel: [{key: value for key, value in record.items()
+            channel: [{key: deepcopy(value) for key, value in record.items()
                        if key in {'hit_channel','quest_projection','quest_source_refs'}}
                       for record in (records if isinstance(records, list) else [records])]
             for channel, records in channels.items()
@@ -87,6 +91,21 @@ class SearchResults:
         self.capacity, self.max_bytes, self.ttl = capacity, max_bytes, ttl
         self.entries: OrderedDict[str, RankedReferences] = OrderedDict()
         self.lock = RLock()
+        self._readers: WeakValueDictionary[str, Any] = WeakValueDictionary()
+
+    def reader_version(self, reader: Any) -> str:
+        """Do not expose a process address in the cursor or extend a borrowed reader's life."""
+        with self.lock:
+            for key, current in self._readers.items():
+                if reader is current:
+                    return key
+            key = uuid4().hex
+            try:
+                self._readers[key] = reader
+            except TypeError:
+                # In-process adapters without weak-reference support have no database lifetime.
+                return filter_hash({"adapter": id(reader)})
+            return key
 
     def clear(self) -> None:
         with self.lock:
@@ -127,6 +146,7 @@ class SearchResults:
                     return None
                 kept.extend(batch)
         main, weak = tuple(kept_main), tuple(kept_weak)
+        configurations = deepcopy(configurations)
         template = template.model_copy(deep=True)
         key = uuid4().hex
         entry = RankedReferences(main, weak, configurations, template, version, fingerprint, time.monotonic()+self.ttl, size)
@@ -156,8 +176,9 @@ class SearchResults:
             if entry.version != version or entry.fingerprint != fingerprint:
                 raise CursorMismatch('资料或查询范围已变化，请重新搜索。')
             positions = dict(cursor.positions)
-            start, weak_start = positions.get('main', 0), positions.get('weak', 0)
-            if start > len(entry.main) or weak_start > len(entry.weak):
+            if cursor.position or cursor.last_key:
                 raise CursorMismatch('结果位置无效，请重新搜索。')
+            validate_group_offsets(positions, {"main": len(entry.main), "weak": len(entry.weak)}, limit)
+            start, weak_start = positions['main'], positions['weak']
             main, weak = entry.main[start:start+limit], entry.weak[weak_start:weak_start+limit]
             return entry, main, weak, self._cursor(cursor.group, entry, start+len(main), weak_start+len(weak))

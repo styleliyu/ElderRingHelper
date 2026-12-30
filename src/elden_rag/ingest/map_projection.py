@@ -12,18 +12,26 @@ def project_landmark(area: int, gx: int, gz: int, xyz: Mapping[str, float],
     Map tiles have 256 world units per cell and a centre-local origin. Pixel
     coordinates address the original 41 x 41 L0 map texture atlas.
     """
-    if not all(math.isfinite(float(xyz[k])) for k in ("x", "y", "z")):
+    # Only the map identifier supplies the tile. Position metadata cannot
+    # override it or carry an independently unverified layer into the result.
+    coordinates = {k: xyz[k] for k in ("x", "y", "z")}
+    if not all(math.isfinite(float(v)) for v in coordinates.values()):
         raise ValueError("non-finite map position")
     destinations = []
     if area in (60, 61):
-        destinations.append((area, gx, gz, dict(xyz)))
+        destinations.append((area, gx, gz, coordinates))
     else:
         for row in conversions:
             if (int(row["srcAreaNo"]), int(row["srcGridXNo"]), int(row["srcGridZNo"])) != (area, gx, gz):
                 continue
+            if row["isBasePoint"] not in (0, 1, "0", "1"):
+                raise ValueError("invalid base point flag")
             if not int(row["isBasePoint"]) or int(row["dstAreaNo"]) not in (60, 61):
                 continue
-            moved = {k: float(xyz[k]) - float(row["srcPos" + k.upper()]) + float(row["dstPos" + k.upper()]) for k in ("x", "y", "z")}
+            moved = {k: float(v) - float(row["srcPos" + k.upper()]) + float(row["dstPos" + k.upper()])
+                     for k, v in coordinates.items()}
+            if not all(math.isfinite(v) for v in moved.values()):
+                raise ValueError("non-finite projected position")
             destinations.append((int(row["dstAreaNo"]), int(row["dstGridXNo"]), int(row["dstGridZNo"]), moved))
     results = []
     for target_area, tx, tz, point in destinations:
@@ -33,8 +41,13 @@ def project_landmark(area: int, gx: int, gz: int, xyz: Mapping[str, float],
     if not results:
         return None
     first = results[0]
-    if any(r["area"] != first["area"] or any(abs(r[k] - first[k]) > 0.1 for k in ("pixel_x", "pixel_y", "y")) for r in results[1:]):
+    if any(r["area"] != first["area"] or not (0 <= r["pixel_x"] < 10496 and 0 <= r["pixel_y"] < 10496)
+           for r in results):
         return None
-    if not (0 <= first["pixel_x"] < 10496 and 0 <= first["pixel_y"] < 10496):
-        return None
+    # A middle anchor can be close to both extremes even when they disagree.
+    if len(results) > 1:
+        for key in ("pixel_x", "pixel_y", "y"):
+            values = [r[key] for r in results]
+            if max(values) - min(values) > 0.1:
+                return None
     return first

@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 import math
 import re
 from typing import Any, Literal
 
 from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate
 from elden_rag.retrieval.acquisition_language import acquisition_terms
+from elden_rag.retrieval.base import MAX_CONDITION_TERMS
 from elden_rag.retrieval.combat_effects import COMBAT_EFFECTS, negated_action, normalize_combat_effects
 from elden_rag.retrieval.condition_labels import EFFECT_LABELS_EN, chip, numeric_label, qualifier_chip, target_chip
 from elden_rag.retrieval.condition_language import (
@@ -44,12 +46,20 @@ _ALIASES["status_buildup.sleep"] += ("睡眠", "睡眠积累")
 _ALIASES["status_buildup.madness"] += ("癫狂", "癫狂积累")
 _FIELD_BY_ALIAS = {alias: field for field, aliases in _ALIASES.items() for alias in aliases}
 _FIELDS = "|".join(map(re.escape, sorted(_FIELD_BY_ALIAS, key=len, reverse=True)))
-_NUMBER = r"-?\d+(?:\.\d+)?(?:e[+-]?\d+)?(?!\d|[.,]\d)"
+_NUMBER = r"-?\d+(?:\.\d+)?(?:e[+-]?\d+)?(?!\d|[.,]\d|\s*(?:项|种|个(?!单位)))"
 _OPERATOR = r"别超过|不要超过|不能超过|不超过|最多|不低于|不小于|不高于|不大于|至少|最少|至多|<=|>=|≤|≥|小于|低于|大于|高于|等于|<|>|="
 _UNIT = r"(?:\s*(?:点(?![零〇一二两三四五六七八九\d])|个?单位|points?\b|units?\b))?"
 _RANGE_JOIN = r"(?:到|至|和|与|~|～|-)"
 _BOUND_SUFFIX = r"(?:及|或)?(以下|以内|以上)"
-_UNSUPPORTED_UNIT = re.compile(r"\s*(?:[%％]|公斤|千克|斤|磅|(?:kg|kilograms?|lb[s]?|pounds?|percent)\b)", re.I)
+_UNSUPPORTED_UNIT = re.compile(
+    r"\s*(?:[%％‰]|公斤|千克|毫克|公克|克|斤|两|磅|盎司|吨|公吨|㎏|千米|[厘毫公]米|米|级|个百分点|卢恩|盧恩"
+    r"|(?:kg|g|mg|kilograms?|grams?|milligrams?|lbs?|pounds?|oz|ounces?|tons?|percent|runes?)(?![a-z]))", re.I,
+)
+_INCOMPLETE_NUMBER = re.compile(
+    r"\s*(?:万|亿|兆|千|百|十|e(?![a-z])|(?:点|[×÷*/~～–+_-]|[.．]+|至|到)\s*[+-]?\d"
+    r"|(?:又|、)\s*[零〇一二两三四五六七八九十百千\d])", re.I,
+)
+_ATTRIBUTE_AFTER_POINTS = re.compile(r"\s*(?:力量|力气|灵巧|敏捷|智力|信仰|感应)")
 _CN_BOUND = rf"(?:(?:{_OPERATOR})\s*{_NUMBER}{_UNIT}|{_NUMBER}{_UNIT}\s*(?:以下|以内|以上))"
 _POST_REQUIREMENT = re.compile(rf"(?:需要|需求|要求|所需)\s*({_CN_BOUND})\s*(力量|力气|灵巧|敏捷|智力|信仰|感应)")
 _POST_COST = re.compile(rf"消耗\s*({_CN_BOUND})\s*(专注值|精力|耐力|fp)", re.I)
@@ -60,8 +70,11 @@ _COMPARISON = re.compile(
     rf"(?P<op>{_OPERATOR})\s*(?P<value>{_NUMBER}){_UNIT})", re.I,
 )
 _FOLLOWING_BOUND = re.compile(
-    r"\s*(?:(并且|同时|但是|或者|或是|且|和|与|及|但|或|but)\s*|(?=[\u4e00-\u9fff]))"
-    rf"((?:{_OPERATOR})\s*{_NUMBER})(?!\s*[a-z])", re.I,
+    r"\s*(?:(并且|而且|同时|但是|或者|或是|且|和|与|及|但|或|but)\s*|(?=[\u4e00-\u9fff]))"
+    rf"((?:{_OPERATOR})\s*{_NUMBER})(?!\s*(?:[a-z]|点?\s*(?:力量|力气|灵巧|敏捷|智力|信仰|感应)))", re.I,
+)
+_PROHIBITED_BOUND = re.compile(
+    rf"(?:不能|不得|不许|不准|不允许|不可以|禁止|严禁|不希望|不想要?|不要)\s*({_FIELDS})?\s*(超过|高于|大于|多于|低于|小于|少于)(?=\s*\d)"
 )
 _EXCLUSION = re.compile(
     r"(?:不要|排除(?:已知)?|不会造成|不造成|不引发|不施加|不带|不含|没有|无|不)(?:带|含|自带|附带)?(?:有)?(?:的)?"
@@ -73,13 +86,14 @@ _REMAINING_BOUND = re.compile(
     rf"|在\s*{_NUMBER}{_UNIT}\s*{_RANGE_JOIN}\s*{_NUMBER}", re.I,
 )
 _REMAINING_VALUE = re.compile(
-    rf"(?:{_FIELDS}|强韧度|减伤率|防御强度|防御力|售价|标价|价格)\s*(?:为|是|[:：]|在)?\s*{_NUMBER}", re.I,
+    rf"(?:{_FIELDS}|强韧度|减伤率|防御强度|防御力|售价|标价|价格)\s*(?:为|是|[:：]|在|最高|最低)?\s*{_NUMBER}", re.I,
 )
 _ATTACK_BOUND = re.compile(rf"攻击力\s*(?:为|是|[:：]|在)?\s*(?:{_OPERATOR}|介于|{_NUMBER})")
 _ELEMENTAL_ATTACK = re.compile(
     r"(?:自带|天生(?:自?带有?)?|附带|带有?|含有?|具有|有)?(?:基础)?"
     r"(?P<element>魔力|火焰?|雷电?|神圣|圣)(?:属性(?:攻击力?|伤害)?|攻击力?|伤害)"
 )
+_NEGATED_ELEMENT = re.compile(r"(?:非|无|不可|不得|不许|不准|不允许|禁止|严禁|拒绝)\s*$")
 _ELEMENT_NAMES_EN = {
     "魔力": "Magic", "火": "Fire", "火焰": "Fire", "雷": "Lightning", "雷电": "Lightning", "圣": "Holy", "神圣": "Holy",
 }
@@ -118,6 +132,14 @@ class QueryConditions:
                 **({"notices_en": list(self.notices_en)} if self.notices_en else {}),
                 **({"equipment": self.equipment} if self.equipment else {}),
                 **({"route": self.route} if self.route else {})}
+
+
+def _game_value(literal: str) -> float:
+    """Reject a bound if its displayed decimal would change during conversion."""
+    value = float(literal)
+    if not math.isfinite(value) or Decimal(str(value)) != Decimal(literal):
+        raise ValueError("unrepresentable comparison")
+    return value
 
 
 def _repeat_bound_field(text: str) -> str:
@@ -169,7 +191,10 @@ def parse_conditions(
     if not enabled:
         return QueryConditions(description=query)
     # A correction retracts a proposed interpretation, not an absolute effect.
-    text = chinese_numbers(re.sub(r"(?:不是|并非).*?而是", "", query))
+    try:
+        text = chinese_numbers(re.sub(r"(?:不是|并非).*?而是", "", query))
+    except ValueError as exc:
+        return QueryConditions(description=query, issues=(str(exc),), has_condition_syntax=True)
     # Remove the negative syllable of yes/no questions before interpreting
     # innate effects, exclusions or acquisition prerequisites.
     for question, affirmative in (("有没有", "有"), ("能不能", "能"), ("可不可以", "可以"),
@@ -177,7 +202,13 @@ def parse_conditions(
         text = text.replace(question, affirmative.rjust(len(question)))
     route = acquisition_terms(text, ignored, weapon_targets=WEAPON_TARGETS, target_supplied=target_supplied)
     subject, excluded = weapon_exclusions(route.text)
-    requirements, requirement_issue = requirement_terms(subject, named_weapon=named_weapon)
+    subject = _PROHIBITED_BOUND.sub(
+        lambda m: (m[1] or "") + ("不低于" if m[2] in ("低于", "小于", "少于") else "不超过"), subject,
+    )
+    try:
+        requirements, requirement_issue = requirement_terms(subject, named_weapon=named_weapon)
+    except ValueError as exc:
+        return QueryConditions(description=query, issues=(str(exc),), has_condition_syntax=True)
     status_text, status_issue = status_constraints(requirements, named_weapon=named_weapon)
     equipment = equipment_terms(status_text, ignored, weapon_targets=WEAPON_TARGETS, named_weapon=named_weapon,
                                 subject_of=_configuration_subject)
@@ -196,7 +227,7 @@ def parse_conditions(
     text = _repeat_bound_field(text)
     matches = sorted([*list(_COMPARISON.finditer(text)), *list(_EXCLUSION.finditer(text))], key=lambda m: m.start())
     # Expanded leaves must remain individually revocable via ignored_conditions.
-    if len(matches) > 30 and status_text != route.text:
+    if len(matches) > MAX_CONDITION_TERMS:
         return QueryConditions(description=query, issues=("展开的条件过多，请分开查询。",), has_condition_syntax=True)
     applied = [qualifier_chip(item, terms.selected) for terms in (route, equipment) for item in terms.applied]
     labels_en: dict[int, str] = {}
@@ -220,20 +251,29 @@ def parse_conditions(
             label = ("排除已知带有" if loose else "确认不带") + FIELD_LABELS[field]
         else:
             field = _FIELD_BY_ALIAS[match['field'].casefold()]
-            if _UNSUPPORTED_UNIT.match(text, match.end()):
+            if (_UNSUPPORTED_UNIT.match(text, match.end())
+                    or (match[0].endswith("点") and _ATTRIBUTE_AFTER_POINTS.match(text, match.end())
+                        and not _COMPARISON.match(text[match.end():].lstrip()))):
                 issues.append("数值条件只能核对游戏内原值，请移除百分比或现实计量单位。")
+            if _INCOMPLETE_NUMBER.match(text, match.end()):
+                issues.append("请写出完整数值，区间请使用「介于…到…之间」。")
+            if match["between"] and re.match(r"\s*(?:以外|之外|外)", text[match.end():]):
+                issues.append("请把区间以外的两个范围分别写明，用「或」连接。")
             op = match['op']
             try:
-                if op in {"至少", "最少", "不低于", "不小于", ">=", "≥"}:
-                    predicate = NumericPredicate(field, 'between', float(match['value']), 1e308)
+                value = _game_value(match['low'] if match['between'] else match['value'])
+                if match['between']:
+                    predicate = NumericPredicate(field, "between", value, _game_value(match['high']))
+                elif op in {"至少", "最少", "不低于", "不小于", ">=", "≥"}:
+                    predicate = NumericPredicate(field, 'between', value, 1e308)
                     bound = "ge"
                 elif op in {"别超过", "不要超过", "不能超过", "不超过", "最多", "不高于", "不大于", "至多", "<=", "≤"}:
-                    predicate = NumericPredicate(field, 'between', -1e308, float(match['value']))
+                    predicate = NumericPredicate(field, 'between', -1e308, value)
                     bound = "le"
                 else:
-                    predicate = (NumericPredicate(field, "between", float(match['low']), float(match['high']))
-                                 if match['between'] else NumericPredicate(field, {"大于":"gt", "高于":"gt", ">":"gt", "小于":"lt", "低于":"lt", "<":"lt", "等于":"eq", "=":"eq"}[op], float(match['value'])))
-            except ValueError:
+                    operator = {"大于":"gt", "高于":"gt", ">":"gt", "小于":"lt", "低于":"lt", "<":"lt", "等于":"eq", "=":"eq"}[op]
+                    predicate = NumericPredicate(field, operator, value)
+            except (ValueError, InvalidOperation):
                 issues.append(f"“{match[0]}”的数值范围无效。")
             label = match[0]
         if key not in ignored and predicate is not None:
@@ -275,6 +315,8 @@ def parse_conditions(
     if soft:
         remainder = remainder[:soft.start()] + ' '*(soft.end()-soft.start()) + remainder[soft.end():]
     # Unsupported explicit requirements cannot be silently treated as prose.
+    if any(_NEGATED_ELEMENT.search(remainder[:m.start()]) for m in _ELEMENTAL_ATTACK.finditer(remainder)):
+        issues.append("无法按缺少某种元素攻击筛选，请撤销排除条件后核对具体配置。")
     if _ATTACK_BOUND.search(remainder):
         issues.append("暂时不能按攻击力数值筛选。")
     elif _REMAINING_BOUND.search(remainder):
@@ -283,6 +325,7 @@ def parse_conditions(
         issues.append("请用数字写明属性范围，例如「力量需求不超过18」。")
     if (matches or route.selected or equipment.selected) and re.search(
         rf"\b(?:not|never|without|except|exclude|excluding)\b|不想要?|不考虑|不包括|去掉|除去|除外|(?<!解)除了"
+        rf"|禁止|严禁|不希望|不得|不许|不准|不允许"
         rf"|非(?=\s*(?:{'|'.join(WEAPON_TARGETS)}|武器|盾牌))",
         remainder, re.I,
     ):
@@ -293,6 +336,8 @@ def parse_conditions(
         issues.append("暂时无法确认这部分要求，可以改用完整描述搜索。")
     spans.extend(removed)
     spans.sort(key=lambda value: value[0])
+    if len(spans) > MAX_CONDITION_TERMS:
+        return QueryConditions(description=query, issues=("展开的条件过多，请分开查询。",), has_condition_syntax=True)
     group = ConditionGrouping()
     choices = ()
     notices = list(equipment.notices)

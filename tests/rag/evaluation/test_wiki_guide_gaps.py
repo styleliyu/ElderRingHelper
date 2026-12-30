@@ -338,6 +338,24 @@ def test_run_must_be_a_private_child_name(gaps, tmp_path, run):
         gaps.write_report(tmp_path / "absent", run)
 
 
+def test_registry_drift_while_writing_guide_queue_keeps_the_run_reusable(gaps, sample, monkeypatch, tmp_path):
+    registry, _ = sample
+    monkeypatch.setattr(gaps, "ROOT", tmp_path)
+    monkeypatch.setattr(gaps, "require_ignored", lambda *_: None)
+    write = gaps.write_new
+
+    def drift(*args):
+        write(*args)
+        registry.write_bytes(registry.read_bytes() + b" ")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(gaps, "write_new", drift)
+        with pytest.raises(ValueError, match="registry_changed"):
+            gaps.write_report(registry, "late")
+    assert not list((tmp_path / "artifacts/rag/wiki-guide-gaps").iterdir())
+    assert gaps.write_report(registry, "late")["articles"] == 5
+
+
 def test_cli_checks_git_ignore_is_reproducible_and_refuses_overwrite(gaps, sample, monkeypatch, tmp_path, capsys):
     registry, _ = sample
     monkeypatch.setattr(gaps, "ROOT", tmp_path)

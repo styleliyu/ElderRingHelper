@@ -291,6 +291,26 @@ describe("restoring the same reading session", () => {
     } finally { position.dispose(); }
   });
 
+  it("keeps a restored chapter when the end of the preceding chapter is still visible", () => {
+    host.innerHTML = '<div class="detail-sections"><section id="weapon" class="detail-section"></section>'
+      + '<section id="acquisition" class="detail-section"></section></div>';
+    const chapter = host.querySelector("#acquisition")!;
+    vi.spyOn(host.querySelector("#weapon")!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -840, 320, 1000));
+    vi.spyOn(chapter, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 165.5, 320, 500));
+    vi.spyOn(window, "scrollY", "get").mockReturnValue(1250);
+    history.replaceState({ reading: { owner, entity: id, build: detail.build_id, y: 1250,
+      section: "acquisition", offset: 165 } }, "", path + "?anchor=acquisition");
+    const position = rememberReading(host, owner, detail, history, location);
+    try {
+      window.dispatchEvent(new Event("scroll"));
+      window.dispatchEvent(new Event("scrollend"));
+      expect(history.state.reading).toMatchObject({ section: "acquisition", offset: 165.5 });
+      window.dispatchEvent(new WheelEvent("wheel", { deltaY: -5 }));
+      position.save();
+      expect(history.state.reading.section).toBe("weapon");
+    } finally { position.dispose(); }
+  });
+
   it("follows a saved section beyond the link timeout until the reader takes over", () => {
     vi.useFakeTimers();
     host.innerHTML = '<div class="detail-sections"><section id="acquisition"></section></div>';

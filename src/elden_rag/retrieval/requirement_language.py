@@ -48,24 +48,41 @@ _SHORT_FIELD = re.compile(
     r"(?:^|(?<=[\d\s、，,；;（(和与及且的后时])|(?<=满强化)|(?<=质变))(力敏|智信|[力敏智信感])"
     r"(?=\s*(?:的?(?:属性|能力)?补正|(?:需求|要求|门槛)?\s*(?:不超过|不超|最多|至多|≤|<=)))"
 )
-_GROUP = rf"(?:智信感|力敏|智信|(?:{_NAME})(?:\s*(?:、|和|与|及|以及)\s*(?:{_NAME})){{0,4}})"
+_GROUP = rf"(?:智信感|力敏|智信|(?:{_NAME})(?:(?:\s*(?:、|和|与|及|以及)\s*)?(?:{_NAME})){{0,4}})"
+# A single leading negative governs a list. Repeated negatives separated
+# by 或 stay separate predicates for the ordinary grouping parser.
+_NEGATIVE_GROUP = rf"(?:{_GROUP})(?:\s*或者?\s*(?:{_GROUP})){{0,4}}"
 _REQ = r"(?:属性)?(?:需求|要求|门槛)"
 _UNKNOWN = re.compile(
     rf"(?:{_GROUP}|(?<![\u3400-\u9fff])[力敏智信感])\s*(?:的?{_REQ}|点数)?\s*"
     r"(?:为|是)?(?:未知|未记录|未收录|不详|不清楚|不确定)"
 )
 _END = rf"(?=$|[\s，,。！!？?；;、()（）]|的|且|并|但|也|还|同时|以及|和|与|及|{_WEAPON.pattern})"
+_LEADING_LIMIT = re.compile(
+    rf"(?:^|(?<=[，,；;且和与及或(（])|(?<=或者)|(?<=同时))\s*"
+    rf"(?P<limit>最多|至多|不超过|不能超过|不高于|不大于|小于|低于|至少|不低于|不小于|大于|高于|[≤≥]|[<>]=?)"
+    rf"\s*(?P<number>{_POINTS})\s*(?:点\s*)?(?P<name>{_NAME})(?:的?{_REQ})?{_END}"
+)
+_QUANTIFIED_LIMIT = re.compile(
+    rf"(?P<fields>{_GROUP})\s*(?:的?{_REQ})?\s*(?P<scope>全?都|均|各自|至少\s*[1一]\s*[项个种])"
+    rf"\s*(?:必须|需要)?\s*(?P<limit>至少|至多|不高于|不超过|不低于|不大于|不小于|大于|小于|低于|高于|"
+    rf"为|是|等于|=|[≤≥]|[<>]=?)\s*(?P<number>{_POINTS})(?:\s*点)?{_END}"
+)
+_UNRESOLVED_COUNT = re.compile(
+    rf"(?:{_NAME}|智信感?|力敏)(?:的?{_REQ})?\s*(?:恰好|刚好|至多|最多|至少|仅有|只有)\s*{_POINTS}\s*[项个种]"
+)
 _ABSENT = re.compile(
-    rf"(?:(?:不需要|无需|不要求|不需)\s*(?P<direct>{_GROUP})(?:的?{_REQ})?"
-    rf"|(?:没有|无|不要|不能有|不想有|不带|排除有)\s*(?P<before>{_GROUP})的?{_REQ}"
+    rf"(?:(?:不需要|无需|不要求|不需)\s*(?P<direct>{_NEGATIVE_GROUP})(?:的?{_REQ})?"
+    rf"|(?:没有|无|不要有?|不能有|不想有|不带|排除有|不允许有|禁止有)\s*(?P<before>{_NEGATIVE_GROUP})的?{_REQ}"
     rf"|(?P<after>{_GROUP})(?:的?{_REQ})?(?:都|均)?(?:不需要|无需|不作要求)"
-    rf"|(?P<zero>{_GROUP})的?{_REQ}(?:都|均)?(?:为|是|等于|=)?(?:零|0))"
+    rf"|(?P<zero>{_GROUP})(?:的?{_REQ}(?:都|均|也)?|也)(?:必须)?(?:为|是|等于|=)?(?:零|0))"
     rf"{_END}"
 )
 _CAP = re.compile(
     rf"(?P<fields>{_GROUP})\s*(?:的?{_REQ})?\s*(?:都|均|各自)?\s*"
-    rf"(?:(?:上限(?:为|是|[:：])?|最多|至多|不超过?|不能超过|别超过|不要超过|不高于|不大于|≤|<=)"
-    rf"\s*(?P<pre>{_POINTS})(?:\s*点)?|(?:在\s*)?(?P<post>{_POINTS})\s*点?\s*(?:及|或)?(?:以下|以内))"
+    rf"(?:(?:上限(?:为|是|[:：])?|最多|至多|不超过?|不能超过|别超过|不要超过|不高于|不大于|不能大于|≤|<=)"
+    rf"\s*(?P<pre>(?>{_POINTS}))(?!\s*[项个种])(?:\s*点)?|"
+    rf"(?:在\s*)?(?P<post>{_POINTS})\s*点?\s*(?:及|或)?(?:以下|以内))"
 )
 _OVER = re.compile(
     rf"(?:排除|不要|别选|去掉)\s*({_NAME}|重量)(?:{_REQ})?\s*(?:超过|大于|高于|>)\s*"
@@ -75,12 +92,9 @@ _NEGATED = re.compile(r"(?:不|未|无|非|别|不是|并非|不能|不要|不�
 _UNCLEAR = "请分别写明每项属性的需求上限，不需要的属性可写成「智力需求等于0」。"
 
 
-def _limits(fields: str, bound: str) -> str:
-    if fields in {"力敏", "智信", "智信感"}:
-        names = [_SHORT[letter] for letter in fields]
-    else:
-        names = [_NAMES[name] for name in re.findall(_NAME, fields)]
-    limits = "且".join(name + "需求" + bound for name in names)
+def _limits(fields: str, bound: str, *, join: str = "且") -> str:
+    names = [_NAMES.get(name) or _SHORT[name] for name in re.findall(_STAT, fields)]
+    limits = join.join(name + "需求" + bound for name in names)
     return f"({limits})" if len(names) > 1 else limits
 
 
@@ -118,6 +132,16 @@ def requirement_terms(text: str, *, named_weapon: bool) -> tuple[str, str]:
         if _NEGATED.search(match.string[:match.start()]):
             issue = _UNCLEAR
             return match[0]
+        if match.re is _LEADING_LIMIT:
+            return _limits(match["name"], match["limit"] + match["number"])
+        if match.re is _QUANTIFIED_LIMIT:
+            alternative = match["scope"].startswith("至少")
+            if alternative and len(re.findall(_STAT, match["fields"])) < 2:
+                issue = _UNCLEAR
+                return match[0]
+            op = "等于" if match["limit"] in ("为", "是") else match["limit"]
+            value = "0" if match["number"] == "零" else match["number"]
+            return _limits(match["fields"], op + value, join="或" if alternative else "且")
         if match.re is _OVER:
             if re.match(rf"\s*(?:和|及|与|、|或者?)\s*(?:{_NAME}|重量)", match.string[match.end():]):
                 issue = _UNCLEAR
@@ -140,6 +164,11 @@ def requirement_terms(text: str, *, named_weapon: bool) -> tuple[str, str]:
         if _INCOMPLETE.search(expanded):
             issue = _UNCLEAR
         expanded = _SHORT_FIELD.sub(lambda m: "和".join(_SHORT[c] for c in m[1]), expanded)
+        # A fresh field after 且/或 owns the points, even after a weight bound.
+        expanded = _LEADING_LIMIT.sub(requirement, expanded)
+        expanded = _QUANTIFIED_LIMIT.sub(requirement, expanded)
+        if _UNRESOLVED_COUNT.search(expanded):
+            issue = _UNCLEAR
     expanded = _ABSENT.sub(requirement, expanded)
     expanded = _OVER.sub(requirement, expanded)
     expanded = _CAP.sub(requirement, expanded)

@@ -1,10 +1,17 @@
-import type { PlayerSearchResult } from "../api/types";
+import type { PlayerSearchResponse, PlayerSearchResult } from "../api/types";
 import { questStageAnchor } from "../entry-detail/quest-text";
 import { t } from "../i18n";
 import { entryHash, relationRecord } from "../router";
 
 function isPlaceId(id: unknown): boolean {
   return typeof id === "string" && /^er:place:[1-9]\d{0,19}$/.test(id);
+}
+
+/** An ambiguous title can still have an exact, role-verified place in the main results. */
+export function allowsResultIntent(data: PlayerSearchResponse, row: PlayerSearchResult, dataset?: string): boolean {
+  return data.status === "ok" || (dataset === "eldenring" && data.status === "ambiguous"
+    && data.facet_scope === "strong_matches" && !data.degraded_reason && !data.query_conditions?.issues?.length
+    && row.intent_section === "geography" && !row.matching_configurations?.length);
 }
 
 /** The server checks evidence on the matched member, not on its folded article. */

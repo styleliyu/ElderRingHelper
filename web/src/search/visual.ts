@@ -21,6 +21,12 @@ export interface VisualResponse {
   cards: { thumbnail: string; match: "strong" | "possible"; entries: VisualEntry[] }[];
 }
 
+export function matchesVisualResponse(data: VisualResponse, dataset: string): boolean {
+  return data?.dataset_id === dataset && typeof data.build_id === "string"
+    && !!data.build_id.trim() && Array.isArray(data.cards)
+    && (!data.cards.length || data.cards.some(card => visiblePrimary(card, dataset)));
+}
+
 export function withoutSource(data: VisualResponse, id: string): VisualResponse {
   const cards = data.cards.map(card => ({ ...card, entries: card.entries.filter(entry => entry.id !== id) }));
   return { ...data, cards: cards.filter(card => card.entries.length) };
@@ -41,13 +47,17 @@ function ownedThumbnail(url: string, dataset: string): boolean {
   return Boolean(match && (match[1] ? match[1] === dataset : !dataset.endsWith("-guide")));
 }
 
+function visiblePrimary(card: VisualResponse["cards"][number], dataset: string) {
+  return Array.isArray(card?.entries) && ["strong", "possible"].includes(card.match)
+    && !!card.entries[0] && ownedEntry(card.entries[0], dataset)
+    && (!dataset.endsWith("-guide") || ownedThumbnail(card.thumbnail, dataset));
+}
+
 function visibleCards({ cards, dataset_id: dataset }: VisualResponse) {
   if (!Array.isArray(cards) || typeof dataset !== "string" || !/^[a-z][a-z0-9-]{0,47}$/.test(dataset)) return [];
   return cards.flatMap(card => {
-    if (!Array.isArray(card?.entries) || !["strong", "possible"].includes(card.match)
-      || !card.entries[0] || !ownedEntry(card.entries[0], dataset)) return [];
+    if (!visiblePrimary(card, dataset)) return [];
     const thumbnail = ownedThumbnail(card.thumbnail, dataset) ? card.thumbnail : null;
-    if (!thumbnail && dataset.endsWith("-guide")) return [];
     const seen = new Set<string>();
     const entries = card.entries.filter(entry => {
       if (!ownedEntry(entry, dataset) || seen.has(entry.id)) return false;

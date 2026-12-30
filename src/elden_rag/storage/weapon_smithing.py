@@ -12,7 +12,7 @@ from xml.etree import ElementTree as ET
 from elden_rag.storage import weapon_effects as effects
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
 from elden_rag.storage.map_points import _file
-from elden_rag.storage.weapon_matrix import AFFINITIES, MatrixPoint, read_matrix_sources
+from elden_rag.storage.weapon_matrix import AFFINITIES, MatrixPoint, matches_weapon_parameter, read_matrix_sources
 
 
 _PARAMS = "data/sources/eldenring-local-params/regulation-bin/"
@@ -85,14 +85,21 @@ def _runes(base: str, rate: str) -> int | None:
 
 
 def _schedule(points: tuple[MatrixPoint, ...], tables: dict[str, _Table]) -> tuple[UpgradeCost, ...] | None:
+    if not points:
+        return None
+    member, affinity = points[0].member_id, points[0].affinity
     rates = tables["ReinforceParamWeapon"]
     costs = []
     for level, point in enumerate(points):
-        if (point.state != "recorded" or point.level != level
-                or any(effects._REVISIONS.get(table) != rev for table, _, rev in point.sources)):
+        if (point.state != "recorded" or type(point.level) is not int or point.level != level
+                or point.member_id != member or point.affinity != affinity
+                or any(table not in effects._REVISIONS or effects._REVISIONS[table] != rev
+                       for table, _, rev in point.sources)):
             return None
         weapon_id, = (key for table, key, _ in point.sources if table == "EquipParamWeapon")
         rate_id, = (key for table, key, _ in point.sources if table == "ReinforceParamWeapon")
+        if not matches_weapon_parameter(member, affinity, weapon_id):
+            return None
         weapon = tables["EquipParamWeapon"][weapon_id]
         first = int(weapon["reinforceTypeId"])
         if (weapon["originEquipWep"] != point.member_id.removeprefix("er:weapon:") or first < 0

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from contextlib import closing
 from hashlib import file_digest
 import json
@@ -30,6 +31,11 @@ from elden_rag.evaluation.atlas_release import read_object, regular
 from elden_rag.evaluation.player_coverage import require_ignored, write_new
 from elden_rag.evaluation.wiki_inventory import ROOT, Selection, selections
 from elden_rag.storage import DetailReadOnlyRepository
+
+if __package__:
+    from ._private_output import staged_output
+else:
+    from _private_output import staged_output
 
 
 STORE = ROOT / "artifacts/rag/wiki-review/entry-links"
@@ -57,16 +63,27 @@ def _history(edge: str) -> tuple[list[dict], dict | None]:
     return rows, replay(edge, rows)
 
 
-def _save(record: dict) -> dict:
+def _save(record: dict, *, check_snapshot: Callable[[], None] | None = None) -> dict:
     edge = record["target"]["edge"]
     folder = _journal(edge)
     path = folder / f"{record['sequence']:08d}.json"
     require_ignored(path, ROOT)
     folder.mkdir(parents=True, exist_ok=True)
     regular(_journal(edge), directory=True)
-    require_ignored(path, ROOT)
+
+    def verify() -> None:
+        if check_snapshot is not None:
+            check_snapshot()
+        require_ignored(path, ROOT)
+        rows, previous = _history(edge)
+        if (len(rows) + 1 != record["sequence"]
+                or expected(record["target"], previous) != record["previous"]):
+            raise ReviewError("已有更新，请重新查看记录")
+
     try:
-        write_new(path, record)
+        # Both the store and the per-edge journal enumerate every child on replay.
+        with staged_output(path, directory=STORE.parent, verify=verify) as candidate:
+            write_new(candidate, record)
     except FileExistsError as exc:
         raise ReviewError("已有更新，请重新查看记录") from exc
     return record
@@ -181,10 +198,14 @@ def run(args: argparse.Namespace) -> dict:
             raise ReviewError("详情库与当前登记的发布版不符")
         result = _current(args, catalog, scope)
     writing = args.command in {"draft", "review"}
-    if ((writing and _selection(args.registry, args.dataset) != selected) or _registry_sha(args.registry) != pin):
-        raise ReviewError("操作期间登记或资料发生变化，未写入")
+
+    def check_snapshot() -> None:
+        if ((writing and _selection(args.registry, args.dataset) != selected) or _registry_sha(args.registry) != pin):
+            raise ReviewError("操作期间登记或资料发生变化，未写入")
+
     if writing:
-        return _save(result)
+        return _save(result, check_snapshot=check_snapshot)
+    check_snapshot()
     return {**scope, **result}
 
 

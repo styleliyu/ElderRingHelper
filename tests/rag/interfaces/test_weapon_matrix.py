@@ -20,6 +20,7 @@ from elden_rag.interfaces.datasets import install_datasets
 from elden_rag.interfaces.entry_access import install_entry_access
 from elden_rag.interfaces.weapon_matrix import install_weapon_matrix
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
+from elden_rag.storage.overlay import file_identity
 from elden_rag.storage.weapon_matrix import AFFINITIES
 
 pytestmark = pytest.mark.synthetic_contract
@@ -99,14 +100,19 @@ def mounted(tmp_path: Path, monkeypatch) -> Iterator[tuple[TestClient, sqlite3.C
         detail = object.__new__(DetailReadOnlyRepository)
         detail._connection = db
         detail._overlay_mode = detail.public_only = detail.is_mod_guide = False
-        detail.verified_database_identity = (1, 2, 3, 4)
+        detail.database_path = tmp_path / "detail"
+        detail.database_path.write_bytes(b"synthetic detail identity")
+        detail.verified_database_identity = file_identity(detail.database_path)
         detail._current_manifest = {
             "active_build_id": "detail", "database_sha256": pins["detail"][1],
             "options": {"detail_game_version": VERSION},
             "rag_baseline": {"build_id": "rag", "database_sha256": pins["rag"][1]},
         }
-        rag = SimpleNamespace(build_id="rag", manifest={"database_sha256": pins["rag"][1]}, public_only=False,
-                              is_mod_guide=False, verified_database_identity=(4, 3, 2, 1))
+        rag_file = tmp_path / "rag"
+        rag_file.write_bytes(b"synthetic search identity")
+        rag = SimpleNamespace(build_id="rag", public_only=False, is_mod_guide=False, database_path=rag_file,
+                              manifest={"active_build_id": "rag", "database_sha256": pins["rag"][1]},
+                              verified_database_identity=file_identity(rag_file))
 
         def service(repository):
             return SimpleNamespace(profile=Profile.LOCAL_FULL, serving_dataset_id="eldenring", repository=repository)
@@ -343,7 +349,8 @@ def test_shields_keep_each_recorded_affinity_level_and_unrounded_guard_values(mo
     assert (data["dataset_id"], data["game_version"], data["context"]) == ("eldenring", VERSION, "shared")
     assert data["affinities"] == list(AFFINITIES[:tracks]) and data["upgrade_levels"] == list(range(levels))
     assert len(data["rows"]) == len({r["fact_id"] for r in data["rows"]}) == tracks * levels
-    assert sum("FROM main.detail_records" in statement for statement in reads) == 2
+    records = [statement for statement in reads if "FROM main.detail_records" in statement]
+    assert len(records) == 1
     assert all(key not in response.text for key in ("local_regulation", "source_refs", "EquipParam", "synthetic"))
     for row in data["rows"]:
         original = expected.pop((row["affinity"], row["upgrade_level"]))
@@ -404,3 +411,53 @@ def test_shield_fact_locator_binds_the_actual_guard_readings_and_selected_member
     assert client.get(f"/v1/entries/{OTHER}/matrix").json()["availability"] == "no_data"
     catalog.article_types[SHIELD] = ["weapon", "shield"]
     assert client.get(SHIELD_URL).json()["availability"] == "not_applicable"
+
+@pytest.mark.parametrize("layer", ["detail_projection_service", "search_service"])
+@pytest.mark.parametrize("fault", ["unbound", "replaced", "revoked"])
+def test_matrix_requires_two_live_mounts_before_reading_rows(mounted, layer, fault):
+    client, db = mounted
+    _insert(db, _row())
+    assert client.get(URL).json()["rows"]
+    repository = getattr(client.app.state, layer).repository
+    if fault == "unbound":
+        repository.database_path = None
+    elif fault == "replaced":
+        repository.database_path.write_bytes(b"replacement")
+    elif layer == "search_service":
+        repository.manifest["revoked"] = True
+    else:
+        repository._current_manifest["revoked"] = True
+    reads = []
+    db.set_trace_callback(reads.append)
+    result = client.get(URL)
+    assert result.status_code == 200 and result.json()["availability"] == "no_data"
+    assert not result.json()["rows"] and not reads
+
+
+@pytest.mark.parametrize("kind,member,url", [("weapon", WEAPON, URL), ("shield", SHIELD, SHIELD_URL)])
+def test_physical_levels_do_not_coerce_copy_or_interpolate(mounted, kind, member, url):
+    client, db = mounted
+    make = _shield if kind == "shield" else _row
+    levels = {0: 0, 1: None, 2: "123.45", 3: -1.0, 4: True, 5: False, 6: 89.125, 10: 150.5}
+    samples = []
+    for level, value in levels.items():
+        sample = make(level)
+        sample["attack_power"]["physical"] = value
+        sample["damage_types"] = {"physical": 777}
+        if level == 6:
+            sample["not_applicable_fields"] = ["attack_power.physical"]
+        samples.append(sample)
+    _insert(db, *reversed(samples), make(12, "heavy"), member=member, kind=kind)
+    db.execute("PRAGMA query_only=ON")
+    data = client.get(url).json()
+    # A higher tier on another track only contributes to the union of levels.
+    assert data["availability"] == "partial" and data["upgrade_levels"] == [*levels, 12]
+    rows = {(row["affinity"], row["upgrade_level"]): row for row in data["rows"]}
+    assert ("standard", 12) not in rows and ("heavy", 10) not in rows
+    assert rows["heavy", 12]["attack_power"]["physical"] == 212
+    assert [rows["standard", level]["attack_power"]["physical"] for level in levels] == [
+        0, None, None, None, None, None, None, 150.5,
+    ]
+    assert len({row["fact_id"] for row in rows.values()}) == len(rows) == 9
+    if kind == "shield":
+        assert all(row["guard_absorption"]["physical"] == 74 for row in rows.values())

@@ -114,7 +114,8 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
   let pendingFocus: AbortSignal | undefined;
   const pageController = new AbortController();
   // A route change updates the address before its transition unmounts this page.
-  const currentPage = () => !pageController.signal.aborted && options.currentUrl() === address;
+  const selection = options.api.selectionSignal;
+  const currentPage = () => !pageController.signal.aborted && !selection?.aborted && options.currentUrl() === address;
   let numericTimer: ReturnType<typeof setTimeout> | undefined;
   const workspace = node("div", "search-workspace multi-search");
   const form = createSearchForm(view.state, "multi", false, true);

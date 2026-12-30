@@ -129,12 +129,12 @@ function effects(level: number, links: EffectLink[] = [fire, bleed]) {
   };
 }
 
-async function workshop(links?: EffectLink[]) {
+async function workshop(links?: EffectLink[], query = new URLSearchParams()) {
   const root = document.createElement("main");
   document.body.append(root);
   const url = location.href;
   const state = history.state;
-  history.replaceState(null, "", entryHash(weapon));
+  history.replaceState(null, "", entryHash(weapon) + (query.size ? "?" + query : ""));
   const api = new ApiClient({ fetcher: async input => {
     const url = new URL(String(input), location.href);
     if (url.pathname.endsWith("/detail") && url.searchParams.get("include") === "weapon") {
@@ -144,7 +144,7 @@ async function workshop(links?: EffectLink[]) {
   } });
   const read = vi.spyOn(api, "weaponEffects").mockImplementation(async (_id, _affinity, level) => effects(level, links));
   const dispose = mountEntryDetailPage(root, {
-    api, initialDetail: detail(0), entityId: weapon, query: new URLSearchParams(), currentUrl: () => location.href,
+    api, initialDetail: detail(0), entityId: weapon, query, currentUrl: () => location.href,
     navigate: vi.fn(), matrixAvailable: Promise.resolve(true), linksAvailable: Promise.resolve(true),
     panelHistory: (build, id) => panelHistory(root, "eldenring", build, id, history, location),
   });
@@ -177,6 +177,22 @@ async function workshop(links?: EffectLink[]) {
 }
 
 describe("武器工坊附魔切换", () => {
+  it.each([
+    "context=shared&upgrade=0&affinity=standard&anchor=section-weapon",
+    "affinity=standard&anchor=section-weapon&upgrade=0&context=shared",
+  ])("从带锚点的链接选用并撤下油脂时原样恢复配置地址 %s", async (query) => {
+    const { choose, read } = await workshop(undefined, new URLSearchParams(query));
+    const initial = entryHash(weapon) + "?" + query;
+    expect(location.hash).toBe(initial);
+    choose(fire);
+    expect(location.hash).toContain("coating=" + encodeURIComponent(fire.id));
+    choose(bleed);
+    expect(location.hash).toContain("coating=" + encodeURIComponent(bleed.id));
+    choose();
+    expect(location.hash).toBe(initial);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
   it("结冰武器和毒刃切换时只更新相应的异常累积，撤下后恢复", async () => {
     const { root, choose, coated, value } = await workshop([frost, poison]);
     choose(frost);

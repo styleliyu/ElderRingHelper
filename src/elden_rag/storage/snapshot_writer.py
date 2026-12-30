@@ -1,9 +1,11 @@
 """Materialize a fully normalized dataset into independent, content-bound RAG and detail stores."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import closing
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -19,6 +21,10 @@ def _normalize_text(value: str | None) -> str | None:
         return None
     cleaned = " ".join(value.split()).casefold()
     return cleaned or None
+
+
+def _optional_json(value: Any) -> str | None:
+    return None if value is None else _canonical_json(value)
 
 
 def _populate_database(
@@ -106,11 +112,11 @@ def _populate_database(
             "INSERT INTO stats VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 st["stat_id"], build_id, st["entity_id"], st["game_version"], st["context"],
-                _canonical_json(st["damage_types"]) if st["damage_types"] else None,
-                _canonical_json(st["requirements"]) if st["requirements"] else None,
-                _canonical_json(st["scaling"]) if st["scaling"] else None,
+                _optional_json(st["damage_types"]),
+                _optional_json(st["requirements"]),
+                _optional_json(st["scaling"]),
                 st["weight"], st["fp_cost"], st["stamina_cost"],
-                _canonical_json(st["status_buildup"]) if st["status_buildup"] else None,
+                _optional_json(st["status_buildup"]),
                 st["upgrade_level"], st["affinity"], _canonical_json(st["source_refs"]),
             ),
         )
@@ -121,8 +127,8 @@ def _populate_database(
             (
                 acq["acquisition_id"], build_id, acq["entity_id"], acq["region"], acq["location"],
                 acq["acquisition_type"], acq["source_entity_id"],
-                _canonical_json(acq["requirements"]) if acq["requirements"] else None,
-                _canonical_json(acq["prerequisites"]) if acq["prerequisites"] else None,
+                _optional_json(acq["requirements"]),
+                _optional_json(acq["prerequisites"]),
                 acq["earliest_stage"], acq["is_repeatable"], acq["local_param_row_id"],
                 acq["source_flag_id"], acq["source_record_id"],
                 _canonical_json(acq["source_tags"]), acq["verification_status"],
@@ -204,7 +210,7 @@ def _populate_database(
             base_j = _canonical_json(dr["base"])
             mult_j = _canonical_json(dr["multipliers"])
             scal_j = _canonical_json(dr["scaling"])
-            comp_j = _canonical_json(dr["computed"]) if dr["computed"] is not None else None
+            comp_j = _optional_json(dr["computed"])
             eff_j = _canonical_json(dr["effects"])
             refs_j = _canonical_json(dr["source_refs"])
             r_hash = _sha256_text(f"{dr['entity_id']}|{dr['detail_kind']}|{base_j}|{comp_j or ''}")
@@ -292,8 +298,9 @@ def _content_hash(snapshot: dict[str, Any]) -> str:
 
 def write_snapshot_pair(output: Path, *, snapshot: dict[str, Any], dataset_id: str,
                         release_version: str, data_version: str | None, category_label: str,
-                        chunk_version: str, bindings: dict[str, Any]) -> tuple[dict, dict]:
-    """Stage and integrity-check both projections before publishing either pointer."""
+                        chunk_version: str, bindings: dict[str, Any],
+                        prepare_staged: Callable[[Path], None] | None = None) -> tuple[dict, dict]:
+    """Finish both stores and any requested derived files before exposing either pointer."""
     output.mkdir(parents=True, exist_ok=True)
     if any((output / name).exists() for name in ("rag", "detail")):
         raise FileExistsError("snapshot output must have fresh rag and detail roots")
@@ -309,8 +316,8 @@ def write_snapshot_pair(output: Path, *, snapshot: dict[str, Any], dataset_id: s
     pointers = []
     with TemporaryDirectory(dir=output) as staging:
         for name, version, prefix, filename in (("rag", 1, "p1", "schema.sql"), ("detail", 2, "p5", "schema_v2.sql")):
-            schema = Path(__file__).with_name(filename)
-            payload["schema_sha256"] = sha256_file(schema)
+            schema = Path(__file__).with_name(filename).read_bytes()
+            payload["schema_sha256"] = sha256(schema).hexdigest()
             if pointers:
                 payload["rag_baseline"] = dict(build_id=pointers[0]["active_build_id"],
                                                database_sha256=pointers[0]["database_sha256"])
@@ -321,7 +328,7 @@ def write_snapshot_pair(output: Path, *, snapshot: dict[str, Any], dataset_id: s
             database = folder / build / "knowledge.sqlite3"
             database.parent.mkdir(parents=True)
             with closing(sqlite3.connect(database)) as db, db:
-                db.executescript("PRAGMA foreign_keys=ON; BEGIN;\n" + schema.read_text(encoding="utf8"))
+                db.executescript("PRAGMA foreign_keys=ON; BEGIN;\n" + schema.decode("utf8"))
                 db.execute("INSERT INTO build_manifest VALUES (?,?,?,?)", (build, version, digest, serialized))
                 _populate_database(db, build_id=build, schema_version=version, snapshot=snapshot, lexical=lexical, **common)
             pointer = dict(active_build_id=build, schema_version=version, database_sha256=sha256_file(database),
@@ -330,6 +337,23 @@ def write_snapshot_pair(output: Path, *, snapshot: dict[str, Any], dataset_id: s
                 pointer.update(rag_baseline=payload["rag_baseline"], options={"detail_game_version": release_version})
             (folder / "current-manifest.json").write_text(_canonical_json(pointer) + "\n", encoding="utf8")
             pointers.append(pointer)
-        for name in ("rag", "detail"):
-            (Path(staging) / name).rename(output / name)
+        staged = Path(staging)
+        if prepare_staged is not None:
+            prepare_staged(staged)
+        # A signal may arrive after either move but before rename returns.
+        # Identify our directories before moving them, including the second.
+        roots = [(staged / name, output / name, (staged / name).lstat()) for name in ("rag", "detail")]
+        try:
+            for source, target, _ in roots:
+                source.rename(target)
+        except BaseException as error:
+            for source, target, original in reversed(roots):
+                try:
+                    if not source.exists() and os.path.samestat(original, target.lstat()):
+                        target.rename(source)
+                except FileNotFoundError:
+                    pass
+                except OSError as rollback:
+                    error.add_note(f"Failed to undo snapshot move: {rollback}")
+            raise
     return pointers[0], pointers[1]

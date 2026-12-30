@@ -681,3 +681,231 @@ def test_same_verified_person_has_one_stable_link_across_npc_and_boss_filters():
         result = service.browse(CatalogQuery(types=types))
         assert result['total'] == 1 and result['items'][0]['id'] == 'n1'
         assert result['items'][0]['types'] == ['boss', 'character']
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit, RuntimeError, ValueError])
+def test_prepared_handle_is_owned_until_catalog_adopts_it(prepared_repository, monkeypatch, interrupt):
+    from contextlib import closing
+
+    opened = []
+    connect = sqlite3.connect
+    failure = interrupt("before adoption")
+
+    class Reader(sqlite3.Connection):
+        closes = 0
+
+        def close(self):
+            self.closes += 1
+            super().close()
+
+    def track(*args, **kwargs):
+        opened.append(connect(*args, factory=Reader, **kwargs))
+        return opened[-1]
+
+    def fail_binding(self):
+        raise failure
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", track)
+        patch.setattr(CatalogService, "_projection_binding", fail_binding)
+        if interrupt is ValueError:
+            with closing(CatalogService(prepared_repository)) as catalog:
+                assert len(opened) == 2 and not catalog.prepared
+                assert catalog.db is opened[1] and opened[0].closes == 1
+                assert catalog.db.execute("SELECT 1").fetchone()[0] == 1
+        else:
+            with pytest.raises(interrupt) as caught:
+                CatalogService(prepared_repository)
+            assert caught.value is failure and len(opened) == 1
+    for db in opened:
+        assert db.closes == 1
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            db.execute("SELECT 1")
+    with closing(CatalogService(prepared_repository)) as reopened:
+        assert reopened.prepared and reopened.db.execute("PRAGMA query_only").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("adopted", [False, True])
+def test_catalog_init_preserves_interruption_and_close_failure(prepared_repository, monkeypatch, adopted):
+    connect = sqlite3.connect
+    failure = KeyboardInterrupt("interrupted")
+    cleanup = sqlite3.OperationalError("close")
+    closed = []
+
+    class Reader(sqlite3.Connection):
+        def close(self):
+            super().close()
+            closed.append(self)
+            raise cleanup
+
+    def fail(self):
+        raise failure
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: connect(*a, factory=Reader, **kw))
+    monkeypatch.setattr(CatalogService, "_load_memory_facet_index" if adopted else "_projection_binding", fail)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        CatalogService(prepared_repository)
+    assert caught.value is failure and len(closed) == 1
+    assert caught.value.__cause__.exceptions == (cleanup,)
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        closed[0].execute("SELECT 1")
+
+
+@pytest.mark.parametrize("stage", ["append", "publish"])
+def test_catalog_reader_registration_interruption_can_retry(prepared_repository, stage):
+    from contextlib import closing
+
+    captured = []
+
+    class Registry(list):
+        def append(self, conn):
+            super().append(conn)
+            if stage == "append":
+                captured.append(conn)
+                raise KeyboardInterrupt
+
+    class Publishing:
+        def __setattr__(self, key, value):
+            super().__setattr__(key, value)
+            captured.append(value)
+            raise KeyboardInterrupt
+
+    with closing(CatalogService(prepared_repository)) as catalog:
+        local = catalog._thread_local
+        catalog._thread_conns = Registry()
+        if stage == "publish":
+            catalog._thread_local = Publishing()
+        with pytest.raises(KeyboardInterrupt):
+            catalog._conn_context()
+        assert catalog._thread_conns == [] and not hasattr(catalog._thread_local, "conn")
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            captured[0].execute("SELECT 1")
+        catalog._thread_local = local
+        catalog._thread_conns = []
+        reader, _ = catalog._conn_context()
+        assert reader is not captured[0] and reader.execute("SELECT 1").fetchone()[0] == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        reader.execute("SELECT 1")
+
+
+def test_catalog_close_attempts_every_registered_reader_and_main_handle(prepared_repository):
+    from unittest.mock import Mock
+
+    catalog = CatalogService(prepared_repository)
+    primary = sqlite3.OperationalError("reader")
+    secondary = KeyboardInterrupt("another reader")
+    readers = [Mock(), Mock(), Mock()]
+    readers[0].close.side_effect, readers[1].close.side_effect = primary, secondary
+    catalog._thread_conns.extend(readers)
+    with pytest.raises(sqlite3.OperationalError) as caught:
+        catalog.close()
+    assert caught.value is primary and primary.__cause__.exceptions == (secondary,)
+    catalog.close()
+    for reader in readers:
+        reader.close.assert_called_once_with()
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        catalog.db.execute("SELECT 1")
+
+
+@pytest.mark.parametrize("stage", ["descriptor", "replace"])
+def test_catalog_projection_interruption_leaves_previous_file_intact(prepared_repository, monkeypatch, stage):
+    from contextlib import closing
+    import os
+
+    path = prepared_repository.database_path.with_name("catalog.sqlite3")
+    before = path.read_bytes()
+    close = os.close
+
+    def interrupt(*args):
+        if stage == "descriptor":
+            close(*args)
+        raise KeyboardInterrupt
+
+    with closing(CatalogService(prepared_repository, use_prepared=False)) as writer:
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "close" if stage == "descriptor" else "replace", interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                writer.write_projection()
+        assert not list(path.parent.glob(".catalog-*.sqlite3"))
+        assert path.read_bytes() == before
+        assert writer.write_projection() == path
+    with closing(CatalogService(prepared_repository)) as reopened:
+        assert reopened.prepared
+
+
+@pytest.mark.parametrize("stage", ["insert", "commit", "close", "replace"])
+@pytest.mark.parametrize("unlink_fails", [False, True])
+def test_projection_write_keeps_primary_failure_and_all_cleanup_causes(
+    prepared_repository, monkeypatch, stage, unlink_fails,
+):
+    from contextlib import closing
+    import os
+    from pathlib import Path
+
+    path = prepared_repository.database_path.with_name("catalog.sqlite3")
+    before = path.read_bytes()
+    connect, unlink = sqlite3.connect, Path.unlink
+    primary = KeyboardInterrupt(stage) if stage == "insert" else sqlite3.OperationalError(stage)
+    original = ValueError("original cause")
+    primary.__cause__ = original
+    close_error, unlink_error = OSError("closing"), OSError("unlink after removal")
+    closed, removed, replaced = [], [], []
+
+    class Destination(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            if stage == "insert" and "INSERT INTO catalog_projection" in sql:
+                raise primary
+            return super().execute(sql, *args, **kwargs)
+
+        def commit(self):
+            if stage == "commit":
+                raise primary
+            return super().commit()
+
+        def close(self):
+            super().close()
+            closed.append(self)
+            if stage in ("insert", "commit"):
+                raise close_error
+            if stage == "close":
+                raise primary
+
+    def fail_replace(source, target):
+        replaced.append(target)
+        raise primary
+
+    def remove(temporary, **kwargs):
+        assert temporary.parent == path.parent and temporary.name.startswith(".catalog-")
+        removed.append(temporary)
+        unlink(temporary, **kwargs)
+        if unlink_fails:
+            raise unlink_error
+
+    def causes(error):
+        if isinstance(error, BaseExceptionGroup):
+            for item in error.exceptions:
+                yield from causes(item)
+        else:
+            yield error
+
+    with closing(CatalogService(prepared_repository, use_prepared=False)) as writer:
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", lambda *a, **kw: connect(*a, factory=Destination, **kw))
+            patch.setattr(os, "replace", fail_replace)
+            patch.setattr(Path, "unlink", remove)
+            with pytest.raises(type(primary)) as caught:
+                writer.write_projection()
+        expected = [original]
+        if stage in ("insert", "commit"):
+            expected.append(close_error)
+        if unlink_fails:
+            expected.append(unlink_error)
+        assert caught.value is primary and list(causes(primary.__cause__)) == expected
+        assert len(closed) == len(removed) == 1 and not removed[0].exists()
+        assert replaced == ([path] if stage == "replace" else [])
+        assert path.read_bytes() == before
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            closed[0].execute("SELECT 1")
+        assert writer.write_projection() == path
+    with closing(CatalogService(prepared_repository)) as reopened:
+        assert reopened.prepared

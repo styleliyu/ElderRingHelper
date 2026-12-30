@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from hashlib import sha256
 import json
 import sqlite3
 
@@ -214,7 +215,7 @@ def test_reject_incomplete_or_changed_atlas_before_reading_inputs(tmp_path, chan
         wiki.selections(path)
 
 
-@pytest.mark.parametrize("run", ["../elsewhere", "C:/other", "x/y", "", "x..", "x" * 65])
+@pytest.mark.parametrize("run", ["../elsewhere", "C:/other", "x/y", "", "x..", "x" * 65, "con", "lpt1"])
 def test_private_output_name_cannot_select_an_arbitrary_path(tmp_path, run):
     with pytest.raises(ValueError, match="invalid_run"):
         cli.write_report(tmp_path / "missing", run)
@@ -234,7 +235,37 @@ def test_private_output_is_new_complete_and_errors_omit_sensitive_paths(tmp_path
         return {"totals": {}}, {"groups": []}
 
     monkeypatch.setattr(cli, "inventory", synthetic)
+    path.write_bytes(b"{}")
     assert cli.main(args) == 0
     assert {item.name for item in folder.iterdir()} == {"summary.json", "first-batch.json", "evidence.sqlite3"}
+    assert json.loads((folder / "summary.json").read_bytes())["registry_sha256"] == sha256(b"{}").hexdigest()
     assert cli.main(args) == 1
     assert "not_assessed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("during", ["inventory", "serialization"])
+def test_registry_drift_discards_staged_ledger_and_same_run_can_retry(tmp_path, monkeypatch, during):
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    path = tmp_path / "registry.json"
+    path.write_bytes(b"{}")
+
+    def changed(registry, db):
+        create_ledger(db)
+        if during == "inventory":
+            registry.write_bytes(b'{"changed":true}')
+        return {"totals": {}}, {}
+
+    monkeypatch.setattr(cli, "inventory", changed)
+    dump = json.dump
+
+    def change_while_writing(*args, **kwargs):
+        dump(*args, **kwargs)
+        path.write_bytes(b'{"changed":true}')
+
+    with monkeypatch.context() as fault:
+        if during == "serialization":
+            fault.setattr(json, "dump", change_while_writing)
+        with pytest.raises(ValueError, match="registry_changed"):
+            cli.write_report(path, "try")
+    assert not list((tmp_path / "artifacts/rag/wiki-inventory").iterdir())
+    assert cli.write_report(path, "try") == {}

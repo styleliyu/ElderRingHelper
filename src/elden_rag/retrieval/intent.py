@@ -279,6 +279,13 @@ class IntentClassifier:
                 ("theme cue selected the structured theme route",),
             )
         if "location" in entity_types:
+            # Selecting the location category does not select one of its homonyms.
+            if not filter_values and self._is_bare_ambiguity(normalized, self.rules.ambiguity_terms):
+                return IntentDecision(
+                    QueryIntent.AMBIGUOUS, normalized, ("ambiguous_entity",),
+                    ("the location label still has multiple known interpretations",),
+                    ambiguous_terms=(normalized.strip("()（）[]【】 "),),
+                )
             return IntentDecision(
                 QueryIntent.LOCATION,
                 normalized,

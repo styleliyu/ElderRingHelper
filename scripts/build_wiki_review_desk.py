@@ -22,10 +22,12 @@ if __package__:
     from . import audit_wiki_guide_gaps as guides
     from . import audit_wiki_identity as identity
     from . import prepare_wiki_identity_review as review
+    from ._private_output import staged_output
 else:
     import audit_wiki_guide_gaps as guides
     import audit_wiki_identity as identity
     import prepare_wiki_identity_review as review
+    from _private_output import staged_output
 
 
 def _candidate_snapshot(files: dict[str, Path], pins: dict[str, str]) -> dict:
@@ -132,11 +134,16 @@ def build(registry: Path, identity_queue: Path, output: Path, previous: Path | N
     pins = {name: identity._sha(path) for name, path in files.items()}
     data = _snapshot(files, pins)
     html = _render(data)
-    if any(identity._sha(path) != pins[name] for name, path in files.items()):
-        raise ValueError("inputs changed during review")
+
+    def verify() -> None:
+        if any(identity._sha(path) != pins[name] for name, path in files.items()):
+            raise ValueError("inputs changed during review")
+        _target(target)
+
     _target(target).parent.mkdir(parents=True, exist_ok=True)
-    with _target(target).open("x", encoding="utf-8", newline="\n") as stream:
-        stream.write(html)
+    with staged_output(target, verify=verify) as candidate:
+        with candidate.open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(html)
     return dict(citations=len(data["citations"]), candidates=len(data["candidates"]),
                 blocked=sum(row["state"] == "blocked" for row in data["candidates"]), **data["totals"])
 

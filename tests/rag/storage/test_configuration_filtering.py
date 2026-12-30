@@ -42,6 +42,8 @@ def test_weapon_types_read_once_per_mount_and_never_cross_versions() -> None:
             repo._connection = db
             repo._current_manifest = {"active_build_id": version}
             repo._conn_lock = threading.Lock()
+            repo._conn_tls = threading.local()
+            repo._serving_reads = None
             repo._extra_connections = []
             repo._closed = False
             repo.public_only = True

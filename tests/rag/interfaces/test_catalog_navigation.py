@@ -1,5 +1,6 @@
 """Public reading links retain their filters and roam through the full matching catalogue."""
 from contextlib import closing
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -11,6 +12,9 @@ from elden_rag.interfaces.catalog_navigation import catalog_navigation
 
 def _navigation(kind: str, *categories: str, **facets: list[str]):
     catalog = Mock(spec=CatalogService, build_id="demo", article_names={"source": "示例"}, article_names_en={})
+    # These tests exercise approved category labels. Unbound projections
+    # are limited to title and type and must not supply these facets.
+    catalog.repository = SimpleNamespace(build_id="demo", public_only=True, verified_public_release=True)
     catalog.article_for_member.return_value = "source"
     catalog.member_ids = {"source": ("source",)}
     catalog.facets_for_query.return_value = {
@@ -65,6 +69,17 @@ def test_skip_unverified_category_before_selecting_a_single_peer_filter():
         ("regions", "Caelid"),
     ]
     assert query == CatalogQuery(types=["item"], acquisition_types=["merchant"])
+
+
+def test_unbound_navigation_uses_only_public_types_and_titles():
+    catalog = Mock(spec=CatalogService, build_id="demo", article_names={"source": "示例"}, article_names_en={})
+    catalog.article_for_member.return_value = "source"
+    catalog.member_ids = {"source": ("source",)}
+    catalog.article_types = {"source": ("item",)}
+    catalog.nearby_articles.return_value = iter(())
+    navigation = catalog_navigation(catalog, "source", "demo")
+    assert [(link.facet, link.value) for link in navigation.filters] == [("types", "item")]
+    catalog.facets_for_query.assert_not_called()
 
 
 class _Repository:

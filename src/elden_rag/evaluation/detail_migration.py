@@ -80,7 +80,7 @@ def _read_object(path: Path) -> dict[str, Any]:
 def _database_table_hashes(
     database_path: Path, table_names: tuple[str, ...]
 ) -> dict[str, str]:
-    connection = sqlite3.connect(f"file:{database_path.as_posix()}?mode=ro", uri=True)
+    connection = sqlite3.connect(database_path.resolve().as_uri() + "?mode=ro", uri=True)
     try:
         hashes: dict[str, str] = {}
         for table in table_names:

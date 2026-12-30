@@ -231,7 +231,7 @@ def _audit_database(root: Path, manifest: dict[str, Any], violations: list[dict[
                     source_path = str(source.get("path") or "")
                     if Path(source_path).is_absolute() or ".." in Path(source_path).parts:
                         _violation(violations, "absolute_source_path", _relative(root, database_path), source_path)
-        connection = sqlite3.connect(f"file:{database_path.as_posix()}?mode=ro", uri=True)
+        connection = sqlite3.connect(database_path.resolve().as_uri() + "?mode=ro", uri=True)
         try:
             restricted = connection.execute(
                 "SELECT COUNT(*) FROM chunks WHERE publicly_releasable = 0"

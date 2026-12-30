@@ -16,7 +16,7 @@ from elden_rag.interfaces.api import create_app
 from elden_rag.retrieval.icon_match import IconMatcher
 from elden_rag.storage import ReadOnlyRepository
 from tests.rag.interfaces.test_indexed_icon_search import (
-    _BASE, _DESTINATION, _RGB, _TARGET, _ids, _mount, _ref, atlas,
+    _BASE, _DESTINATION, _RGB, _TARGET, _atlas, _ids, _mount, _ref,
 )
 
 
@@ -58,11 +58,19 @@ def _catalog():
     return CatalogService(repo, use_prepared=False)
 
 
+@pytest.fixture(scope="module")
+def text_atlas(tmp_path_factory):
+    # Register the actual reader first. Each test can reproject that same reader.
+    root = tmp_path_factory.mktemp("icon-text-references")
+    with closing(_catalog()) as catalog, _atlas(root, coast_catalog=catalog) as client:
+        yield client
+
+
 @pytest.fixture
-def library(atlas, monkeypatch):
+def library(text_atlas, monkeypatch):
     """Keep the checked M2 matrices and run the real catalogue and pixel matcher."""
     monkeypatch.delenv("ELDEN_RAG_PUBLIC_BASE_URL", raising=False)
-    state = atlas.app.state.dataset_apps["coast"].state
+    state = text_atlas.app.state.dataset_apps["coast"].state
     icons = state.icon_search
     gallery = np.full((len(icons.visual.store.keys), 32, 32, 4), 34, dtype=np.uint8)
     gallery[..., 3] = 255
@@ -73,7 +81,8 @@ def library(atlas, monkeypatch):
     shared[21:25, 9:22, 2] = 185
     rgb = b64encode(shared[..., :3].repeat(7, axis=0).repeat(7, axis=1).tobytes()).decode("ascii")
     monkeypatch.setattr(icons, "matcher", IconMatcher(gallery))
-    with closing(_catalog()) as catalog, TestClient(atlas.app, **_LOCAL) as client:
+    reader = state.catalog_service.repository
+    with closing(CatalogService(reader, use_prepared=False)) as catalog, TestClient(text_atlas.app, **_LOCAL) as client:
         monkeypatch.setattr(state, "catalog_service", catalog)
         yield client, rgb
 
@@ -118,6 +127,59 @@ def test_a_filtered_exact_title_cannot_match_another_entry_by_mention(library, t
     hint = {"reference": _ref(), "query": title}
     assert not _cards(client, {**hint, "types": ["spell"]})
     assert _ids(_cards(client, hint)) == [["shared"]]
+
+
+@pytest.mark.parametrize("title", ["星锻剑", "Star Blade"])
+def test_unindexed_title_cannot_supply_a_siblings_incidental_match(library, monkeypatch, title):
+    client, rgb = library
+    state = client.app.state.dataset_apps["coast"].state
+    # The reader has a visible weapon, but this edition has no vector for it.
+    monkeypatch.delitem(state.icon_search.visual.entries, "shared")
+    for source in ({"reference": _ref()}, {"rgb": rgb}, {"entity_id": "nearby"}):
+        body = {**source, "types": ["spell"]}
+        assert not _cards(client, {**body, "query": title})
+        assert _ids(_cards(client, {**body, "query": "琥珀"})) == [["grouped"]]
+
+
+def test_same_title_retains_all_visible_owners_in_one_catalogue_pass(monkeypatch):
+    from elden_rag.application.icon_text_search import IconTextIndex
+
+    for eid in ("shared", "grouped", "nearby"):
+        monkeypatch.setitem(_ENTRIES, eid, ("同名", "Twin", ""))
+    with closing(_catalog()) as catalog:
+        scans = []
+
+        class CountedRows(list):
+            def __iter__(self):
+                scans.append(1)
+                return super().__iter__()
+
+        catalog._sorted_rows = CountedRows(catalog._sorted_rows)
+        index = IconTextIndex()
+        ids = frozenset(catalog.article_names)
+        for phrase in ("同名", " ＴＷＩＮ "):
+            scans.clear()
+            assert index.match(
+                catalog, ids, ids, query=phrase, public=False, guide=False, cards=None,
+            ) == {"shared", "grouped", "nearby"}
+            assert len(scans) == 1
+
+
+def test_same_title_different_assets_and_types_are_filtered_on_the_owning_member(library, monkeypatch):
+    client, rgb = library
+    state = client.app.state.dataset_apps["coast"].state
+    for eid in ("shared", "grouped", "nearby", "other"):
+        monkeypatch.setitem(_ENTRIES, eid, ("同名", "Twin", ""))
+    with closing(CatalogService(state.catalog_service.repository, use_prepared=False)) as catalog:
+        monkeypatch.setattr(state, "catalog_service", catalog)
+        hint = {"reference": _ref(), "query": "Twin"}
+        assert _ids(_cards(client, hint)) == [["shared", "grouped"], ["nearby"]]
+        assert _ids(_cards(client, {"rgb": rgb, "query": "同名"})) == [["shared", "grouped"]]
+        assert _ids(_cards(client, {**hint, "types": ["spell"]})) == [["grouped"]]
+        assert _ids(_cards(client, {**hint, "scope": "dlc"})) == [["nearby"]]
+        catalog.member_ids.pop("shared")
+        assert _ids(_cards(client, hint)) == [["grouped"], ["nearby"]]
+        assert not _cards(client, {**hint, "scope": "base", "types": ["weapon"]})
 
 
 def test_filter_before_card_limit_and_intersect_existing_facets(library):
@@ -243,12 +305,129 @@ def test_prose_is_read_once_per_target_and_never_for_a_public_or_exact_title_req
         assert _ids(_cards(client, {**hint, "query": term})) == [["grouped"]]
     assert sorted(reads) == ["iter_alias_records", "iter_catalog_descriptions", "iter_entities"]
 
-    # A new reader can have the same build ID but different approved fields.
+    # The dataset router rejects a swapped reader, even if its build ID matches.
     new_reader = SimpleNamespace(**vars(repo))
     new_reader.iter_alias_records = lambda: iter(())
     monkeypatch.setattr(state.catalog_service, "repository", new_reader)
-    assert not _cards(client, hint)
-    assert _ids(_cards(client, {**hint, "query": "琥珀"})) == [["grouped"]]
+    response = client.post(_TARGET, json=hint)
+    assert response.status_code == 404 and "曜轮" not in response.text
+
+
+def test_registered_same_build_reader_without_aliases_still_matches_description_over_http(library, tmp_path):
+    original, _ = library
+    hint = {"reference": _ref(), "query": "曜轮"}
+    assert _ids(_cards(original, hint)) == [["grouped"]]
+    reader = original.app.state.dataset_apps["coast"].state.catalog_service.repository
+    new_reader = SimpleNamespace(**vars(reader))
+    new_reader.iter_alias_records = lambda: iter(())
+    # Register the new projection before the dataset router captures reader identity.
+    with (
+        closing(CatalogService(new_reader, use_prepared=False)) as catalog,
+        _atlas(tmp_path, coast_catalog=catalog) as atlas,
+        TestClient(atlas.app, **_LOCAL) as client,
+    ):
+        assert client.app.state.dataset_bindings["coast"].repository is new_reader
+        assert not _cards(client, hint)
+        assert _ids(_cards(client, {**hint, "query": "琥珀"})) == [["grouped"]]
+    assert _ids(_cards(original, hint)) == [["grouped"]]
+
+
+def test_text_index_does_not_reuse_aliases_on_a_new_reader_with_the_same_build(monkeypatch):
+    from elden_rag.application.icon_text_search import IconTextIndex
+
+    with closing(_catalog()) as catalog:
+        index = IconTextIndex()
+        ids = frozenset({"grouped"})
+
+        def match(query):
+            return index.match(catalog, ids, ids, query=query, public=False, guide=False, cards=None)
+
+        assert match("曜轮") == ids
+        reader = SimpleNamespace(**vars(catalog.repository))
+        reader.iter_alias_records = lambda: iter(())
+        monkeypatch.setattr(catalog, "repository", reader)
+        assert not match("曜轮")
+        assert match("琥珀") == ids
+
+
+@pytest.mark.parametrize("change", ["replace", "public", "close", "edition"])
+def test_reader_withdrawal_during_icon_indexing_never_releases_private_matches(change):
+    from elden_rag.application.icon_text_search import IconTextIndex
+
+    with closing(_catalog()) as catalog:
+        reader = catalog.repository
+        aliases = reader.iter_alias_records
+        index = IconTextIndex()
+        ids = frozenset({"grouped"})
+
+        def withdraw():
+            yield from aliases()
+            if change == "replace":
+                catalog.repository = SimpleNamespace(**vars(reader))
+            elif change == "public":
+                reader.public_only = True
+            elif change == "close":
+                catalog.close()
+            else:
+                reader.build_id = "other"
+
+        reader.iter_alias_records = withdraw
+        assert not index.match(catalog, ids, ids, query="曜轮", public=False, guide=False, cards=None)
+        if change != "close":
+            catalog.repository = reader
+            reader.public_only = False
+            reader.build_id = catalog.build_id
+            reader.iter_alias_records = lambda: iter(())
+            assert not index.match(catalog, ids, ids, query="曜轮", public=False, guide=False, cards=None)
+
+
+def test_retained_text_index_does_not_pin_a_withdrawn_catalogue_or_its_reader():
+    import gc
+    from weakref import ref
+    from elden_rag.application.icon_text_search import IconTextIndex
+
+    class Reader(SimpleNamespace):
+        pass
+
+    index = IconTextIndex()
+    ids = frozenset({"grouped"})
+
+    def warm():
+        with closing(_catalog()) as catalog:
+            reader = Reader(**vars(catalog.repository))
+            reader.owner = catalog
+            catalog.repository = reader
+            assert index.match(catalog, ids, ids, query="曜轮", public=False, guide=False, cards=None) == ids
+            return ref(catalog), ref(reader)
+
+    refs = warm()
+    gc.collect()
+    assert all(link() is None for link in refs)
+
+
+def test_standalone_icon_route_rechecks_reader_and_rejects_a_different_edition(tmp_path, monkeypatch):
+    # A standalone app has no child registration. Exercise the route's own
+    # cache invalidation and 503 response independently of the registry's 404.
+    monkeypatch.setenv("ELDEN_RAG_VISUAL_ROOT", str(tmp_path / "visual"))
+    monkeypatch.setenv("ELDEN_RAG_ICON_ROOT", str(tmp_path / "icons"))
+    for key in ("PUBLIC_BASE_URL", "VISUAL_ENCODER_ROOT", "ICON_GALLERY_ROOT"):
+        monkeypatch.delenv(f"ELDEN_RAG_{key}", raising=False)
+    with closing(_catalog()) as catalog:
+        app = _mount(tmp_path, "coast", _DESTINATION, catalog=catalog)
+        with TestClient(app, **_LOCAL) as client:
+            def search(query):
+                return client.post(_BASE, json={"entity_id": "nearby", "query": query})
+
+            assert _ids(search("曜轮").json()["cards"]) == [["grouped"]]
+            reader = SimpleNamespace(**vars(catalog.repository))
+            reader.iter_alias_records = lambda: iter(())
+            monkeypatch.setattr(catalog, "repository", reader)
+            assert search("曜轮").json()["cards"] == []
+            assert _ids(search("琥珀").json()["cards"]) == [["grouped"]]
+            monkeypatch.setattr(catalog, "build_id", "other-edition")
+            invalid = search("private-needle")
+            assert invalid.status_code == 503
+            assert "private-needle" not in invalid.text and "cards" not in invalid.json()
 
 
 def test_hidden_or_redacted_description_cannot_open_an_english_match(library, monkeypatch):
@@ -289,6 +468,117 @@ def test_an_unlisted_local_member_cannot_supply_the_source_image(library, monkey
     assert not _cards(client, local)
 
 
+@pytest.mark.parametrize("source", ["reference", "rgb"])
+@pytest.mark.parametrize("removed", ["row", "member", "image"])
+def test_plain_icon_cards_recheck_each_shared_member_after_withdrawal(library, monkeypatch, source, removed):
+    client, rgb = library
+    state = client.app.state.dataset_apps["coast"].state
+    catalog = state.catalog_service
+    request = {source: rgb if source == "rgb" else _ref(), "limit": 1}
+    assert _ids(_cards(client, request)) == [["shared", "grouped"]]
+    if removed == "row":
+        row = next(row for row in catalog._sorted_rows if row["id"] == "shared")
+        monkeypatch.setitem(row, "withdrawn", True)
+    elif removed == "member":
+        monkeypatch.setitem(catalog.member_ids, "shared", ())
+    else:
+        monkeypatch.delitem(state.entry_images.images, "shared")
+    assert _ids(_cards(client, request)) == [["grouped"]]
+
+
+@pytest.mark.parametrize("source", ["reference", "entity_id", "rgb"])
+@pytest.mark.parametrize("change", ["row", "member", "image", "type", "name", "removed", "plain"])
+def test_final_icon_read_rechecks_the_selected_shared_member(library, monkeypatch, source, change):
+    client, rgb = library
+    state = client.app.state.dataset_apps["coast"].state
+    catalog = state.catalog_service
+    images = state.entry_images
+    original = images.thumbnail_path
+    calls = []
+
+    def read(image):
+        result = original(image)
+        calls.append(image.thumbnail.url)
+        if change in ("row", "plain"):
+            row = next(row for row in catalog._sorted_rows if row["id"] == "grouped")
+            monkeypatch.setitem(row, "withdrawn", True)
+        elif change == "member":
+            monkeypatch.setitem(catalog.member_ids, "grouped", ())
+        elif change == "image":
+            monkeypatch.delitem(images.images, "grouped")
+        elif change == "type":
+            monkeypatch.setitem(catalog.article_types, "grouped", ("weapon",))
+        elif change == "name":
+            monkeypatch.setitem(catalog.article_names, "grouped", "新标题")
+        else:
+            monkeypatch.delitem(catalog.article_names, "grouped")
+        return result
+
+    monkeypatch.setattr(images, "thumbnail_path", read)
+    body = {source: {"reference": _ref(), "entity_id": "nearby", "rgb": rgb}[source], "limit": 1}
+    if change != "plain":
+        body["query"] = "琥珀"
+    assert _ids(_cards(client, body)) == ([["shared"]] if change == "plain" else [])
+    assert len(calls) == 1
+
+
+def test_icon_cards_only_display_current_catalogue_labels(library, monkeypatch):
+    client, rgb = library
+    catalog = client.app.state.dataset_apps["coast"].state.catalog_service
+    monkeypatch.setitem(catalog.article_names, "grouped", "星环新名")
+    monkeypatch.setitem(catalog.article_names_en, "grouped", None)
+    card = _cards(client, {"rgb": rgb, "types": ["spell"]})[0]
+    assert card["entries"] == [{"id": "grouped", "type": "spell", "name": "星环新名", "name_en": None}]
+
+
+@pytest.mark.parametrize("source", ["reference", "rgb", "entity_id"])
+def test_reclassified_shared_member_cannot_inherit_its_old_icon_or_prose(library, monkeypatch, source):
+    client, rgb = library
+    catalog = client.app.state.dataset_apps["coast"].state.catalog_service
+    body = {source: {"reference": _ref(), "rgb": rgb, "entity_id": "nearby"}[source], "limit": 1}
+    assert _ids(_cards(client, body)) == [["shared", "grouped"]]
+    assert _ids(_cards(client, {**body, "query": "琥珀"})) == [["grouped"]]
+    monkeypatch.setitem(catalog.article_types, "grouped", ("weapon",))
+    assert _ids(_cards(client, body)) == [["shared"]]
+    assert not _cards(client, {**body, "query": "琥珀"})
+
+
+def test_reference_cannot_use_wrong_type_from_shared_source(library, monkeypatch):
+    client, _ = library
+    source = client.app.state.catalog_service
+    monkeypatch.setattr(source, "article_types", {"shared": ("spell",), "same-image": ("spell",)}, raising=False)
+    assert client.post(_TARGET, json={"reference": _ref()}).status_code == 422
+    assert _ids(_cards(client, {"reference": _ref(eid="same-image"), "limit": 1})) == [["grouped", "shared"]]
+
+
+def test_text_hints_do_not_reuse_prose_across_a_guide_permission_change(library):
+    from elden_rag.application.icon_text_search import IconTextIndex
+
+    client, _ = library
+    catalog = client.app.state.dataset_apps["coast"].state.catalog_service
+    index = IconTextIndex()
+    ids = frozenset({"grouped"})
+
+    def matches(guide, cards):
+        return index.match(catalog, ids, ids, query="琥珀", public=False, guide=guide, cards=cards)
+
+    assert matches(False, None) == ids
+    assert matches(True, {}) == frozenset()
+    assert matches(False, None) == ids
+
+
+def test_text_hints_rebuild_when_same_catalogue_gains_indexed_entries(library):
+    from elden_rag.application.icon_text_search import IconTextIndex
+
+    client, _ = library
+    catalog = client.app.state.dataset_apps["coast"].state.catalog_service
+    index = IconTextIndex()
+    shared = frozenset({"shared"})
+    both = shared | {"grouped"}
+    for indexed, query, expected in [(shared, "青铜", shared), (both, "曜轮", {"grouped"})]:
+        assert index.match(catalog, indexed, both, query=query, public=False, guide=False, cards=None) == expected
+
+
 @pytest.mark.parametrize("changed", ["dataset", "catalogue", "images"])
 def test_a_mismatched_target_never_returns_cards_or_the_private_hint(library, monkeypatch, changed):
     client, _ = library
@@ -302,8 +592,12 @@ def test_a_mismatched_target_never_returns_cards_or_the_private_hint(library, mo
         build = icons.manifest.build.model_copy(update={"dataset_id": "different"})
         monkeypatch.setattr(icons, "manifest", icons.manifest.model_copy(update={"build": build}))
     response = client.post(_TARGET, json={"reference": _ref(), "query": "private-needle"})
-    assert response.status_code == 503
-    assert "private-needle" not in response.text and "cards" not in response.json()
+    if changed == "catalogue":
+        assert response.status_code == 404 and not response.content
+        assert response.headers["cache-control"] == "private, no-store"
+    else:
+        assert response.status_code == 503
+        assert "private-needle" not in response.text and "cards" not in response.json()
 
 
 def test_public_guide_media_remains_disabled_with_a_text_hint(tmp_path, monkeypatch):
@@ -376,8 +670,9 @@ def test_shared_icon_english_prefixes_start_each_word_in_visible_titles(library,
     # The second title contains all three fragments inside unrelated words.
     monkeypatch.setitem(_ENTRIES, "shared", ("星锻剑", "Ash of War: Sun-Crest", "青铜纹饰"))
     monkeypatch.setitem(_ENTRIES, "grouped", ("星环术·そよ風", "Soft-Forward Slash", "光环"))
-    with closing(_catalog()) as catalog:
-        monkeypatch.setattr(client.app.state.dataset_apps["coast"].state, "catalog_service", catalog)
+    state = client.app.state.dataset_apps["coast"].state
+    with closing(CatalogService(state.catalog_service.repository, use_prepared=False)) as catalog:
+        monkeypatch.setattr(state, "catalog_service", catalog)
         for public in (False, True):
             cards = _cards(client, {"reference": _ref(), "query": hint}, public=public)
             assert _ids(cards) == ([[winner]] if winner else [])

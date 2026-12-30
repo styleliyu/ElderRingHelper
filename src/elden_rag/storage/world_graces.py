@@ -120,13 +120,16 @@ def _project(member: str, grid: _Grid, xyz: _XYZ, anchors: list[dict],
             candidates.append(_pixel(_grid(row, "dst"), moved))
     if not candidates:
         return None
-    area, x, y, height = candidates[0]
-    if not (0 <= x < 10496 and 0 <= y < 10496):
-        return None
+    area, x, y, _ = candidates[0]
     for dest, px, py, level in candidates:
-        if (dest != area or not all(map(math.isfinite, (px, py, level)))
-                or max(abs(px - x), abs(py - y), abs(level - height)) > 0.1):
+        if dest != area or not (0 <= px < 10496 and 0 <= py < 10496 and math.isfinite(level)):
             return None
+    # A central first point can hide a disagreement between the two extremes.
+    if len(candidates) > 1:
+        for axis in (1, 2, 3):
+            values = [point[axis] for point in candidates]
+            if max(values) - min(values) > 0.1:
+                return None
     layer: Literal["M00", "M01", "M10"]
     if area == 61 and dlc == 1 and mask == ("0", "0", "1"):
         layer = "M10"

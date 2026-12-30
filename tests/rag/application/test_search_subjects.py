@@ -39,6 +39,55 @@ def _numbered(text: str, **options):
     return _plan_query(SearchRequest(text, **options), QueryPlanner(mention_resolver=resolver), None, None, None)
 
 
+@pytest.mark.parametrize("query", ["不存在的寒铁大剑", "虚构的青岩护符", "杜撰的宝石长矛", "找不到的星辰闪剑"])
+def test_unknown_named_object_does_not_promote_partial_titles(query):
+    plan = _numbered(query)
+    assert not plan.channels and plan.diagnostics["question_stopped"]
+    assert plan.diagnostics["query_conditions"]["question"]["kind"] == "clarify"
+    assert not _numbered(query, ignored_conditions=("question",)).diagnostics.get("question_stopped")
+
+
+def test_existing_title_can_contain_an_apparent_fiction_marker():
+    resolver = MentionResolver(entities={
+        "item": dict(entity_id="item", entity_type="item", name_zh="虚构的故事", name_en="Fiction"),
+    })
+    plan = _plan_query(SearchRequest("虚构的故事"), QueryPlanner(mention_resolver=resolver), None, None, None)
+    assert not plan.diagnostics.get("question_stopped") and plan.entity_anchor_ids == ("item",)
+
+
+@pytest.mark.parametrize("query", [
+    "「四季寒铁大剑」怎么获得", "请问“晨光青岩护符”在哪里？", "「熔羽星砂甲」的重量",
+    "“漂浮的苍白银壶”", "给我找「白夜骨灰的主人」这把武器", '"破损的银叶链坠"怎么拿',
+])
+@pytest.mark.parametrize("local", [True, False])
+def test_unresolved_quoted_title_cannot_borrow_a_substring_or_the_question_words(query, local):
+    plan = _numbered(query, allow_local_descriptions=local)
+    assert not plan.channels and plan.diagnostics["question_stopped"]
+    notice = plan.diagnostics["query_conditions"]["question"]
+    assert notice["kind"] == "clarify" and notice["message_en"]
+    for options in ({"automatic_conditions": False}, {"ignored_conditions": ("question",)}):
+        assert not _numbered(query, **options).diagnostics.get("question_stopped")
+
+
+@pytest.mark.parametrize(("query", "ids"), [
+    ("「寒铁大剑」怎么获得", {"blade"}), ("请问“银叶链坠”在哪？", {"charm", "twin"}),
+    ("“寒铁大剑”的重量", {"blade"}), ("「银露瓶＋１」", {"flask", "other"}),
+])
+def test_quoted_title_keeps_all_and_only_the_verified_owners(query, ids):
+    plan = _numbered(query)
+    assert plan.request.allowed_entity_ids == ids
+    assert plan.channels and "bm25" not in plan.channels
+    blocked = _numbered(query, allowed_entity_ids=frozenset({"excluded"}))
+    assert blocked.request.allowed_entity_ids == frozenset()
+
+
+@pytest.mark.parametrize("query", [
+    "有「夜光」效果的直剑", "在「银城」能买到的武器", "“银叶”骑士", "比较「寒铁大剑」和「青岩护符」",
+])
+def test_quotation_inside_a_description_is_not_a_title_lookup(query):
+    assert not _numbered(query).diagnostics.get("question_stopped")
+
+
 @pytest.mark.parametrize("query", [
     "银叶链坠＋１２怎么获得", "青岩护符+12", "青岩护符 + 12在哪里", "青岩护符+12的效果",
     "主人银镜+12", "主人银镜+12怎么获得", "Stonecrest Talisman +12", "Where can I get Silverleaf Medallion +12?",

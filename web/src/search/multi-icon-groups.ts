@@ -9,11 +9,11 @@ import type { ChooseObject } from "./icon-lookup";
 import { noIconQueryMatches, type CropHit, type CropReview } from "./icon-query";
 import type { MultiIconOptions } from "./multi-icon";
 import { iconMethod, ownedIconPath, ownsEntry, type DisplayedIcon, type IconMethod } from "./multi-icon-source";
-import { DatasetQueries } from "./multi-query";
+import { DatasetQueries, libraryKey } from "./multi-query";
 import { button, node } from "./multi-results";
 import { iconCount, selectedRegions, unsupportedFilter } from "./multi-state";
 import { parseSearchState, type SearchState } from "./state";
-import { renderVisualResults, withoutSource, type VisualResponse } from "./visual";
+import { matchesVisualResponse, renderVisualResults, withoutSource, type VisualResponse } from "./visual";
 
 type Target = { request?: Record<string, unknown>; note?: string };
 
@@ -53,8 +53,8 @@ export function iconFilters(state: SearchState, apply: boolean): SearchState {
 }
 
 function validCards(data: VisualResponse, owner: string, source?: DisplayedIcon): boolean {
-  if (typeof data.build_id !== "string" || !data.build_id.trim()) return false;
-  if (data.dataset_id !== owner || !Array.isArray(data.cards) || data.cards.length > 12) return false;
+  if (!matchesVisualResponse(data, owner) || data.cards.length > 12
+    || (source?.owner === owner && data.build_id !== source.reference.build_id)) return false;
   return data.cards.every(card => {
     if (!Array.isArray(card?.entries) || !card.entries.length || !["possible", "strong"].includes(card.match)) return false;
     if (typeof card.thumbnail !== "string" || !card.thumbnail.startsWith("/")) return false;
@@ -112,6 +112,8 @@ export function createIconGroup(
   const id = choice.id;
   const dataset = options.api.datasetId;
   const method = iconMethod(choice, source);
+  const initial = libraryKey(choice);
+  const selected = () => libraryKey(choice) === initial && method === iconMethod(choice, source);
   const mode = source && method ? {
     reference: t("找相似外观", "Similar icons"),
     entity: t("在本库找相似外观", "Similar icons in this library"),
@@ -191,7 +193,8 @@ export function createIconGroup(
     try {
       if (options.api.datasetId !== dataset || (source && !source.current())) throw new Error();
       const client = options.api.forDataset(id);
-      if (client.datasetId !== id || method !== iconMethod(choice, source)) {
+      if (client.datasetId !== id || !selected()) {
+        original = undefined;
         review?.clear(id);
         throw new Error();
       }
@@ -204,7 +207,12 @@ export function createIconGroup(
       }
       if (!current()) return;
       if (options.api.datasetId !== dataset || client.datasetId !== id
-        || !validCards(data, id, source) || (source && !source.current())) throw new Error();
+        || !selected() || (source && !source.current())) {
+        original = undefined;
+        review?.clear(id);
+        throw new Error();
+      }
+      if (!validCards(data, id, source)) throw new Error();
       const matches = source?.owner === id ? withoutSource(data, source.id) : data;
       const n = renderCards(body, matches, options, title.id, query, choose);
       if (!query) original = data;
@@ -244,7 +252,7 @@ export function createIconGroup(
 
   function batchTarget() {
     if (source || !check.checked || check.disabled || !target.request || !enabled || !choice.available
-      || method !== "rgb" || iconMethod(choice) !== "rgb" || options.api.datasetId !== dataset) return;
+      || method !== "rgb" || !selected() || options.api.datasetId !== dataset) return;
     return { id, api: options.api.forDataset(id), request: target.request };
   }
   return { selector, check, section, configure, clear, search, batchTarget, method, get enabled() { return enabled; } };

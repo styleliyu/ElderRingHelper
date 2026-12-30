@@ -10,9 +10,10 @@ from time import perf_counter
 from fastapi.testclient import TestClient
 
 from compare_search_responses import business
+from dataset_benchmark_metrics import DIRECT, check, check_search, measurements, prefixes_for, schedule, validate_run
 from elden_rag.evaluation.baseline.http import registry
 from elden_rag.evaluation.baseline.inputs import CONFIG, DATASETS, current, read, root, service, write
-from elden_rag.evaluation.baseline.performance import QUERIES, distribution, memory, start_run
+from elden_rag.evaluation.baseline.performance import distribution, memory, start_run
 from elden_rag.evaluation.baseline.suite import fingerprint
 from elden_rag.interfaces.api import create_app
 
@@ -41,11 +42,6 @@ def registration(out: Path, sample: Path | None) -> Path:
     return path
 
 
-def check(ok: bool, message: str) -> None:
-    if not ok:
-        raise ValueError(message)
-
-
 def run(out: Path, sample: Path | None) -> None:
     out.mkdir()
     path = registration(out, sample)
@@ -57,13 +53,13 @@ def run(out: Path, sample: Path | None) -> None:
     with closing(service("eldenring")) as main:
         app = create_app(main, output_root=root("eldenring", "rag"), detail_output_root=root("eldenring", "detail"),
                          config_path=CONFIG, ui_enabled=False, ui_default_entry=False, datasets_config_path=path)
-        with TestClient(app, base_url="https://testserver") as client:
+        with TestClient(app, **DIRECT) as client:
             startup = (perf_counter() - start) * 1000
             loaded = memory()
-            choices = client.get("/v1/datasets").json()["datasets"]
-            check([c["id"] for c in choices] == list(builds), "unexpected registry")
-            check(all(all(c["capabilities"].values()) for c in choices), "missing capability")
-            prefixes = {c["id"]: c["api_prefix"] + "/v1/" for c in choices}
+            extra = "sample" if sample else None
+            choices = client.get("/v1/datasets").raise_for_status().json()["datasets"]
+            prefixes = prefixes_for(choices, builds, extra)
+            first_jobs, jobs, repeats = schedule(extra)
 
             def search(job: tuple[str, str]) -> dict:
                 name, query = job
@@ -74,7 +70,7 @@ def run(out: Path, sample: Path | None) -> None:
                 result = response.json()
                 check(response.headers["x-elden-dataset"] == name and result["build_id"] == builds[name],
                       "wrong dataset")
-                check(not result.get("degraded_reason"), "degraded retrieval")
+                check_search(result)
                 ids = [r["entity_id"] for group in result["groups"] for r in group["results"]]
                 if name == "sample" and query in ("雾港试验剑0000", "Mistport Blade 0000"):
                     check(ids[:1] == ["er:weapon:sample-0"], f"sample miss: {ids[:2]}")
@@ -87,44 +83,51 @@ def run(out: Path, sample: Path | None) -> None:
                     cache.pop(counter, None)
                 return dict(name=name, query=query, ms=elapsed, response=fingerprint(data))
 
-            first = [search((n, "雾港试验剑0000" if n == "sample" else "名刀月隐")) for n in builds]
-            first.append(search(("eldenring", "名刀月隐")))
+            first = [search(job) for job in first_jobs]
             check(first[0]["response"] == first[-1]["response"], "return to base changed results")
             if sample:
                 prefix = prefixes["sample"]
-                catalog = client.post(prefix + "catalog", json={}).json()
-                check(catalog["total"] == len(read(sample / "records.json")), "incomplete sample catalog")
+                catalog = client.post(prefix + "catalog", json={}).raise_for_status().json()
+                check(type(catalog["total"]) is int and catalog["total"] == len(read(sample / "records.json")),
+                      "incomplete sample catalog")
                 detail = client.get(prefix + "entries/er:weapon:sample-0/detail")
                 detail.raise_for_status()
                 check(detail.json()["entry"]["entity_id"] == "er:weapon:sample-0", "wrong detail")
             else:
                 check(client.get("/datasets/sample/v1/health").status_code == 404, "sample still mounted")
-            jobs = [(n, q) for q in [*QUERIES.values(), "Moonveil", "雾港试验剑0000"] for n in DATASETS]
-            if sample:
-                jobs += [("sample", q) for q in ("雾港试验剑0000", "Mistport Blade 0000", "名刀月隐", "试验台")]
             warm = [search(job) for job in jobs]
             batches = {}
             for workers in (1, 2):
                 with ThreadPoolExecutor(workers) as pool:
                     started = perf_counter()
-                    rows = list(pool.map(search, jobs * 5))
+                    rows = list(pool.map(search, jobs * repeats))
                     duration = perf_counter() - started
-                check([r["response"] for r in rows] == [r["response"] for r in warm] * 5, "unstable response")
-                batches[str(workers)] = dict(rows=rows, qps=len(rows)/duration, memory=memory())
-            write(out / "result.json", dict(startup=startup, before=before, loaded=loaded, first=first,
-                                            warm=warm, batches=batches, end=memory()))
+                check([r["response"] for r in rows] == [r["response"] for r in warm] * repeats, "unstable response")
+                batches[str(workers)] = dict(rows=rows, elapsed_s=duration, qps=len(rows)/duration, memory=memory())
+            end = memory()
+            closing_started = perf_counter()
+    shutdown_ms = (perf_counter() - closing_started) * 1000
+    result = dict(startup=startup, before=before, loaded=loaded, first=first, warm=warm, batches=batches,
+                  end=end, shutdown_ms=shutdown_ms, closed=memory())
+    validate_run(result, extra)
+    write(out / "result.json", result)
 
 
 def summarize(out: Path, rounds: int) -> dict:
+    return summarize_runs({k: [read(out / f"{k}-{i}/result.json") for i in range(rounds)] for k in (2, 3)})
+
+
+def summarize_runs(by_size: dict[int, list[dict]]) -> dict:
     results = {}
     reference = None
     for k in (2, 3):
-        runs = [read(out / f"{k}-{i}/result.json") for i in range(rounds)]
+        runs = by_size[k]
+        stats = measurements(runs, "sample" if k == 3 else None)
         for result in runs:
-            old = [r["response"] for r in result["warm"] if r["name"] in DATASETS]
+            old = [r["response"] for phase in ("first", "warm") for r in result[phase] if r["name"] in DATASETS]
             reference = reference or old
             check(reference == old, "old dataset responses changed")
-        results[k] = dict(startup_ms=distribution([r["startup"] for r in runs]),
+        results[k] = dict(**stats, startup_ms=distribution([r["startup"] for r in runs]),
                           peak_mib=round(max(r["end"]["peak"] for r in runs)/2**20, 1),
                           loads_mib=[round(r["loaded"]["rss"]/2**20, 1) for r in runs],
                           faults=[r["end"]["page_faults"]-r["before"]["page_faults"] for r in runs],

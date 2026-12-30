@@ -195,6 +195,7 @@ def test_reject_incomplete_controls(changes):
 @pytest.fixture
 def inputs(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "ROOT", tmp_path)
+    _write(tmp_path / "registry.json", {"base": {"rag_sha256": "r", "detail_sha256": "d"}})
     inventory = tmp_path / "inventory"
     inventory.mkdir()
     selection = SimpleNamespace(
@@ -204,7 +205,7 @@ def inputs(tmp_path, monkeypatch):
     _write(inventory / "summary.json", {
         "format": "wiki-inventory-v1",
         "datasets": {"eldenring": {
-            "detail_build": "detail", "detail_sha256": "d", "version": "1",
+            "detail_build": "detail", "detail_sha256": "d", "rag_sha256": "r", "version": "1",
             "acquisition": {"geography": {"pickup": {
                 "positions": 2, "maps": 1, "distinct_map_xyz": 1, "with_layer": 0,
             }}},
@@ -248,6 +249,8 @@ def test_private_report_readonly_no_coordinates_or_source_text(inputs, tmp_path)
     assert all(word not in raw for word in (SECRET, "pixel_x", '"x"', "entity_id", str(tmp_path)))
     report = json.loads(raw)
     assert report["publication"] == "not_authorized"
+    assert report["registry_sha256"] == sha256(registry.read_bytes()).hexdigest()
+    assert report["inventory_summary_sha256"] == sha256((inventory / "summary.json").read_bytes()).hexdigest()
     assert report["excluded_roles"] == {"grace": 1, "reference": 1}
     assert report["held_out"] == {
         "submitted": 0, "measured": 0, "groups": [], "skipped": {}, "review": "no_independent_controls",
@@ -264,6 +267,56 @@ def test_wrong_member_rejected_even_with_equal_counts(inputs):
         db.execute("UPDATE marker SET geography_key=?", (token("geography", "one"),))
     with pytest.raises(ValueError, match="evidence_mismatch"):
         mc.audit(registry, inventory)
+
+
+def test_input_drift_while_serializing_map_report_keeps_the_run_reusable(inputs, tmp_path, monkeypatch):
+    registry, inventory, _ = inputs
+    dump = json.dump
+
+    def drift(*args, **kwargs):
+        dump(*args, **kwargs)
+        registry.write_bytes(registry.read_bytes() + b" ")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(json, "dump", drift)
+        with pytest.raises(ValueError, match="input_changed"):
+            cli.write_report(registry, inventory, "late")
+    assert not list((tmp_path / "artifacts/rag/wiki-map-calibration").iterdir())
+    assert cli.write_report(registry, inventory, "late")["geometry_candidates"] == 2
+
+
+@pytest.mark.parametrize("change", ["rag", "registry", "during_registry", "during_inventory", "during_ledger"])
+def test_calibration_does_not_mix_inventory_and_projection_inputs(inputs, tmp_path, monkeypatch, change):
+    registry, inventory, _ = inputs
+    header = inventory / "summary.json"
+    summary = json.loads(header.read_bytes())
+    summary["registry_sha256"] = sha256(registry.read_bytes()).hexdigest()
+    _write(header, summary)
+    saved = header.read_bytes()
+    if change == "rag":
+        summary["datasets"]["eldenring"]["rag_sha256"] = "different"
+        _write(header, summary)
+    elif change == "registry":
+        _write(header, dict(summary, registry_sha256="0" * 64))
+    else:
+        def drift(*args):
+            result = mc.audit(*args)
+            if change == "during_registry":
+                _write(registry, {"changed": True})
+            elif change == "during_ledger":
+                with closing(sqlite3.connect(inventory / "evidence.sqlite3")) as db, db:
+                    db.execute("UPDATE marker SET role='reference'")
+            else:
+                _write(header, dict(summary, changed=True))
+            return result
+
+        monkeypatch.setattr(cli, "audit", drift)
+    with pytest.raises(ValueError, match="inventory_mismatch|input_changed"):
+        cli.write_report(registry, inventory, "test")
+    assert not (tmp_path / "artifacts/rag/wiki-map-calibration/test").exists()
+    if change in ("rag", "registry"):
+        header.write_bytes(saved)
+        assert cli.write_report(registry, inventory, "test")["geometry_candidates"] == 2
 
 
 def test_fail_closed_on_unbound_release_and_pending_controls(inputs, tmp_path):

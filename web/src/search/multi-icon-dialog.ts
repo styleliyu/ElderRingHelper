@@ -23,6 +23,7 @@ export function openMultiIconDialog(
   trigger: HTMLButtonElement, options: MultiIconOptions, state: SearchState, pageSignal: AbortSignal, source?: DisplayedIcon,
 ): void {
   if (pageSignal.aborted) return;
+  const selection = options.api.selectionSignal;
   const dialog = node("dialog", "icon-dialog multi-icon-dialog");
   dialog.id = "multi-icon-dialog";
   const top = node("header", "multi-icon-heading");
@@ -343,14 +344,16 @@ export function openMultiIconDialog(
     lookup?.dispose();
     disposeCrop();
     unbind();
+    selection?.removeEventListener("abort", dismiss);
     if (dialog.open && typeof dialog.close === "function") dialog.close();
     dialog.remove();
     trigger.setAttribute("aria-expanded", "false");
     trigger.removeAttribute("aria-controls");
-    if (!pageSignal.aborted && trigger.isConnected) trigger.focus({ preventScroll: true });
+    if (!pageSignal.aborted && !selection?.aborted && trigger.isConnected) trigger.focus({ preventScroll: true });
   }
 
   const unbind = bindIconDialog(dialog, pageSignal, dismiss);
+  selection?.addEventListener("abort", dismiss, { once: true });
   trigger.setAttribute("aria-expanded", "true");
   trigger.setAttribute("aria-controls", dialog.id);
   const form = trigger.closest("form");

@@ -35,6 +35,11 @@ from elden_rag.storage.comparison_source import ComparisonSource
 from elden_rag.storage.comparison_store import ComparisonStore
 from elden_rag.storage.mod_items import check_mod_sources, read_mod_items
 
+if __package__:
+    from ._private_output import staged_output
+else:
+    from _private_output import staged_output
+
 
 BASE = "eldenring"
 Endpoint = tuple[str, str]
@@ -254,12 +259,19 @@ def audit(registry: Path, output: Path, package: Path | None = None, pin: str | 
     stores, articles, replacements, unbound, bindings = _catalogs(registry)
     matched, removed, comparison = _decisions(stores, package, pin)
     result = review_queue(stores, articles, replacements, matched, removed)
-    if _sha(registry) != digest:
-        raise ValueError("changed registry")
     result.update(schema="wiki-identity-audit-v1", purpose="private-review-only", authorization="not_assessed",
                   registry_sha256=digest, bindings=bindings, comparison=comparison, unbound_replacements=unbound)
+
+    def verify() -> None:
+        if _sha(registry) != digest:
+            raise ValueError("changed registry")
+        if target.resolve() != target or target.is_symlink():
+            raise ValueError("expected a new private report")
+        require_ignored(target, ROOT)
+
     target.parent.mkdir(parents=True, exist_ok=True)
-    write_new(target, result)
+    with staged_output(target, verify=verify) as candidate:
+        write_new(candidate, result)
     return {"comparison": comparison["status"], "unbound_replacements": len(unbound), **result["totals"]}
 
 

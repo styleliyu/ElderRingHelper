@@ -20,15 +20,18 @@ from elden_rag.domain.answer import (
     SearchRequestRef,
 )
 from elden_rag.retrieval import SearchRequest, StructuredFilters
-from elden_rag.retrieval.base import normalize_query
+from elden_rag.retrieval.base import current_reader, current_record, normalize_query
 from elden_rag.retrieval.pagination import CursorError, CursorMismatch
 
+from .acquisition_gate import acquisition_page
 from .bundle import BundleDataScope, EvidenceBundleBuilder
 from .citations import CitationAuditPolicy, audit_citations
-from .condition_gate import unmet_condition
+from .condition_gate import ConditionProof, condition_proof
 from .fallback import build_structured_fallback
 from .generator import AnswerGenerator, GenerationConfig, GenerationResult
-from .provenance import citation_targets, verify_external_chunk, verify_search_scope
+from .provenance import (
+    available_search_page, citation_targets, live_owners, live_search_proof, verify_external_chunk, verify_search_scope,
+)
 from .providers.base import (
     ProviderConfigurationError,
     ProviderError,
@@ -277,11 +280,19 @@ class AnswerService:
         selected = getattr(self.search_service, "serving_dataset_id", None)
         if selected is not None:
             repository = self.search_service.repository
-            if bundle.build_id != repository.build_id or bundle.diagnostics.get("dataset_id", selected) != selected:
+            if (bundle.build_id != repository.build_id or bundle.diagnostics.get("dataset_id", selected) != selected
+                    or not current_reader(repository)):
                 raise ValueError("evidence bundle belongs to another selected dataset/build")
             for item in bundle.evidence:
                 row = repository.get_chunk(item.chunk_id) if item.chunk_id else None
                 verify_external_chunk(item, row, bundle.build_id)
+                owners = item.entity_ids or (item.entity_id,)
+                if not all(current_record(repository, row, owner) for owner in owners):
+                    raise ValueError("external evidence source ownership mismatch")
+            if (not live_owners(repository, bundle.evidence) or not current_reader(repository)
+                    or self.search_service.repository is not repository
+                    or self.search_service.serving_dataset_id != selected):
+                raise ValueError("evidence bundle no longer belongs to the selected dataset/build")
         public_scope = self.public_only
         if not self.remote and not public_scope and not self.bundle_builder.selector.requires_reselection(bundle):
             return bundle
@@ -321,6 +332,7 @@ class AnswerService:
         response: SearchResponse,
         *,
         query: str | None = None,
+        search_request: SearchRequest | None = None,
     ) -> EvidenceBundle:
         """Build a Bundle while retaining the immutable response for fallback."""
 
@@ -331,26 +343,72 @@ class AnswerService:
             raise ValueError("search response does not belong to the requested query")
         if response.status == "no_results":
             response = response.model_copy(update={"groups": [], "weak_results": []})
-        verify_search_scope(response, getattr(self.search_service, "serving_dataset_id", None))
+        dataset = getattr(self.search_service, "serving_dataset_id", None)
+        verify_search_scope(response, dataset)
+        diagnostics = response.query_plan.get("diagnostics") or {}
+        reader = getattr(self.search_service, "repository", None)
+        original = response
+        display_only = self.public_only or (self.remote and not self.allow_proprietary_text)
+        local_names = not self.remote and (search_request is None or search_request.allow_local_descriptions)
+        response = available_search_page(
+            response, public_only=display_only, reader=reader if local_names else None,
+        )
+        require_route = False
+        required_fields: tuple[str, ...] = ()
+        checked = response
+        records_verified = False
+        if ("relation_scope" in diagnostics or response.query_plan.get("intent") == "relationship"
+                or any(item.evidence_type in ("relation", "relationship") and item.strength == "direct"
+                       for group in response.groups for row in group.results for item in row.evidence)):
+            recheck = getattr(self.search_service, "verified_relationship_page", None)
+            checked = recheck(response) if callable(recheck) else None
+            records_verified = checked is not None
+        elif response.status == "ok":
+            bound = acquisition_page(response, reader)
+            checked, require_route, required_fields = bound.page, bound.require_route, bound.fields
+            records_verified = checked is not None and checked is not response
+        if getattr(self.search_service, "repository", None) is not reader:
+            checked = None
+        scoped = checked is not original or bool(original.weak_results)
+        response = checked or response.model_copy(update={"groups": [], "weak_results": []})
         scope_value = _profile_value(self.search_service)
         scope: BundleDataScope | None = (
             scope_value if scope_value in {"local-full"} else None
         )  # type: ignore[assignment]
-        bundle = self.bundle_builder.build(
-            response,
-            include_weak=False if response.query_plan.get("diagnostics", {}).get("name_suggestions_only") else None,
-            query=query,
-            build_id=response.build_id,
-            data_scope=scope,
-            public_only=True if self.public_only else None,
-            remote=True if self.remote else None,
-            allow_proprietary_text=True if self.allow_proprietary_text else None,
+        def select(page: SearchResponse) -> EvidenceBundle:
+            selected = self.bundle_builder.build(
+                page, include_weak=False if diagnostics.get("name_suggestions_only") else None,
+                query=query, build_id=page.build_id, data_scope=scope,
+                public_only=True if self.public_only else None, remote=True if self.remote else None,
+                allow_proprietary_text=True if self.allow_proprietary_text else None,
+            )
+            return _scrub_bundle_sources(selected, public_boundary=self.remote or self.public_only)
+
+        bundle = select(response)
+        proof = (
+            ConditionProof("ambiguous_query") if response.status == "ambiguous"
+            else condition_proof(response, bundle, request=search_request, require_route=require_route,
+                                 required_fields=required_fields)
         )
-        bundle = _scrub_bundle_sources(
-            bundle,
-            public_boundary=self.remote or self.public_only,
-        )
-        reason = "ambiguous_query" if response.status == "ambiguous" else unmet_condition(response, bundle)
+        if proof.evidence_ids is not None and set(bundle.evidence_ids) != proof.evidence_ids:
+            # Re-run selection on the proof so budgets, conflicts, IDs and minimum counts stay consistent.
+            groups = [group.model_copy(update={"results": [
+                row.model_copy(update={"evidence": [e for e in row.evidence if e.evidence_id in proof.evidence_ids]})
+                for row in group.results
+            ]}) for group in response.groups]
+            bundle = select(response.model_copy(update={"groups": groups, "weak_results": []}))
+            proof = condition_proof(response, bundle, request=search_request, require_route=require_route,
+                                    required_fields=required_fields)
+        if (not live_search_proof(response, bundle, reader, self.search_service, records_verified=records_verified)
+                or getattr(self.search_service, "repository", None) is not reader
+                or getattr(self.search_service, "serving_dataset_id", None) != dataset):
+            scoped = True
+            bundle = select(response.model_copy(update={"groups": [], "weak_results": []}))
+        if scoped:
+            # Neither a failed live read nor a narrowed proof authorizes the
+            # original result previews in the local fallback.
+            bundle = bundle.model_copy(update={"diagnostics": {**bundle.diagnostics, "scoped_fallback": True}})
+        reason = proof.reason
         if reason:
             diagnostics = dict(bundle.diagnostics)
             diagnostics["status"] = "insufficient_evidence"
@@ -368,7 +426,9 @@ class AnswerService:
             )
         return bundle
 
-    def _prepare_request(self, request: AnswerRequest) -> _PreparedAnswerInput:
+    def _prepare_request(
+        self, request: AnswerRequest, *, search_request: SearchRequest | None = None,
+    ) -> _PreparedAnswerInput:
         if request.evidence_bundle is not None:
             return _PreparedAnswerInput(
                 bundle=self._prepare_existing_bundle(request.evidence_bundle),
@@ -381,9 +441,12 @@ class AnswerService:
             raise AnswerServiceConfigurationError(
                 "search_service is required when AnswerRequest has no EvidenceBundle"
             )
-        response = self.search_service.search(_search_request(request.search_request))
+        # The transport reference cannot carry in-process visibility limits,
+        # member IDs or manual predicates. Keep them out of the wire payload.
+        search_request = search_request or _search_request(request.search_request)
+        response = self.search_service.search(search_request)
         return _PreparedAnswerInput(
-            bundle=self._bundle_from_search_response(response, query=request.query),
+            bundle=self._bundle_from_search_response(response, query=request.query, search_request=search_request),
             retrieval_response=response,
         )
 
@@ -420,7 +483,8 @@ class AnswerService:
         # evidence ID. Only the filtered bundle may cross this boundary.
         source = (
             retrieval_response
-            if not public_boundary and retrieval_response is not None and retrieval_response.status != "no_results"
+            if not public_boundary and not bundle.diagnostics.get("scoped_fallback")
+            and retrieval_response is not None and retrieval_response.status != "no_results"
             else bundle
         )
         return build_structured_fallback(
@@ -598,7 +662,9 @@ class AnswerService:
 
         normalized = _coerce_request(request)
         try:
-            prepared = self._prepare_request(normalized)
+            prepared = self._prepare_request(
+                normalized, search_request=request if isinstance(request, SearchRequest) else None,
+            )
         except (CursorMismatch, CursorError):
             # Cursor errors are transport-level request errors, not a model or
             # retrieval outage; the CLI/API map them to their normal 409/422
@@ -684,11 +750,16 @@ class AnswerService:
         max_attempts = max_retries + 1
         response: AnswerResponse
         prepared: _PreparedAnswerInput | None = None
+        reader = getattr(self.search_service, "repository", None)
+        detail = getattr(self.search_service, "quest_projection_repository", None)
+        dataset = getattr(self.search_service, "serving_dataset_id", None)
         while True:
             attempts += 1
             if prepared is None:
                 try:
-                    prepared = self._prepare_request(normalized)
+                    prepared = self._prepare_request(
+                        normalized, search_request=request if isinstance(request, SearchRequest) else None,
+                    )
                 except (CursorMismatch, CursorError):
                     raise
                 except Exception as error:
@@ -700,6 +771,27 @@ class AnswerService:
                         timeout_seconds=timeout_seconds,
                     )
             else:
+                # A timeout must not turn an old bundle into a fresh grant.
+                # Keep one search and the original bundle across attempts.
+                if reader is not None:
+                    try:
+                        if (reader is not getattr(self.search_service, "repository", None)
+                                or detail is not getattr(self.search_service, "quest_projection_repository", None)
+                                or dataset != getattr(self.search_service, "serving_dataset_id", None)):
+                            raise ValueError("answer source changed during retry")
+                        if prepared.retrieval_response is None:
+                            current = self._prepare_existing_bundle(prepared.bundle)
+                        else:
+                            current = self._bundle_from_search_response(
+                                prepared.retrieval_response, query=normalized.query,
+                                search_request=request if isinstance(request, SearchRequest) else None,
+                            )
+                        if (not current.is_generatable or current.evidence != prepared.bundle.evidence
+                                or current.build_id != prepared.bundle.build_id):
+                            raise ValueError("answer evidence changed during retry")
+                    except Exception as error:
+                        response = self._retrieval_error_response(normalized, error)
+                        break
                 response = self._answer_prepared(
                     normalized,
                     prepared,

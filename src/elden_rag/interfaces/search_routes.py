@@ -6,6 +6,7 @@ from dataclasses import replace
 import json
 import logging
 from typing import Any, Literal
+from weakref import ref
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -29,13 +30,14 @@ from elden_rag.storage.entry_images import EntryImageStore
 
 from .catalog_routes import equipment_hint, resolve_regions
 from .catalog_titles import public_description, search_game_titles, search_titles, title_terms_only
-from .entry_access import _approved_game
+from .entry_access import GameReaders, _approved_game
 from .place_search import attach_title_variants, requested_place, resolve_place
 from .player_search import PlayerSearchResponse
 from .search_destinations import numbered_quest_enabled, player_destinations
 from .public_read import (
-    GAME_DATASETS, ReleasedSearchResponse, is_public_release, listed_results, names_only, public_read, show_media,
+    GAME_DATASETS, ReadAccess, ReleasedSearchResponse, current_entry_images, listed_results,
 )
+from .seo_urls import listed_article
 
 
 class FilterBody(BaseModel):
@@ -175,6 +177,7 @@ def _facets(
     allow_original_topics: bool = False,
     public_members: frozenset[str] | None = None,
     repository: ReadOnlyRepository | None = None,
+    require_current: Callable[[], None] | None = None,
 ) -> tuple[dict[str, list[dict[str, Any]]] | None, Literal["strong_matches", "unavailable"] | None]:
     strong_ids = getattr(response, "_strong_entity_ids", frozenset())
     want_facets = body.include_facets if body.include_facets is not None else body.cursor is None
@@ -184,7 +187,17 @@ def _facets(
         return None, "unavailable"
     try:
         facet_base_ids = strong_ids
-        if not place_lookup and (body.entity_types or active_catalog_filters or body.content_scope != "all"):
+        reader = getattr(catalog_service, "repository", None)
+        filters = body.catalog_filters
+        # search_facets intersects these counts with the original strong hits.
+        # Guides and separately released catalogues can evaluate the relaxed set.
+        original_hits_only = (
+            getattr(reader, "public_only", None) is False and not getattr(reader, "is_mod_guide", False)
+            and bool(filters.weapon_types or filters.armor_slots or filters.effects or filters.numeric_conditions)
+        )
+        if not place_lookup and not original_hits_only and (
+            body.entity_types or active_catalog_filters or body.content_scope != "all"
+        ):
             relaxed_body = body.model_copy(
                 update={
                     "entity_types": [],
@@ -214,7 +227,11 @@ def _facets(
                 relaxed_req = replace(relaxed_req, allowed_entity_ids=(
                     relaxed_allowed if public_members is None else relaxed_allowed & public_members
                 ))
+            if require_current is not None:
+                require_current()
             relaxed_resp = facade.search(relaxed_req)
+            if require_current is not None:
+                require_current()
             facet_base_ids = getattr(relaxed_resp, "_strong_entity_ids", frozenset()) | strong_ids
         full_cat_query = CatalogQuery(
             **body.catalog_filters.model_dump(),
@@ -232,6 +249,8 @@ def _facets(
         if dataset_id == "eldenring":
             computed_facets.pop("mod_diff", None)
         return computed_facets, "strong_matches"
+    except HTTPException:
+        raise
     except Exception:
         logging.getLogger(__name__).warning("Dynamic search facets failed, marking unavailable", exc_info=True)
         return None, "unavailable"
@@ -303,17 +322,53 @@ def _decorate(
     })
 
 
+def _place_role_destinations(
+    player: PlayerSearchResponse, response: SearchResponse, query: SearchRequest, catalog: CatalogService,
+) -> None:
+    """A bare title can remain ambiguous while a particular hit has a verified role."""
+    place = query.verified_place
+    if (not place or not place.role or not query.allowed_entity_ids or player.status != "ambiguous"
+            or response.query_conditions.get("issues") or response.query_plan.get("ambiguous_terms") != [place.title]):
+        return
+    for group in player.groups:
+        for index, item in enumerate(group.results):
+            if (item.entity_type == "location" and item.entity_id in query.allowed_entity_ids
+                    and "exact" in item.hit_channels and "fuzzy" not in item.hit_channels
+                    and listed_article(catalog, item.entity_id) == (item.article_entity_id or item.entity_id)):
+                group.results[index] = item.model_copy(update={"intent_section": "geography"})
+
+
 def install_search_route(
     app: FastAPI, require_facade: Callable[[], KnowledgeFacade], errors: dict[int, dict[str, Any]],
 ) -> None:
+    owner = ref(app)
+
     @app.post("/v1/search", responses=errors)
     def search(
         request: Request, body: SearchBody, http_response: Response, view: Literal["full", "player"] = "full",
     ) -> SearchResponse | ReleasedSearchResponse | PlayerSearchResponse:
         """Full retrieval evidence is available only to direct local requests."""
         http_response.headers["Cache-Control"] = "private, no-store"
-        public = public_read(request)
-        released = public and is_public_release(request)
+        if request.app is not owner():
+            raise HTTPException(503, "资料库暂不可用", headers={"Cache-Control": "private, no-store"})
+        access = ReadAccess.capture(request)
+        original = not access.public and _approved_game(request.app, request, dataset_id="eldenring")
+        game = GameReaders.capture(request.app) if original else None
+
+        def require_current() -> None:
+            access.require_current(request)
+            if game is not None and not game.current(request.app, request):
+                raise HTTPException(503, "资料版本已变更，请重新搜索", headers={"Cache-Control": "private, no-store"})
+
+        result = execute(request, body, view, access, original, require_current)
+        require_current()
+        return result
+
+    def execute(
+        request: Request, body: SearchBody, view: Literal["full", "player"], access: ReadAccess,
+        original: bool, require_current: Callable[[], None],
+    ) -> SearchResponse | ReleasedSearchResponse | PlayerSearchResponse:
+        public, released = access.public, access.released
         release = released and view == "full"
         if public:
             view = "player"
@@ -321,7 +376,7 @@ def install_search_route(
         dataset_id = state.dataset_id
         scope = state.scope_capability
         resolved = resolve_scope_request(body.content_scope, scope, strict=body.strict_scope)
-        if public and names_only(state.catalog_service, dataset_id):
+        if access.titles_only:
             if state.catalog_service is None:
                 raise HTTPException(status_code=503, detail="词条目录暂不可用")
             return search_titles(
@@ -344,7 +399,6 @@ def install_search_route(
             except (TypeError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
         query = _request(normalized, filters, state.catalog_service, state.search_service, public=public)
-        original = not public and _approved_game(request.app, request, dataset_id="eldenring")
         query = replace(query, allow_local_descriptions=not public, allow_original_topics=original)
         if dataset_id == "eldenring" and public and not released:
             related = public_description(
@@ -376,13 +430,16 @@ def install_search_route(
             query = replace(query, allowed_entity_ids=frozenset())
             normalized = normalized.model_copy(update={"include_facets": False})
         facade = require_facade()
+        require_current()
         response = facade.search(replace(query, include_configuration_sources=view == "full",
                                          supports_content_scope=scope.supported))
+        require_current()
         facets, facet_scope = _facets(
             normalized, filters, response, state.catalog_service, facade, dataset_id,
             supports_content_scope=scope.supported, place_lookup=bool(query.verified_place),
             allow_local_descriptions=query.allow_local_descriptions, allow_original_topics=original,
-            public_members=public_members, repository=state.search_service.repository,
+            public_members=public_members, repository=getattr(state.search_service, "repository", None),
+            require_current=require_current,
         )
         cards = None if public else getattr(state, "mod_items", None)
         if (cards or release or query.verified_place) and response.build_id != state.search_service.repository.build_id:
@@ -395,7 +452,7 @@ def install_search_route(
         })
         if public:
             response = listed_results(response, state.catalog_service, allowed=public_members)
-        images = state.entry_images if show_media(dataset_id, public=public) else None
+        images = current_entry_images(state, dataset_id, public=public, titles_only=access.titles_only)
         response = _decorate(response, state.catalog_service, images, dataset_id, public=public, released=released,
                              full=view == "full", mod_items=cards, query=normalized.query, place_hints=place_hints)
         if release:
@@ -405,7 +462,10 @@ def install_search_route(
                 state, response, public=public, place_members=frozenset(place_hints), request=request,
             )
             if dataset_id == "eldenring" and not public and not filters:
-                attach_title_variants(request, query, player)
+                if place_hints:
+                    _place_role_destinations(player, response, query, state.catalog_service)
+                else:
+                    attach_title_variants(request, query, player)
             return player
         details = {k: v for k, v in response.request.items() if k != "catalog_filters"}
         if filters:

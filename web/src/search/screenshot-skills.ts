@@ -2,18 +2,20 @@ import { ApiClient } from "../api/client";
 import type { EntryDetailResponse, SkillLinkItem, SkillLinkKind } from "../api/types";
 import { datasetReferenceLabel } from "../dataset-selection";
 import { element, textLink } from "../dom";
-import { getLocale, t } from "../i18n";
+import { displayEntryNames, getLocale, t } from "../i18n";
 import { entryHash, selectionHref } from "../router";
 import type { createIconLookup } from "./icon-lookup";
-import { equipmentSkillLinks } from "./icon-pair";
+import { equipmentSkillLinks, readRelationGroup } from "./icon-pair";
 import type { verifiedCropItem } from "./icon-saved";
 import type { ReverseGroup, ReverseLink } from "./reverse-links";
-import { separateSharedAshes, sharedRelations } from "./shared-relations";
+import {
+  canReadShared, checkRelationLibrary, separateSharedAshes, sharedRelations, verifyRelationTarget,
+} from "./shared-relations";
 import "./screenshot-skills.css";
 
 type Picked = { crop: string; target: NonNullable<ReturnType<typeof verifiedCropItem>> };
 type Lookup = Pick<ReturnType<typeof createIconLookup>, "canPair" | "choose" | "recipeClient" | "clear">;
-type Group = { owner: string; build: string; equipment: Picked[]; skills: Picked[] };
+type Group = { owner: string; equipment: Picked[]; skills: Picked[] };
 type Binding = SkillLinkItem["bindings"][number];
 type Match = { gear: Picked; skill: Picked; binding: Binding };
 
@@ -46,40 +48,20 @@ function groups(picks: readonly Picked[]) {
     if (conflicts.has(owner) || entries.some(item => item.target.build !== build)) continue;
     const equipment = entries.filter(item => item.target.type !== "skill");
     const skills = entries.filter(item => item.target.type === "skill");
-    if ((equipment.length && skills.length) || skills.length >= 3) result.push({ owner, build, equipment, skills });
+    if ((equipment.length && skills.length) || skills.length >= 3) result.push({ owner, equipment, skills });
   }
   return result;
 }
 
 function reader(lookup: Lookup, owner: string) {
-  if (import.meta.env.VITE_API_MODE === "fixture") return;
   try {
     const client = lookup.recipeClient(owner, "skill");
-    if (client instanceof ApiClient && client.datasetId === owner) return client.localReader();
+    if (client instanceof ApiClient && canReadShared(client, owner)) return client;
   } catch { return; }
 }
 
-async function checkLibrary(api: ApiClient, { owner, build }: Group, signal: AbortSignal) {
-  if (signal.aborted || api.datasetId !== owner) throw new Error();
-  const [registry, state] = await Promise.all([api.datasets(signal), api.diagnostics(signal)]);
-  const books = registry.datasets.filter(book => book.id === owner);
-  const book = books[0];
-  if (signal.aborted || api.datasetId !== owner || registry.default !== "eldenring" || books.length !== 1
-    || book?.available !== true || book.api_prefix !== (owner === "eldenring" ? "" : "/datasets/" + owner)
-    || (book.release && book.release.dataset !== owner) || book.capabilities?.detail !== true
-    || book.capabilities.entry_links !== true || book.capabilities.catalog_names_only === true
-    || book.capabilities.icon_search === false || state.status !== "ready" || state.profile !== "local-full"
-    || state.capabilities?.detail !== true || state.detail?.status !== "ready" || state.detail.build_id !== build) throw new Error();
-}
-
-async function revision(api: ApiClient, { target }: Picked, signal: AbortSignal) {
-  const detail = await api.entryDetail<EntryDetailResponse>(target.id, new URLSearchParams(), signal);
-  if (signal.aborted || api.datasetId !== target.owner || detail.build_id !== target.build
-    || ("dataset_id" in detail && detail.dataset_id !== target.owner) || detail.profile !== "local-full"
-    || detail.status !== "found" || detail.schema_version !== "entry-detail-v1" || detail.mod_item
-    || detail.entry?.entity_id !== target.id || detail.entry.entity_type !== target.type
-    || !["available", "partial"].includes(detail.entry.availability)) throw new Error();
-  return detail.data_version;
+function cropTarget({ target, crop }: Picked) {
+  return { ...target, crop };
 }
 
 function sameBinding(a: Binding, b: Binding) {
@@ -88,18 +70,25 @@ function sameBinding(a: Binding, b: Binding) {
     && a.replaceable === b.replaceable && a.replacement_basis === b.replacement_basis;
 }
 
-async function matches(api: ApiClient, group: Group, signal: AbortSignal, current: () => boolean) {
-  await checkLibrary(api, group, signal);
+async function matches(source: ApiClient, group: Group, signal: AbortSignal, current: () => boolean) {
+  const api = source.localReader();
+  if (!api || !current()) throw new Error();
+  const targets = [...group.equipment, ...group.skills].map(cropTarget);
+  await checkRelationLibrary(api, targets[0]!, signal);
   if (!current()) return;
-  const versions = await Promise.all([...group.equipment, ...group.skills].map(item => revision(api, item, signal)));
+  const versions = await Promise.all(targets.map(async target => {
+    const detail = await api.entryDetail<EntryDetailResponse>(target.id, new URLSearchParams(), signal);
+    return verifyRelationTarget(target, detail).revision;
+  }));
   if (!current() || new Set(versions).size !== 1) throw new Error();
   const results: Match[] = [];
   const incoming = new Map<string, ReturnType<typeof equipmentSkillLinks>>();
-  async function check(gear: Picked, kind: SkillLinkKind) {
+  const check = async (gear: Picked, kind: SkillLinkKind) => {
     const outgoing = await equipmentSkillLinks(api, gear.target, kind, signal, current);
     for (const skill of group.skills) {
       const item = outgoing.get(skill.target.id);
       if (!item || item.entity_type !== "skill") continue;
+      if (displayEntryNames(item.name, item.name_en).primary !== skill.target.name) throw new Error();
       const candidates = item.bindings.filter(b => b.source_kind === "equipment_binding"
         && b.skill_id === skill.target.id && equipmentId(b.weapon_id, gear.target.type)
         && (kind === "built_in" ? b.slot_role === "default_active" && b.ash_id === null
@@ -120,17 +109,20 @@ async function matches(api: ApiClient, group: Group, signal: AbortSignal, curren
           && (row.id === gear.target.id || binding.weapon_id === gear.target.id)
           && row.bindings.some(other => sameBinding(binding, other)));
         if (owners.length !== 1) continue;
+        const article = owners[0]!;
+        if (article.id === gear.target.id
+          && displayEntryNames(article.name, article.name_en).primary !== gear.target.name) throw new Error();
         results.push({ gear, skill, binding });
         break;
       }
     }
-  }
+  };
   for (const gear of group.equipment) {
     await check(gear, "built_in");
     await check(gear, "ash_compatible");
   }
   if (!current()) return;
-  await checkLibrary(api, group, signal);
+  await checkRelationLibrary(api, targets[0]!, signal);
   return results;
 }
 
@@ -253,7 +245,7 @@ export function mountScreenshotSkills(host: HTMLElement, lookup: Lookup) {
         if (shared) {
           const names = skills.map(item => label(item, skills)).join(t("、", ", "));
           status.textContent = t(`正在核对可装武器 · ${names}`, `Checking compatible weapons · ${names}`);
-          const targets = skills.map(({ target, crop }) => ({ ...target, crop }));
+          const targets = skills.map(cropTarget);
           const href = (id: string) => selectionHref(owner, [owner], entryHash(id));
           void sharedRelations(targets, api, signal, href).then(result => {
             if (!current()) return;
@@ -270,7 +262,7 @@ export function mountScreenshotSkills(host: HTMLElement, lookup: Lookup) {
           return;
         }
         status.textContent = t("正在核对自带战技与可装战灰…", "Checking default skills and compatible Ashes…");
-        void matches(api, group, signal, current).then(rows => {
+        void readRelationGroup(signal, active => matches(api, group, active, current)).then(rows => {
           if (!current() || !rows) return;
           if (!rows.length) {
             status.textContent = t("暂未核实这些组合，能否安装仍需在游戏内确认。",

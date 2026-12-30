@@ -21,6 +21,7 @@ from elden_rag.retrieval import SearchRequest
 from elden_rag.retrieval.base import Candidate
 from elden_rag.retrieval.evidence_hydrator import EvidenceContract
 from elden_rag.retrieval.hybrid import HybridConfig, HybridEngine
+from elden_rag.retrieval.pagination import CursorMismatch
 from elden_rag.storage import ReadOnlyRepository
 
 
@@ -607,6 +608,109 @@ def test_hybrid_rechecks_each_independent_source_before_exposing_any_new_text(hy
     assert not row.preview and row.evidence[0].evidence_type == "acquisition"
     assert row.source_refs == row.evidence[0].source_refs and DESCRIPTION_ACQUISITION_FIELD not in row.matched_fields
     assert sibling.preview and DESCRIPTION_ACQUISITION_FIELD in sibling.matched_fields
+
+
+@pytest.mark.parametrize("retained", [False, True])
+@pytest.mark.parametrize("reuse", [False, True])
+def test_wrong_edition_uses_only_the_current_paired_route_without_text(hybrid_page, retained, reuse):
+    page = hybrid_page
+    page.service.reuse_hydrated_evidence = reuse
+    first = page.service.search(page.request)
+    request = replace(page.request, cursor=first.next_cursor) if retained else page.request
+    eid = "er:accessory:63" if retained else "er:accessory:61"
+    route = page.search_paths[eid][0]
+    projected = page.records[route["acquisition_id"]]
+    projected.update(build_id="previous", location="Obsolete location", text="Obsolete text")
+    before = deepcopy(projected)
+    route["location"] += " updated"
+    page.detail_paths[eid][0]["location"] = route["location"]
+    answer = page.service.search(request)
+    row, sibling = answer.groups[0].results
+    assert answer.total == first.total and answer.next_cursor and answer.ordered_result_ids[0] == eid
+    hit, = row.evidence
+    assert hit.evidence_type == "acquisition" and hit.evidence_id == route["acquisition_id"]
+    assert hit.structured_fact["location"] == route["location"]
+    assert hit.source_refs == row.source_refs == route["source_refs"] and hit.publicly_releasable is False
+    assert hit.text is None and row.preview is None and DESCRIPTION_ACQUISITION_FIELD not in row.matched_fields
+    assert "Obsolete" not in answer.model_dump_json() and projected == before
+    assert sibling.preview and DESCRIPTION_ACQUISITION_FIELD in sibling.matched_fields
+    assert page.service.evidence_hydrator.repository is page.repository
+
+
+def test_wrong_edition_route_admitted_without_text_stays_route_only_on_its_retained_page(hybrid_page):
+    page = hybrid_page
+    eid = "er:accessory:63"
+    projected = page.records[page.search_paths[eid][0]["acquisition_id"]]
+    projected["build_id"] = "old"
+    first = page.service.search(page.request)
+    projected["build_id"] = page.repository.build_id
+    second = page.service.search(replace(page.request, cursor=first.next_cursor))
+    row, sibling = second.groups[0].results
+    assert row.entity_id == eid and row.preview is None and len(row.evidence) == 1
+    assert row.evidence[0].evidence_type == "acquisition" and sibling.preview
+    assert DESCRIPTION_ACQUISITION_FIELD not in row.matched_fields
+
+
+@pytest.mark.parametrize("retained", [False, True])
+@pytest.mark.parametrize("failure", [
+    "projected_revoked", "projected_source", "wrong_member", "rag_missing", "detail_missing", "duplicate",
+    "different_route", "different_source", "different_member", "detail_withdrawn", "rag_withdrawn",
+    "baseline", "other_build", "denied_during_read", "read_error", "payload", "different_key",
+])
+def test_wrong_edition_without_independent_current_proof_still_fails_closed(hybrid_page, retained, failure):
+    page = hybrid_page
+    first = page.service.search(page.request)
+    request = replace(page.request, cursor=first.next_cursor) if retained else page.request
+    eid = "er:accessory:63" if retained else "er:accessory:61"
+    rag, detail = page.search_paths[eid][0], page.detail_paths[eid][0]
+    projected = page.records[rag["acquisition_id"]]
+    projected.update(build_id="old")
+
+    def deny(ids):
+        page.detail.manifest["options"]["revoked"] = True
+        return page.detail_paths
+
+    if failure == "projected_revoked":
+        projected["revoked"] = True
+    elif failure == "projected_source":
+        projected["source_refs"][0]["withdrawn"] = True
+    elif failure == "wrong_member":
+        projected["member_id"] = "er:accessory:66"
+    elif failure == "rag_missing":
+        page.search_paths[eid].clear()
+    elif failure == "detail_missing":
+        page.detail_paths[eid].clear()
+    elif failure == "duplicate":
+        page.detail_paths[eid].append(deepcopy(detail))
+    elif failure == "different_route":
+        detail["location"] += " changed"
+    elif failure == "different_source":
+        detail["source_refs"][1]["revision"] = "f" * 40
+    elif failure == "different_member":
+        page.display[eid]["game_id"] = "Accessory:66"
+    elif failure == "detail_withdrawn":
+        detail["withdrawn"] = True
+    elif failure == "rag_withdrawn":
+        rag["source_refs"][0]["revoked"] = True
+    elif failure == "baseline":
+        page.detail.manifest["rag_baseline"]["database_sha256"] = "f" * 64
+    elif failure == "other_build":
+        rag["build_id"] = "old"
+    elif failure == "payload":
+        detail["payload"] = {"withdrawn": True}
+    elif failure == "different_key":
+        rag["evidence_id"] = "unrelated"
+    elif failure == "denied_during_read":
+        page.detail.acquisitions_for_entities.side_effect = deny
+    else:
+        page.detail.acquisitions_for_entities.side_effect = OSError("unavailable")
+
+    if retained:
+        with pytest.raises(CursorMismatch):
+            page.service.search(request)
+    else:
+        result = page.service.search(request)
+        assert eid not in result.ordered_result_ids and eid not in result._strong_entity_ids
 
 
 def test_retained_description_read_failure_leaves_original_routes_unmodified(hybrid_page):

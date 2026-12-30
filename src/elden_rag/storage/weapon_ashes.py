@@ -122,11 +122,12 @@ def stable_slot(
     for branch in matrix.points:
         if branch.member_id != point.member_id or branch.level != level:
             continue
-        ids = [key for table, key, revision in branch.sources
-               if table == "EquipParamWeapon" and revision == point.revision]
-        if branch.state != "recorded" or len(ids) != 1:
+        if branch.state != "recorded" or branch.affinity in verified:
             return False
-        row = weapons.get(ids[0], {})
+        key = point.bound_parameter(weapons, point.member_id, branch.affinity, level, branch.sources)
+        if key is None:
+            return False
+        row = weapons[key]
         if (row.get("swordArtsParamId") != point.skill_id
                 or any(k not in row or row[k] != base.get(k) for k in WEAPON_FIELDS)):
             return False

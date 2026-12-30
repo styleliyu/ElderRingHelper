@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from urllib.parse import quote
 
 import pytest
+from fastapi import HTTPException
 
 from elden_rag.application.entry_detail_service import EntryDetailService
 from elden_rag.application.facade import KnowledgeFacade
@@ -17,7 +18,7 @@ from elden_rag.domain.guide import GuideRecipeQuantities
 from elden_rag.domain.mod_items import ModItem
 from elden_rag.evaluation.public_discovery import Edition
 from elden_rag.evaluation.public_html import _Page, check_article
-from elden_rag.interfaces import seo_pages
+from elden_rag.interfaces import public_detail as projection, seo_pages
 from elden_rag.interfaces.entry_access import GuideReading
 from elden_rag.interfaces.guide_text import GuideTextParts
 from elden_rag.interfaces.public_detail import public_detail
@@ -567,6 +568,50 @@ def test_local_guide_link_has_no_preview_heading_or_jump_target():
     assert _QUOTE[0] in page and _CITATION in page and "guide-links" not in page
 
 
+@pytest.mark.parametrize("surface", ["detail", "zh", "en"])
+@pytest.mark.parametrize("lost", ["member", "name", "edition"])
+def test_guide_witness_must_still_be_available_when_returning_the_response(monkeypatch, surface, lost):
+    key = _GUIDES[0]
+    detail = _detail(key, witness="other")
+    local = EntryDetail.model_validate(detail)
+    app = _mounted(key, detail)
+    state = app.state
+    catalog = state.catalog_service
+    target = local.guide_links[0].entity_id
+
+    def read():
+        if surface == "detail":
+            result = public_detail(state, local.entry.entity_id, local)
+            return result.model_dump_json() if result is not None else ""
+        try:
+            return _render(key, detail, surface == "en", app=app)
+        except HTTPException as exc:
+            assert exc.status_code == 503 and "no-store" in exc.headers["Cache-Control"]
+            return ""
+
+    quote_text = _QUOTE[surface == "en"]
+    assert quote_text in read()
+    with monkeypatch.context() as patch:
+        module, name = (projection, "guide_text_parts") if surface == "detail" else (seo_pages, "_render_shell")
+        render = getattr(module, name)
+
+        def withdraw(*args, **kwargs):
+            value = render(*args, **kwargs)
+            if lost == "member":
+                patch.setitem(catalog.member_ids, target, ())
+            elif lost == "name":
+                patch.setitem(catalog.article_names_en, target, "Different article")
+            else:
+                patch.setattr(state, "public_catalogs", (PublicCatalog(key, "r5", "excerpt"),))
+            return value
+
+        patch.setattr(module, name, withdraw)
+        response = read()
+        assert quote_text not in response and quote(target, safe="") not in response and target not in response
+    assert quote_text in read()
+    assert len(catalog.repository.reads) == 3
+
+
 def test_removed_guide_target_cannot_republish_its_quoted_text_in_the_other_article():
     key = _GUIDES[0]
     detail = _detail(key, witness="other")
@@ -676,6 +721,38 @@ def test_listed_neighbour_needs_an_approved_bilingual_article_and_the_same_edge(
         assert "guide-links" not in page and "guide-excerpt" not in page
         assert (_QUOTE[en] in page) == (witness == "weapon")
         assert "local detail unavailable" not in page
+
+
+@pytest.mark.parametrize("change", ["withdrawn", "closed_service", "closed_catalog", "unlisted"])
+def test_guide_optional_lookup_never_overrides_the_hosts_own_grant(change, monkeypatch):
+    key = _GUIDES[0]
+    detail = _detail(key, witness="other")
+    local = EntryDetail.model_validate(detail)
+    state = _mounted(key, detail).state
+    catalog = state.catalog_service
+    repo = catalog.repository
+    eid = local.entry.entity_id
+    if change in {"closed_service", "closed_catalog"}:
+        state.search_service = state.detail_projection_service
+    assert public_detail(state, eid, local).guide_links
+    with monkeypatch.context() as patch:
+        read = repo.guide_articles
+
+        def lose_grant(ids):
+            result = read(ids)
+            if change == "withdrawn":
+                patch.setitem(repo.manifest, "withdrawn", True)
+            elif change == "closed_service":
+                patch.setattr(state.search_service, "_closed", True, raising=False)
+            elif change == "closed_catalog":
+                patch.setattr(catalog, "_closed", True)
+            else:
+                patch.setitem(catalog.member_ids, eid, ())
+            return result
+
+        patch.setattr(repo, "guide_articles", lose_grant)
+        assert public_detail(state, eid, local) is None
+    assert public_detail(state, eid, local).guide_links == local.guide_links
 
 
 @pytest.mark.parametrize("english", [True, False])

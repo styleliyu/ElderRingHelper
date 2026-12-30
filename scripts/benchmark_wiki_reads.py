@@ -104,6 +104,7 @@ def read(step: str, seen: Json) -> Response:
     path, body = request_for(step, seen)
     conn = http.client.HTTPConnection(HOST, PORT, timeout=TIMEOUT)
     status, data, error = None, b"", None
+    response = None
     start = time.perf_counter()
     try:
         conn.request("POST" if body else "GET", path, body or None, {
@@ -119,17 +120,29 @@ def read(step: str, seen: Json) -> Response:
             error = "redirect_refused"
         elif status != 200:
             error = "http_status"
-        elif not response.getheader("Content-Type", "").lower().startswith("application/json"):
+        elif response.getheader("Content-Type", "").partition(";")[0].strip().lower() != "application/json":
             error = "unexpected_content"
+        elif response.getheader("Content-Encoding", "identity").strip().lower() != "identity":
+            error = "unexpected_encoding"
         elif response.getheader("Content-Length") not in (None, str(len(data))):
             error = "length_mismatch"
     except TimeoutError:
         error = "timeout"
+    except http.client.IncompleteRead as exc:
+        # Chunked reads can surface the already decoded part on interruption.
+        data, error = exc.partial[:MAX_BYTES + 1], "transport"
     except (http.client.HTTPException, OSError):
         error = "transport"
     finally:
         ms = round((time.perf_counter() - start) * 1000, 3)
-        conn.close()
+        # A Connection: close response can already own the detached socket.
+        # Always attempt both closes, retaining the original read error if present.
+        for resource in (response, conn):
+            if resource is not None:
+                try:
+                    resource.close()
+                except (http.client.HTTPException, OSError):
+                    error = error or "transport"
     return Response(status, len(body), data, ms, error)
 
 
@@ -302,7 +315,9 @@ def validate(step: str, data: Json, seen: Json, versions: Json) -> Json:
         require(all(caps.get(k) is True for k in ("entry_links", "weapon_matrix", "map_routes", "detail", "quest_rewards")),
                 "capability_disabled")
         return {"markers_enabled": caps.get("map_markers") is True, "datasets": len(data["datasets"])}
+    require(data.get("dataset_id", "eldenring") == "eldenring", "wrong_dataset")
     if step.startswith("search_"):
+        require(not data.get("degraded_reason"), "degraded_search")
         pin(versions, "search_build", data["build_id"])
         return search(step, data, seen)
     pin(versions, "detail_build", data["build_id"])
@@ -382,8 +397,11 @@ def benchmark(warm: int) -> Json:
     }
     versions: Json = {}
     samples: dict[str, list[Json]] = {step: [] for step in STEPS}
+    rounds = []
+    clock = time.perf_counter()
     stop = None
     for iteration in range(warm + 1):
+        tick = time.perf_counter()
         seen: Json = {}
         for step in STEPS:
             if stop:
@@ -399,11 +417,19 @@ def benchmark(warm: int) -> Json:
                         or row.get("http_status") in {429, 503, 504} or step == "registry" and "error" in row):
                     stop = row["error"]
             samples[step].append(row)
+        batch = [samples[step][-1] for step in STEPS]
+        rounds.append({
+            "iteration": iteration, "phase": "warm" if iteration else "first",
+            "start_ms": round((tick - clock) * 1000, 3),
+            "elapsed_ms": round((time.perf_counter() - tick) * 1000, 3),
+            "totals": summarize(batch), "latency": latency(batch),
+        })
     rows = [row for group in samples.values() for row in group]
     totals = summarize(rows)
     return {
         "schema": SCHEMA, "started_utc": start.isoformat(), "finished_utc": datetime.now(timezone.utc).isoformat(),
-        "protocol": protocol, "versions": versions, "totals": totals, "stopped": stop,
+        "protocol": protocol, "versions": versions, "totals": totals, "stopped": stop, "rounds": rounds,
+        "round_timing": "monotonic_wall_including_pacing_and_checks",
         "passed": totals["passed"] == len(rows),
         "failures": [{"step": step, "iteration": i, "error": row["error"]}
                      for step, group in samples.items() for i, row in enumerate(group) if "error" in row],
@@ -413,7 +439,73 @@ def benchmark(warm: int) -> Json:
     }
 
 
+def _counts_match(totals: Json, rows: list[Json]) -> bool:
+    return (isinstance(totals, dict) and all(type(v) is int for v in totals.values())
+            and totals == summarize(rows))
+
+
+def _valid_latency(summary: Json, expected: int) -> bool:
+    """Validate the reported sample count. Comparison always recomputes percentiles from the raw rows."""
+    return (isinstance(summary, dict) and type(summary.get("n")) is int and summary["n"] == expected
+            and all(type(summary.get(k)) in (float, int) and math.isfinite(summary[k])
+                    for k in ("p50_ms", "p95_ms"))
+            and 0 <= summary["p50_ms"] <= summary["p95_ms"])
+
+
+def _successful_run(report: Json, warm: int) -> bool:
+    """Cross-check raw observations before using a saved report as a baseline."""
+    protocol = report["protocol"]
+    if (type(protocol["warm_passes"]) is not int or protocol["warm_passes"] != warm
+            or type(protocol["concurrency"]) is not int or protocol["concurrency"] != 1
+            or report.get("passed") is not True or report.get("stopped") is not None
+            or report.get("failures") != [] or set(report["steps"]) != set(STEPS)):
+        return False
+    started, finished = (datetime.fromisoformat(report[key]) for key in ("started_utc", "finished_utc"))
+    if started.tzinfo is None or finished.tzinfo is None or finished < started:
+        return False
+    rows = []
+    for group in report["steps"].values():
+        if not isinstance(group["warm"], list) or len(group["warm"]) != warm:
+            return False
+        trials = [group["first"], *group["warm"]]
+        for trial in trials:
+            if (trial.get("requested") is not True or "error" in trial
+                    or type(trial.get("http_status")) is not int or trial["http_status"] != 200
+                    or type(trial.get("ms")) not in (float, int) or not math.isfinite(trial["ms"])
+                    or trial["ms"] < 0 or not isinstance(trial.get("observed"), dict)
+                    or trial["observed"] != group["first"]["observed"]
+                    or type(trial.get("request_body_bytes")) is not int or trial["request_body_bytes"] < 0
+                    or type(trial.get("response_body_bytes")) is not int
+                    or not 0 < trial["response_body_bytes"] <= MAX_BYTES):
+                return False
+        if not _counts_match(group.get("totals"), trials) or not _valid_latency(group.get("warm_latency"), warm):
+            return False
+        rows.extend(trials)
+    batches = report["rounds"]
+    if not isinstance(batches, list) or len(batches) != warm + 1:
+        return False
+    previous_end = 0
+    for i, batch in enumerate(batches):
+        if (type(batch["iteration"]) is not int or batch["iteration"] != i
+                or batch["phase"] != ("warm" if i else "first")
+                or not _counts_match(batch.get("totals"), rows[i::warm + 1])
+                or not _valid_latency(batch.get("latency"), len(STEPS))
+                or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0
+                       for v in (batch["start_ms"], batch["elapsed_ms"]))
+                or batch["start_ms"] + .0011 < previous_end):
+            return False
+        previous_end = batch["start_ms"] + batch["elapsed_ms"]
+    return _counts_match(report.get("totals"), rows)
+
+
 def comparison(current: Json, previous: Json) -> Json:
+    try:
+        return _compare(current, previous)
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
+        return {"status": "invalid_run"}
+
+
+def _compare(current: Json, previous: Json) -> Json:
     if not current["passed"] or previous.get("passed") is not True:
         return {"status": "invalid_run"}
     for key in ("schema", "versions", "protocol"):
@@ -424,13 +516,15 @@ def comparison(current: Json, previous: Json) -> Json:
         before = previous["steps"][step]
         if before["first"]["observed"] != row["first"]["observed"]:
             return {"status": "mismatch_results"}
-        if len(before["warm"]) != current["protocol"]["warm_passes"] or any(
-            trial.get("observed") != row["first"]["observed"] or "error" in trial or not trial["requested"]
-            for trial in [before["first"], *before["warm"]]
-        ):
-            return {"status": "invalid_run"}
-        old = latency(before["warm"])
-        deltas[step] = {key: round(row["warm_latency"][key] - old[key], 3) for key in ("p50_ms", "p95_ms")}
+    warm = current["protocol"]["warm_passes"]
+    if type(warm) is not int or not 2 <= warm <= 5:
+        return {"status": "invalid_run"}
+    if not all(_successful_run(report, warm) for report in (current, previous)):
+        return {"status": "invalid_run"}
+    for step in STEPS:
+        old = latency(previous["steps"][step]["warm"])
+        new = latency(current["steps"][step]["warm"])
+        deltas[step] = {key: round(new[key] - old[key], 3) for key in ("p50_ms", "p95_ms")}
     return {"status": "matched", "warm_delta_ms": deltas, "baseline_id": digest(previous)}
 
 

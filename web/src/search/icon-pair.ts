@@ -9,11 +9,41 @@ import type { ReverseGroup, ReverseRow } from "./reverse-links";
 export type PairTarget = LookupTarget & { build: string; revision?: string | null };
 type Page<T> = { items: T[]; total: number; next?: string | null };
 class IncompletePage extends Error {}
+const goods = /^er:goods:[1-9]\d{0,19}$/;
 
 function sources(row: CraftingLink) {
+  // Recipe arrows and bolts are Weapon records. Only the versioned recipe importer attests those edges.
+  const ammo = row.product_entity_id.startsWith("er:weapon:");
   return row.source_refs.filter(s => s.source_id?.trim() && s.source_id === s.source_id.trim()
     && s.revision?.trim() && s.revision === s.revision.trim() && (s.kind == null || s.kind === "fact")
-    && (!s.game_version || s.game_version === row.game_version));
+    && (s.game_version == null || s.game_version === row.game_version)
+    && (!ammo || (s.source_id === "detail-recipes" && s.game_version === row.game_version
+      && /^sha256:[a-f0-9]{64}$/.test(s.revision))));
+}
+
+function goodsId(id: string, game?: string | null) {
+  return goods.test(id) && (game == null || game === "Goods:" + id.slice(9));
+}
+
+function productId({ product_entity_id: id, product_game_id: game }: CraftingLink) {
+  return goodsId(id, game) || (/^er:weapon:[1-9]\d{0,19}$/.test(id) && game === "Weapon:" + id.slice(10));
+}
+
+// Keep evidence only for the duration of a lookup. Leave the caller's retry and navigation signal intact.
+export async function readRelationGroup<T>(signal: AbortSignal, read: (active: AbortSignal) => Promise<T>) {
+  if (signal.aborted) throw new Error();
+  const group = new AbortController();
+  const cancel = () => group.abort();
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    return await read(group.signal);
+  } catch (error) {
+    cancel();
+    throw error;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    evidence.delete(group.signal);
+  }
 }
 
 // A partial intersection cannot establish either a count or an empty result.
@@ -38,33 +68,121 @@ async function complete<T>(read: (cursor?: string) => Promise<Page<T>>, key: (ro
   throw new IncompletePage();
 }
 
-export function equipmentSkillLinks(
+function equipmentId(id: string, type: string, pair: boolean) {
+  // The two-item reader accepts zero-based equipment IDs. Group reads require positive IDs.
+  const parts = /^er:(weapon|shield):(0|[1-9]\d{0,19})$/.exec(id);
+  return parts && (parts[1] === "weapon" || type === "shield") && (pair || parts[2] !== "0");
+}
+
+function sameInventory<T>(first?: T[], next?: T[]) {
+  if (!first || !next) return first === next;
+  const ids = new Set(next);
+  return first.length === next.length && ids.size === next.length && first.every(id => ids.has(id));
+}
+
+function bind<T>(map: Map<string, T>, id: string, value: T) {
+  if (map.has(id) && map.get(id) !== value) throw new Error();
+  map.set(id, value);
+}
+
+export function checkSkillOwners(target: LookupTarget, kind: SkillLinkKind, row: SkillLinkItem,
+  owners: Map<string, string>, skills: Map<string, string>) {
+  const incoming = target.type === "skill" || target.type === "ash_of_war";
+  bind(owners, row.id, row.id);
+  for (const v of row.bindings) {
+    bind(owners, incoming ? v.weapon_id : v.skill_id, row.id);
+    // Default skills may be members of a grouped article. Compatible ashes identify an exact skill.
+    if (kind === "built_in") continue;
+    if (!v.ash_id || (target.type === "skill" && v.skill_id !== target.id)
+      || (target.type === "ash_of_war" && v.ash_id !== target.id)) throw new Error();
+    bind(skills, v.ash_id, v.skill_id);
+  }
+}
+
+// A screenshot panel uses one signal for all its forward and reverse reads.
+// A pair or multi-selection gets a fresh signal from readRelationGroup on every retry.
+class SkillEvidence {
+  readonly articles = new Map<string, string>();
+  readonly owners = new Map<string, string>();
+  readonly categories = new Map<string, number | null>();
+  readonly skills = new Map<string, string>();
+  readonly edges = new Map<string, string>();
+  constructor(readonly owner: string, readonly build: string) {}
+}
+const evidence = new WeakMap<AbortSignal, SkillEvidence>();
+
+function discardEvidence(this: AbortSignal) {
+  evidence.delete(this);
+}
+
+export async function equipmentSkillLinks(
   api: LookupApi, target: PairTarget, kind: SkillLinkKind, signal: AbortSignal, current: () => boolean,
-  weaponType?: number,
+  weaponType?: number, pair = true,
 ) {
   const { owner, build, id, type } = target;
-  const direction = type === "skill" ? "in" : "out";
+  const incoming = type === "skill", direction = incoming ? "in" : "out";
+  const skill = /^er:skill:[1-9]\d{0,19}$/;
+  const equipment = (key: string, role: string) => ["weapon", "shield"].includes(role) && equipmentId(key, role, pair);
   const active = () => !signal.aborted && api.datasetId === owner && current();
-  const edges = new Set<string>();
-  return complete<SkillLinkItem>(async cursor => {
-    if (!active() || !api.entryLinks || !["weapon", "shield", "skill"].includes(type)
-      || !ownsEntry(owner, id, type) || !build.trim()) throw new Error();
+  if (!active() || !(incoming ? skill.test(id) : equipment(id, type))) throw new Error();
+  let group = evidence.get(signal);
+  if (!group) {
+    group = new SkillEvidence(owner, build);
+    evidence.set(signal, group);
+    signal.addEventListener("abort", discardEvidence, { once: true });
+  }
+  if (group.owner !== owner || group.build !== build) throw new Error();
+  const { articles, owners, categories, skills, edges } = group;
+  const seen = new Set<string>(), observed = new Set<string>();
+  let ashes: string[] | undefined, types: number[] | undefined;
+  const items = await complete<SkillLinkItem>(async cursor => {
+    if (!active() || !api.entryLinks || !ownsEntry(owner, id, type) || !build.trim()) throw new Error();
     const page = await api.entryLinks(id, build, { kind, direction, limit: 100, cursor, weaponType }, signal);
     if (!active() || page.dataset_id !== owner || page.entity_id !== id || page.build_id !== build
-      || page.kind !== kind || page.direction !== direction || (page.total && page.availability !== "available")) throw new Error();
+      || page.kind !== kind || page.direction !== direction || page.items.length > 100
+      || (page.next_cursor != null && !page.next_cursor.trim())
+      || page.availability !== (page.total ? "available" : "empty")) throw new Error();
+    // These inventories describe the entire lookup, not just the current page.
+    if (!cursor) { ashes = page.ash_ids; types = page.weapon_types; }
+    if (!sameInventory(ashes, page.ash_ids) || !sameInventory(types, page.weapon_types)) throw new Error();
     for (const row of page.items) {
-      if (!ownsEntry(owner, row.id, row.entity_type)) throw new Error();
-      for (const binding of row.bindings) {
-        if (!binding.edge_id.trim() || edges.has(binding.edge_id)) throw new Error();
-        edges.add(binding.edge_id);
+      if (!row.name.trim() || !row.bindings.length || (incoming ? !equipment(row.id, row.entity_type)
+        : row.entity_type !== "skill" || !skill.test(row.id))) throw new Error();
+      // A member can differ from its article, but cannot also belong to another article on a later page.
+      checkSkillOwners(target, kind, row, owners, skills);
+      bind(articles, row.id, JSON.stringify([row.entity_type, row.name, row.name_en]));
+      for (const v of row.bindings) {
+        if (!v.edge_id.trim() || seen.has(v.edge_id) || v.source_kind !== "equipment_binding"
+          || !equipmentId(v.weapon_id, incoming ? row.entity_type : type, pair) || !skill.test(v.skill_id)
+          || (weaponType !== undefined && v.weapon_type !== weaponType)
+          || (row.weapon_type !== null && row.weapon_type !== v.weapon_type)) throw new Error();
+        seen.add(v.edge_id);
+        bind(edges, v.edge_id, JSON.stringify([
+          v.weapon_id, v.skill_id, v.ash_id, v.slot_role, v.replaceable, v.replacement_basis,
+        ]));
+        bind(categories, v.weapon_id, v.weapon_type);
+        if (kind === "built_in") {
+          if (v.slot_role !== "default_active" || v.ash_id !== null) throw new Error();
+        } else {
+          if (v.slot_role !== "compatible_candidate" || v.replaceable !== true
+            || v.replacement_basis !== "slot" || !v.ash_id || !/^er:gem:[1-9]\d{0,19}$/.test(v.ash_id)) throw new Error();
+          observed.add(v.ash_id);
+        }
       }
     }
     return { items: page.items, total: page.total, next: page.next_cursor };
   }, row => row.id);
+  if (!active() || (incoming && ashes && (observed.size !== ashes.length || ashes.some(id => !observed.has(id))))) throw new Error();
+  return items;
+}
+
+export function compatibleWeapons(target: PairTarget, api: LookupApi, signal: AbortSignal, pair = true) {
+  return equipmentSkillLinks(api, target, "ash_compatible", signal, () => true, undefined, pair);
 }
 
 function craftingPage(
   target: Pick<PairTarget, "owner" | "build" | "id">, direction: "inputs" | "outputs", api: LookupApi, signal: AbortSignal,
+  versions?: Set<string>,
 ) {
   const { owner, build, id } = target;
   return complete<CraftingLink>(async cursor => {
@@ -79,12 +197,13 @@ function craftingPage(
       || (d.next_cursor != null && !d.next_cursor.trim())
       || (d.total_links ? d.status !== "ok" || d.relationship_state !== "available"
         : d.status !== "empty" || d.relationship_state !== "empty")) throw new Error();
+    if (d.game_version != null) versions?.add(d.game_version);
     for (const row of d.links) {
       if (!row.recipe_id?.trim() || row.recipe_id !== row.recipe_id.trim() || !row.relation_id?.trim() || row.direction !== direction
         || row.relation_type !== "crafts_into" || row.source_entity_id !== row.material_entity_id
         || row.target_entity_id !== row.product_entity_id || row.product_entity_id === row.material_entity_id
         || (direction === "inputs" ? row.product_entity_id : row.material_entity_id) !== id
-        || !ownsEntry(owner, row.product_entity_id, "item") || !ownsEntry(owner, row.material_entity_id, "material")
+        || !productId(row) || !goodsId(row.material_entity_id, row.material_game_id)
         || !row.game_version?.trim() || (d.game_version != null && d.game_version !== row.game_version)
         || ![row.quantity, row.output_quantity].every(n => Number.isSafeInteger(n) && n > 0)
         || !sources(row).length) throw new Error();
@@ -93,26 +212,20 @@ function craftingPage(
   }, row => direction === "outputs" ? row.recipe_id : row.relation_id);
 }
 
-function checkMaterialIds(rows: CraftingLink[]) {
-  const games = new Map<string, string>(), entries = new Map<string, string>();
-  for (const { material_entity_id: id, material_game_id: game } of rows) {
-    if (game == null) continue;
-    if (!game.trim() || (games.has(game) && games.get(game) !== id)
-      || (entries.has(id) && entries.get(id) !== game)) throw new Error();
-    games.set(game, id);
-    entries.set(id, game);
-  }
+function unlockFlag(row: CraftingLink) {
+  return "unlock_event_flag" in row ? row.unlock_event_flag : null;
 }
 
-function sameRecipe(rows: CraftingLink[], build?: string) {
+function sameRecipe(rows: CraftingLink[], build: string) {
   const first = rows[0];
   if (!first || rows.some(row => row.recipe_id !== first.recipe_id || row.product_entity_id !== first.product_entity_id
+    || row.product_name_zh !== first.product_name_zh || row.product_name_en !== first.product_name_en
     || row.game_version !== first.game_version || row.output_quantity !== first.output_quantity
     || row.unlock_status !== first.unlock_status || row.unlock_entity_id !== first.unlock_entity_id
-    || row.product_game_id !== first.product_game_id)) return false;
+    || unlockFlag(row) !== unlockFlag(first) || row.product_game_id !== first.product_game_id)) return false;
   // A shared source must cover every ingredient. Pairwise overlaps need not share one revision.
-  return sources(first).some(source => (!build || (!/^(build|release):/.test(source.source_id)
-    && source.revision !== "unversioned" && source.revision !== build))
+  return sources(first).some(source => !/^(build|release):/.test(source.source_id)
+    && source.revision !== "unversioned" && source.revision !== build
     && rows.every(row => sources(row).some(s => s.source_id === source.source_id && s.revision === source.revision)));
 }
 
@@ -121,13 +234,13 @@ export async function sharedRecipes(materials: readonly PairTarget[], api: Looku
   if (!first || materials.length < 2 || !first.build.trim() || first.owner.endsWith("-guide")
     || new Set(materials.map(item => item.id)).size !== materials.length
     || materials.some(item => item.owner !== first.owner || item.build !== first.build || item.revision !== first.revision
-      || item.type !== "material" || !ownsEntry(item.owner, item.id, item.type))) throw new Error();
+      || item.type !== "material" || !goods.test(item.id))) throw new Error();
   const groups = new Map<string, CraftingLink[]>();
   const edges = new Set<string>();
   const versions = new Set<string>();
-  const pages = await Promise.all(materials.map(item => craftingPage(item, "outputs", api, signal)));
+  const pages = await readRelationGroup(signal, active =>
+    Promise.all(materials.map(item => craftingPage(item, "outputs", api, active, versions))));
   if (signal.aborted || api.datasetId !== first.owner) throw new Error();
-  if (materials.length > 2) checkMaterialIds(pages.flatMap(page => [...page.values()]));
   for (const page of pages) {
     for (const [recipe, link] of page) {
       if (edges.has(link.relation_id)) throw new Error();
@@ -141,10 +254,10 @@ export async function sharedRecipes(materials: readonly PairTarget[], api: Looku
   const matches: CraftingLink[][] = [];
   for (const rows of groups.values()) {
     const shared = rows.length === materials.length;
-    if ((shared || materials.length > 2) && !sameRecipe(rows, materials.length > 2 ? first.build : undefined)) throw new Error();
+    if ((shared || materials.length > 2) && !sameRecipe(rows, first.build)) throw new Error();
     if (shared) matches.push(rows);
   }
-  if (versions.size > 1 && (!matches.length || materials.length > 2)) throw new Error();
+  if (versions.size > 1) throw new Error();
   return matches;
 }
 
@@ -154,51 +267,21 @@ export async function recipeIngredients(
   const recipe = matched[0]!;
   const product = { owner: material.owner, build: material.build, id: recipe.product_entity_id };
   const inputs = await craftingPage(product, "inputs", api, signal).catch(error => {
+    if (signal.aborted || api.datasetId !== material.owner) throw error;
     if (error instanceof IncompletePage || (error instanceof ApiClientError && ["network", "timeout"].includes(error.kind))) return;
     throw error;
   });
   if (!inputs) return;
   const rows = [...inputs.values()].filter(link => link.recipe_id === recipe.recipe_id);
-  checkMaterialIds([...matched, ...rows]);
   if (new Set(rows.map(link => link.material_entity_id)).size !== rows.length
     || !sameRecipe([...matched, ...rows], material.build)) throw new Error();
   for (const link of matched) {
     const input = inputs.get(link.relation_id);
     if (!input || input.recipe_id !== recipe.recipe_id || input.material_entity_id !== link.material_entity_id
+      || input.material_name_zh !== link.material_name_zh || input.material_name_en !== link.material_name_en
       || input.material_game_id !== link.material_game_id || input.quantity !== link.quantity) throw new Error();
   }
   return rows;
-}
-
-export async function compatibleWeapons(target: PairTarget, api: LookupApi, signal: AbortSignal) {
-  const { owner, build, id } = target;
-  const active = () => !signal.aborted && api.datasetId === owner;
-  const observed = new Set<string>();
-  let ashes: string[] | undefined;
-  const weapons = await complete<SkillLinkItem>(async cursor => {
-    if (!active() || !api.entryLinks) throw new Error();
-    const d = await api.entryLinks(id, build, { kind: "ash_compatible", direction: "in", limit: 100, cursor }, signal);
-    if (!active() || d.dataset_id !== owner || d.entity_id !== id || d.build_id !== build
-      || d.kind !== "ash_compatible" || d.direction !== "in" || d.items.length > 100
-      || (d.next_cursor != null && !d.next_cursor.trim())
-      || d.availability !== (d.total ? "available" : "empty")) throw new Error();
-    if (!cursor) ashes = d.ash_ids;
-    else if (d.ash_ids?.length !== ashes?.length || d.ash_ids?.some(ash => !ashes?.includes(ash))) throw new Error();
-    for (const item of d.items) {
-      if (!ownsEntry(owner, item.id, item.entity_type) || !item.bindings.length
-        || !["weapon", "shield"].includes(item.entity_type)) throw new Error();
-      for (const v of item.bindings) {
-        if (!v.edge_id?.trim() || v.skill_id !== id || v.slot_role !== "compatible_candidate" || v.replaceable !== true
-          || v.source_kind !== "equipment_binding" || !v.ash_id?.startsWith("er:gem:") || !ownsEntry(owner, v.ash_id, "ash_of_war")
-          || !(v.weapon_id.startsWith("er:weapon:") || (item.entity_type === "shield" && v.weapon_id.startsWith("er:shield:")))
-          || !ownsEntry(owner, v.weapon_id, item.entity_type)) throw new Error();
-        observed.add(v.ash_id);
-      }
-    }
-    return { items: d.items, total: d.total, next: d.next_cursor };
-  }, item => item.id);
-  if (ashes && (observed.size !== ashes.length || ashes.some(id => !observed.has(id)))) throw new Error();
-  return weapons;
 }
 
 export async function commonLinks(
@@ -220,27 +303,52 @@ export async function commonLinks(
     return { rows, title: t("共同配方", "Shared recipes") };
   }
   if (type !== "skill") throw new Error();
-  const query = new URLSearchParams([
-    ["anchor", "section-skill"], ["skill", a.id], ["skill", b.id], ["edition", build],
-  ]);
-  if (!skillPairRecord(query)) throw new Error();
-  const [first, second] = await Promise.all([compatibleWeapons(a, api, signal), compatibleWeapons(b, api, signal)]);
-  for (const [id, x] of first) {
-    const y = second.get(id);
-    if (x.entity_type !== "weapon" || y?.entity_type !== "weapon") continue;
-    for (const left of x.bindings) {
-      const right = y.bindings.find(v => v.weapon_id === left.weapon_id);
-      if (!right) continue;
-      if (left.edge_id === right.edge_id || left.ash_id === right.ash_id) throw new Error();
-      rows.push({
-        label: displayEntryNames(x.name, x.name_en).primary,
-        href: href(left.weapon_id) + "?" + query,
-        related: [left, right].map((binding, index) => ({
-          label: t("战灰 · ", "Ash · ") + (index ? b : a).name, href: href(binding.ash_id!),
-        })),
-      });
-      break;
+  return sharedWeapons([a, b], api, signal, href);
+}
+
+interface Member {
+  article: SkillLinkItem;
+  ashes: Map<string, string>;
+}
+
+export async function sharedWeapons(
+  targets: PairTarget[], api: LookupApi, signal: AbortSignal, href: (id: string) => string,
+): Promise<ReverseGroup> {
+  const pair = targets.length === 2;
+  const query = new URLSearchParams({ anchor: "section-skill" });
+  if (pair) {
+    for (const target of targets) query.append("skill", target.id);
+    query.set("edition", targets[0]!.build);
+    if (!skillPairRecord(query)) throw new Error();
+  }
+  const lists = await readRelationGroup(signal, active =>
+    Promise.all(targets.map(target => compatibleWeapons(target, api, active, pair))));
+  if (signal.aborted || api.datasetId !== targets[0]!.owner) throw new Error();
+  const members = new Map<string, Member>();
+  for (const list of lists) {
+    for (const row of list.values()) {
+      for (const { weapon_id, skill_id, ash_id } of row.bindings) {
+        if (!ash_id) throw new Error();
+        const member = members.get(weapon_id) ?? { article: row, ashes: new Map<string, string>() };
+        if (!member.ashes.has(skill_id)) member.ashes.set(skill_id, ash_id);
+        members.set(weapon_id, member);
+      }
     }
   }
-  return { rows, title: t("两种战技均适用的武器", "Weapons compatible with either skill") };
+
+  // A shared article alone does not prove that one configuration accepts every skill.
+  const rows = new Map<string, ReverseRow>();
+  for (const [id, { article, ashes }] of members) {
+    if (article.entity_type !== "weapon" || ashes.size !== targets.length) continue;
+    if (rows.has(article.id) && (pair || id !== article.id)) continue;
+    rows.set(article.id, {
+      label: displayEntryNames(article.name, article.name_en).primary,
+      href: href(id) + "?" + query,
+      note: !pair && id !== article.id ? t("仅核实了其中一项配置。", "One configuration verified.") : undefined,
+      related: targets.map(item => ({ label: t("战灰 · ", "Ash · ") + item.name, href: href(ashes.get(item.id)!) })),
+    });
+  }
+  const title = pair ? t("两种战技均适用的武器", "Weapons compatible with either skill")
+    : t(`${targets.length} 种战技均可选装的武器`, `Weapons compatible with all ${targets.length} skills`);
+  return { title, rows: [...rows.values()] };
 }

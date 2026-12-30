@@ -188,6 +188,20 @@ def test_observed_stat_must_match_selected_configuration(change) -> None:
     assert bundle.diagnostics["audit"][0]["reason"] == "configuration_mismatch"
 
 
+@pytest.mark.parametrize("change", [
+    {"upgrade_level": False}, {"upgrade_level": 0.0}, {"values": {"weight": 5}},
+    {"values": {"requirements": {"strength": 12}}}, {"values": {"status_buildup": {"bleed": False}}},
+    {"values": "unknown"}, {"unknown": True},
+])
+def test_observed_row_must_still_describe_the_measurements_being_cited(change) -> None:
+    axes = dict(stat_id="s", context="pve", upgrade_level=0, affinity="fire")
+    values = dict(weight=4, requirements={"strength": 10}, status_buildup={"bleed": 0})
+    item = _fact("a", **axes, **values)
+    row = dict(axes, values=values)
+    assert build_evidence_bundle(_stat_hit(item, configs=[row])).status == "ready"
+    assert build_evidence_bundle(_stat_hit(item, configs=[{**row, **change}])).status == "no_evidence"
+
+
 def test_detail_without_stat_id_cannot_attest_ownership_of_stat_evidence() -> None:
     item = _fact("a", field="weight", value=1, context="pve")
     bundle = build_evidence_bundle(_stat_hit(item, configs=[{"context": "pve"}]))

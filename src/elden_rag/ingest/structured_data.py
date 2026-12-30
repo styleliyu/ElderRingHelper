@@ -19,6 +19,7 @@ from elden_rag.domain.structured_data import (
     StructuredFact,
     StructuredIssue,
 )
+from elden_rag.ingest.param_xml import read_param_xml
 
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -135,14 +136,6 @@ def _canonical(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def _text(value: Any) -> str:
     return str(value or "").strip()
 
@@ -208,6 +201,7 @@ class StructuredDataImporter:
         self._table_paths: dict[str, Path] = {}
         self._table_hashes: dict[str, str] = {}
         self._manifest: dict[str, Any] = {}
+        self._source_manifest_sha256 = ""
         self._captured_at = "unknown"
         self._extractor_version = "unknown"
 
@@ -223,7 +217,7 @@ class StructuredDataImporter:
             self._load_tables()
         return StructuredDataManifest(
             game_version=self.game_version,
-            source_manifest_sha256=_sha256(self.source_manifest_path),
+            source_manifest_sha256=self._source_manifest_sha256,
             table_hashes={name: self._table_hashes[name] for name in STRUCTURED_TABLE_ORDER},
             table_rows={name: len(self._tables[name]) for name in STRUCTURED_TABLE_ORDER},
         )
@@ -458,11 +452,12 @@ class StructuredDataImporter:
         if self._tables:
             return
         try:
-            raw = json.loads(self.source_manifest_path.read_text(encoding="utf-8"))
+            manifest = self.source_manifest_path.read_bytes()
+            raw = json.loads(manifest.decode("utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise StructuredDataImportError(f"invalid structured source manifest: {exc}") from exc
         source = raw.get("canonical_source") if isinstance(raw, dict) else None
-        if raw.get("schema_version") != 1 or not isinstance(source, dict):
+        if not isinstance(source, dict) or raw.get("schema_version") != 1:
             raise StructuredDataImportError("structured source manifest must use schema_version=1 and declare canonical_source")
         descriptors = {
             _text(item.get("name")): item
@@ -474,9 +469,7 @@ class StructuredDataImporter:
         missing = [name for name in STRUCTURED_TABLE_ORDER if name not in descriptors]
         if missing:
             raise StructuredDataImportError("source manifest is missing tables: " + ", ".join(missing))
-        self._manifest = raw
-        self._captured_at = _text(raw.get("generated_at")) or "unknown"
-        self._extractor_version = _text(source.get("extractor")) or "unknown"
+        tables, paths, hashes = {}, {}, {}
         for name in STRUCTURED_TABLE_ORDER:
             descriptor = descriptors[name]
             relative = Path(_text(descriptor.get("path")))
@@ -489,13 +482,12 @@ class StructuredDataImporter:
             if not path.is_relative_to(self.param_root):
                 raise StructuredDataImportError(f"allow-listed table escapes param root: {name}")
             expected_hash = _text(descriptor.get("sha256")).lower()
-            actual_hash = _sha256(path)
-            if self.verify_hash and actual_hash != expected_hash:
-                raise StructuredDataImportError(f"hash mismatch for {name}")
             try:
-                root = ET.parse(path).getroot()
+                root, actual_hash = read_param_xml(path)
             except (OSError, ET.ParseError) as exc:
                 raise StructuredDataImportError(f"cannot parse {name}: {exc}") from exc
+            if self.verify_hash and actual_hash != expected_hash:
+                raise StructuredDataImportError(f"hash mismatch for {name}")
             rows: dict[str, dict[str, str]] = {}
             allowed = STRUCTURED_FIELD_WHITELIST[name]
             for element in root.findall("./rows/row"):
@@ -508,9 +500,15 @@ class StructuredDataImporter:
             declared_rows = _int(descriptor.get("rows"), -1)
             if declared_rows != len(rows):
                 raise StructuredDataImportError(f"row count mismatch for {name}: {len(rows)} != {declared_rows}")
-            self._tables[name] = rows
-            self._table_paths[name] = path
-            self._table_hashes[name] = actual_hash
+            tables[name], paths[name], hashes[name] = rows, path, actual_hash
+            del root
+        self._source_manifest_sha256 = hashlib.sha256(manifest).hexdigest()
+        self._captured_at = _text(raw.get("generated_at")) or "unknown"
+        self._extractor_version = _text(source.get("extractor")) or "unknown"
+        self._manifest = raw
+        self._table_paths, self._table_hashes = paths, hashes
+        # _tables is also the completion flag used on retry.
+        self._tables = tables
 
     def _source_ref(self, table: str, record_id: str) -> ParamSourceRef:
         return ParamSourceRef(

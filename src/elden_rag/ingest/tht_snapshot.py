@@ -26,9 +26,10 @@ from elden_rag.ingest.mechanics import (
     build_mechanic_search_text,
     declaration_to_dataset_diff_section,
     declaration_to_entity_and_enrichment,
-    load_mechanic_declarations,
-    load_tutorial_claims,
+    parse_mechanic_declarations,
+    parse_tutorial_claims,
 )
+from elden_rag.ingest.review_input import active_review, load_review_json
 from elden_rag.ingest.tht_adapter import THT_LICENSE
 from elden_rag.ingest.tht_audit import DATASET_ID
 
@@ -39,14 +40,6 @@ _FILTERED_ACQUISITION_METHODS = frozenset({"omnipotent_merchant"})
 
 def _sha256_text(text: str) -> str:
     return sha256(text.encode("utf-8")).hexdigest()
-
-
-def _sha256_file(path: Path) -> str:
-    h = sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def _canonical_json(value: Any) -> str:
@@ -123,12 +116,40 @@ def _iter_detail_records(
     release_version: str,
     entity_map: dict[str, dict[str, Any]],
     bundles: dict[str, list[dict[str, Any]]],
+    *,
+    sparse: bool,
 ) -> Iterator[dict[str, Any]]:
-    for row in db.execute(
-        "SELECT id, entity, context, level, affinity, kind, base, multipliers, scaling, computed, effects, proof "
-        "FROM mechanics WHERE release=? ORDER BY entity, id",
-        (rel_key,),
-    ):
+    # A stream can be consumed after the caller has changed its row factory.
+    # Close the sorted cursor even if an exception retains the mapping frame.
+    with closing(db.cursor()) as rows:
+        rows.row_factory = sqlite3.Row
+        rows.execute(
+            "SELECT id, entity, context, level, affinity, kind, base, multipliers, scaling, computed, effects, proof "
+            "FROM mechanics WHERE release=? ORDER BY entity, id",
+            (rel_key,),
+        )
+        records = _project_details(rows, release_version, entity_map, bundles)
+        if not sparse:
+            yield from records
+            return
+        # The two sides of an overlay UNION can each satisfy their own primary
+        # key while assigning the same detail ID to different entities.
+        seen = set()
+        for record in records:
+            key = record["detail_record_id"]
+            if key in seen:
+                raise ValueError("duplicate overlay mechanics ID")
+            seen.add(key)
+            yield record
+
+
+def _project_details(
+    rows: sqlite3.Cursor,
+    release_version: str,
+    entity_map: dict[str, dict[str, Any]],
+    bundles: dict[str, list[dict[str, Any]]],
+) -> Iterator[dict[str, Any]]:
+    for row in rows:
         eid = str(row["entity"])
         dkind = str(row["kind"])
         if eid not in entity_map or dkind not in _VALID_DETAIL_KINDS:
@@ -188,6 +209,89 @@ def _iter_detail_records(
         }
 
 
+def _projection_release(db: sqlite3.Connection, review: dict[str, Any], requested: Release) -> sqlite3.Row:
+    if not isinstance(review, dict) or not active_review(review) or review.get("mode", "standard") != "standard":
+        raise ValueError("inactive or nonstandard projection review")
+    version = review.get("schema_version", 1)
+    if type(version) is not int or version != 1:
+        raise ValueError("unsupported projection review schema version")
+    reviewed = {field: release_id(Release.model_validate(review[field]))
+                for field in ("target_release", "base_release") if field in review}
+    query = "SELECT id, game, version, scope, baseline FROM main.releases WHERE dataset=?"
+    row = db.execute(query + " AND id=?", (DATASET_ID, release_id(requested))).fetchone()
+    if row is None:
+        # A rehearsal can rename one known source. Version labels are opaque,
+        # so sorting them cannot select the right source from several releases.
+        if "target_release" in reviewed:
+            row = db.execute(query + " AND id=?", (DATASET_ID, reviewed["target_release"])).fetchone()
+            if row is None:
+                raise ValueError("review does not match overlay release")
+        else:
+            candidates = db.execute(query + " LIMIT 2", (DATASET_ID,)).fetchall()
+            if not candidates:
+                raise ValueError(f"dataset {DATASET_ID} release not found")
+            if len(candidates) > 1:
+                raise ValueError("ambiguous projection source release")
+            row = candidates[0]
+    if (row["game"] != requested.game
+            or release_id(Release(game=requested.game, dataset=DATASET_ID, release=row["version"])) != row["id"]):
+        raise ValueError("inconsistent overlay release identity")
+    for field, expected in (("target_release", row["id"]), ("base_release", row["baseline"])):
+        if field in reviewed and reviewed[field] != expected:
+            raise ValueError("review does not match overlay release")
+    return row
+
+
+def _required_overlay_members(db: sqlite3.Connection, release: sqlite3.Row) -> set[str] | None:
+    # Full staging stores can also have scope='overlay'. Only the sparse format
+    # records the members already admitted to the runtime snapshot.
+    if db.execute(
+        "SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='ov_std_binding'"
+    ).fetchone() is None:
+        return None
+    if db.execute(
+        "SELECT count(*) FROM temp.sqlite_schema WHERE name IN ('entities','names') AND type IN ('view','table')"
+    ).fetchone()[0] != 2:
+        raise ValueError("sparse standard store requires a mounted standard_db")
+    # TEMP views select one binding. Check it against the actual source release,
+    # which may legitimately differ from the requested rehearsal version.
+    bindings = db.execute(
+        "SELECT format_version, mode, dataset_id, release_id, release_version, base_release_id, "
+        "base_release_json, rules_version "
+        "FROM main.ov_std_binding LIMIT 2"
+    ).fetchall()
+    key = release["id"]
+    # Standard stores have their own v1 binding, independent of runtime overlay versions.
+    expected = (1, "standard", DATASET_ID, key, release["version"], release["baseline"])
+    if len(bindings) != 1 or release["scope"] != "overlay" or bindings[0][:6] != expected:
+        raise ValueError("inconsistent overlay release binding")
+    binding = bindings[0]
+    # v5 always writes both tables, even with no deltas. Its missing tables
+    # must not be interpreted as the older layout by a borrowed mount.
+    if binding["rules_version"].partition("|")[0] == "overlay-plan-b-v5-standard-remaps":
+        present = db.execute(
+            "SELECT count(*) FROM main.sqlite_schema WHERE type='table' "
+            "AND name IN ('ov_configurations_excluded_ids', 'ov_mechanics_patches')"
+        ).fetchone()[0]
+        if present != 2:
+            raise ValueError("incomplete overlay release patch tables")
+    baseline = Release.model_validate(load_review_json(binding["base_release_json"]))
+    if (baseline.dataset != "eldenring" or release_id(baseline) != release["baseline"] or db.execute(
+        "SELECT 1 FROM base.releases WHERE id=? AND game=? AND dataset=? AND version=?",
+        (release["baseline"], baseline.game, baseline.dataset, baseline.release),
+    ).fetchone() is None):
+        raise ValueError("missing or inconsistent baseline for overlay release")
+    required = set()
+    for owner, entity, mode, base_entity in db.execute(
+        "SELECT release, entity_id, storage_mode, base_entity_id FROM main.ov_members"
+    ):
+        if owner != key or (mode in ("inherited_full", "field_override") and base_entity != entity):
+            raise ValueError("inconsistent overlay release membership")
+        if mode != "tombstone":
+            required.add(entity)
+    return required
+
+
 def load_standard_snapshot(
     standard_store_path: Path | None,
     review_manifest: dict[str, Any],
@@ -196,37 +300,17 @@ def load_standard_snapshot(
     standard_db: sqlite3.Connection | None = None,
     stream_detail_records: bool = False,
 ) -> dict[str, Any]:
-    """Keep the default materialized snapshot. Streaming requires a caller-owned open connection."""
+    """Read full stores by path. Sparse views and streaming require a caller-owned open connection."""
     if stream_detail_records and standard_db is None:
         raise ValueError("streaming detail records requires an open standard_db")
     owner = Release(game="eldenring", dataset=DATASET_ID, release=release_version)
-    rel_key = release_id(owner)
 
     def _read_from(db: sqlite3.Connection) -> dict[str, Any]:
-        nonlocal rel_key
         db.row_factory = sqlite3.Row
-        rel_row = db.execute("SELECT id, baseline FROM releases WHERE id=?", (rel_key,)).fetchone()
-        if rel_row is None:
-            # Allow projecting from a store whose release version differs from target release_version (e.g. v2 rehearsal)
-            rel_row = db.execute(
-                "SELECT id, baseline FROM releases WHERE dataset=? ORDER BY version DESC LIMIT 1",
-                (DATASET_ID,),
-            ).fetchone()
-            if rel_row is None:
-                raise ValueError(f"dataset {DATASET_ID} release not found in {standard_store_path}")
-            rel_key = str(rel_row["id"])
+        rel_row = _projection_release(db, review_manifest, owner)
+        rel_key = str(rel_row["id"])
         base_rel_key = str(rel_row["baseline"]) if rel_row["baseline"] else None
-
-        bundles = _evidence_refs_by_bundle(db, rel_key)
-
-        # Base release names for cross-dataset diff cards (paired_name_zh / paired_name_en)
-        base_names: dict[str, dict[str, str]] = defaultdict(dict)
-        if base_rel_key:
-            for row in db.execute(
-                "SELECT entity, language, value FROM names WHERE release=? AND role='display'",
-                (base_rel_key,),
-            ):
-                base_names[str(row["entity"])][str(row["language"])] = str(row["value"])
+        required = _required_overlay_members(db, rel_row)
 
         # Names & aliases for THT entities
         display_zh: dict[str, str] = {}
@@ -240,6 +324,8 @@ def load_standard_snapshot(
             role = str(row["role"])
             lang = str(row["language"])
             val = str(row["value"])
+            if role == "display" and not val.strip():
+                continue
             if role == "display" and lang == "zh":
                 display_zh[eid] = val
             elif role == "display" and lang == "en":
@@ -248,11 +334,22 @@ def load_standard_snapshot(
                 aliases_by_entity[eid].append((role, val))
 
         # Reviewed inherited English names from resolved_fields / review manifest
-        review_entities: dict[str, dict[str, Any]] = review_manifest.get("entities") or {}
-        for eid, rmeta in review_entities.items():
+        raw_reviews = review_manifest.get("entities", {})
+        if not isinstance(raw_reviews, dict):
+            raise ValueError("invalid projection review entities")
+        review_entities: dict[str, dict[str, Any]] = {}
+        for eid, rmeta in raw_reviews.items():
+            if not isinstance(rmeta, dict):
+                raise ValueError("invalid entity review")
+            if not active_review(rmeta):
+                continue
+            review_entities[eid] = rmeta
             inh = rmeta.get("inherited_name_en")
-            if inh and eid not in display_en:
-                display_en[eid] = str(inh)
+            if (isinstance(inh, str) and inh.strip() and eid not in display_en
+                    and rmeta.get("mapping_status", "matched") == "matched"
+                    and rmeta.get("diff_status") != "added" and not rmeta.get("replacement_of")
+                    and "reused_id_review" not in (rmeta.get("compared_dimensions") or ())):
+                display_en[eid] = inh
         # Also honor resolved_fields in standard store if present
         for row in db.execute(
             "SELECT entity, value FROM resolved_fields WHERE release=? AND state='known' "
@@ -265,6 +362,19 @@ def load_standard_snapshot(
                 if isinstance(val, str) and val.strip():
                     display_en[eid] = val.strip()
 
+        # A missing join or lost display name must not silently shrink a rebuild.
+        # Comparison endpoints deliberately carry an address without a label.
+        if required:
+            for eid, kind, verification in db.execute(
+                "SELECT id, kind, verification FROM entities WHERE release=?", (rel_key,)
+            ):
+                if (kind == "tombstone" or (kind == "reference" and verification == "address_only")
+                        or display_zh.get(eid) or display_en.get(eid)):
+                    required.discard(eid)
+            if required:
+                raise ValueError(f"missing overlay entity or display name for {len(required)} member(s), first {min(required)}")
+
+        bundles = _evidence_refs_by_bundle(db, rel_key)
         # Entities (strictly exclude tombstones!)
         entities: list[dict[str, Any]] = []
         entity_map: dict[str, dict[str, Any]] = {}
@@ -278,6 +388,8 @@ def load_standard_snapshot(
             en = display_en.get(eid)
             if not zh and not en:
                 continue
+            if eid in entity_map:
+                raise ValueError("duplicate overlay entity ID")
             raw_refs = bundles.get(str(row["proof"])) or [{"source_id": f"tht:entity:{eid}"}]
             norm_refs = _dedup_refs([_normalize_runtime_source_ref(r, release_version) for r in raw_refs])
             ent = {
@@ -311,6 +423,8 @@ def load_standard_snapshot(
             (rel_key,),
         ):
             key = (str(row["entity"]), str(row["context"]))
+            if row["id"] in cfg_rows:
+                raise ValueError("duplicate overlay configuration ID")
             if key != previous and key[0] in entity_map:
                 cfg_rows[str(row["id"])] = row
             previous = key
@@ -322,7 +436,11 @@ def load_standard_snapshot(
         ):
             cfg_id = str(row["configuration"])
             if cfg_id in cfg_rows:
-                meas_by_cfg[cfg_id][str(row["category"])][str(row["attribute"])] = float(row["magnitude"])
+                attributes = meas_by_cfg[cfg_id][str(row["category"])]
+                attribute = str(row["attribute"])
+                if attribute in attributes:
+                    raise ValueError("duplicate overlay measurement")
+                attributes[attribute] = float(row["magnitude"])
 
         stats_rows: list[dict[str, Any]] = []
         for cfg_id, row in cfg_rows.items():
@@ -353,7 +471,7 @@ def load_standard_snapshot(
         del cfg_rows, meas_by_cfg
         # The overlay builder appends manual entities after projection. Keep the original membership.
         projected = entity_map.copy() if stream_detail_records else entity_map
-        records = _iter_detail_records(db, rel_key, release_version, projected, bundles)
+        records = _iter_detail_records(db, rel_key, release_version, projected, bundles, sparse=required is not None)
         detail_records = records if stream_detail_records else list(records)
 
         # Weapon skill relations: defaults + compatible_ashes -> ashes -> skill
@@ -433,11 +551,17 @@ def load_standard_snapshot(
 
         # Acquisitions: strictly filter out omnipotent_merchant (reserved for future Mod-mechanics feature)
         conds_by_route: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: {"requirements": [], "prerequisites": []})
+        previous_condition = None
+        repeated_conditions: set[str] = set()
         for row in db.execute(
             "SELECT route, kind, position, entity, quantity, currency, output_quantity, mapping_status, summary_zh, evidence_id, recipe_id, document_id "
             "FROM conditions WHERE release=? ORDER BY route, kind, position",
             (rel_key,),
         ):
+            slot = (row["route"], row["kind"], row["position"])
+            if slot == previous_condition:
+                repeated_conditions.add(str(row["route"]))
+            previous_condition = slot
             item: dict[str, Any] = {}
             for col in ("entity", "quantity", "currency", "output_quantity", "mapping_status", "summary_zh", "evidence_id", "recipe_id", "document_id"):
                 val = row[col]
@@ -458,12 +582,16 @@ def load_standard_snapshot(
             eid = str(row["entity"])
             if eid not in entity_map:
                 continue
-            # Reused IDs can still have unreachable vanilla map and shop rows.
+            # Withdrawing a positive review cannot restore stale vanilla routes
+            # for a reused ID.
             if (method != "author_guide"
-                    and "reused_id_review" in review_entities.get(eid, {}).get("compared_dimensions", [])):
+                    and "reused_id_review" in (raw_reviews.get(eid, {}).get("compared_dimensions") or ())):
                 continue
             provider = str(row["provider"]) if row["provider"] and str(row["provider"]) in entity_map else None
             rid = str(row["id"])
+            # A filtered route never contributes conditions to the projection.
+            if rid in repeated_conditions or (acquisitions and acquisitions[-1]["acquisition_id"] == rid):
+                raise ValueError("duplicate overlay route or condition")
             c = conds_by_route.get(rid, {"requirements": [], "prerequisites": []})
             raw_refs = bundles.get(str(row["proof"])) or [{"source_id": f"tht:route:{rid}"}]
             norm_refs = [_normalize_runtime_source_ref(r, release_version) for r in raw_refs]
@@ -501,6 +629,8 @@ def load_standard_snapshot(
             if prod not in entity_map:
                 continue
             rec_id = str(row["id"])
+            if rec_id in valid_recipe_ids:
+                raise ValueError("duplicate overlay recipe ID")
             unlock_flag = row["unlock_flag"]
             unlock_item = str(row["unlock_item"]) if row["unlock_item"] and str(row["unlock_item"]) in entity_map else None
             if unlock_flag is None:
@@ -541,6 +671,9 @@ def load_standard_snapshot(
             mat = str(row["material"])
             if rec_id not in valid_recipe_ids or mat not in entity_map:
                 continue
+            if (recipe_ingredients and recipe_ingredients[-1]["recipe_id"] == rec_id
+                    and recipe_ingredients[-1]["source_entity_id"] == mat):
+                raise ValueError("duplicate overlay ingredient")
             ing_pos[rec_id] += 1
             rec = recipe_by_id[rec_id]
             raw_refs = bundles.get(str(row["proof"])) or [{"source_id": f"tht:ingredient:{rec_id}:{mat}"}]
@@ -660,6 +793,24 @@ def load_standard_snapshot(
                 }
             )
 
+        # A sparse mount's TEMP names view contains only the target release.
+        # Read original labels solely for declared comparison endpoints, after
+        # the target entities have independently passed their display gate.
+        base_names: dict[str, dict[str, str]] = defaultdict(dict)
+        paired_ids = {
+            str(meta["original_entity_id"]) for eid, meta in review_entities.items()
+            if eid in entity_map and meta.get("original_entity_id")
+            and str(meta.get("diff_status") or "") in _VALID_DIFF_STATUSES
+        }
+        if base_rel_key and paired_ids:
+            names = "base.names" if required is not None else "names"
+            for eid, language, value in db.execute(
+                f"SELECT entity, language, value FROM {names} WHERE release=? AND role='display' "
+                "AND entity IN (SELECT value FROM json_each(?))",
+                (base_rel_key, json.dumps(sorted(paired_ids))),
+            ):
+                base_names[eid][language] = value
+
         # Dataset diff enrichments from Stage-3 reviewed manifest.
         # Keep primary entities plus all goods-appearance replacement members so old-ID detail
         # links always preserve their own verified diff mapping (catalog mod_diff facets filter
@@ -758,7 +909,11 @@ def load_standard_snapshot(
         }
 
     if standard_db is not None:
-        return _read_from(standard_db)
+        previous = standard_db.row_factory
+        try:
+            return _read_from(standard_db)
+        finally:
+            standard_db.row_factory = previous
     if standard_store_path is None:
         raise ValueError("either standard_store_path or standard_db must be provided")
     with closing(sqlite3.connect(standard_store_path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
@@ -770,7 +925,7 @@ def project_tutorial_claims(
 ) -> str:
     """Resolve reviewed claims against this snapshot only. Never guess ambiguous names."""
     manifest_path = path.with_name("manifest.json")
-    manifest = json.loads(manifest_path.read_bytes())
+    manifest = load_review_json(manifest_path.read_bytes())
     if (manifest["dataset_id"], manifest["release"]) != (dataset_id, release):
         return ""
     digest = manifest["manual_source_digest"]
@@ -780,7 +935,9 @@ def project_tutorial_claims(
         if entity.get("identity_primary") and entity.get("name_zh"):
             by_name[entity["name_zh"]].append(eid)
 
-    for claim in load_tutorial_claims(path):
+    raw = path.read_bytes()
+    resolved = []
+    for claim in parse_tutorial_claims(raw):
         if (claim.dataset, claim.release, claim.mode, claim.review_status) != (
             dataset_id, release, "standard", "approved",
         ):
@@ -794,6 +951,12 @@ def project_tutorial_claims(
             eid = by_name[eid][0]
         if eid not in entities:
             raise ValueError(f"unresolved tutorial subject for {claim.claim_id}")
+        if claim.predicate != "diff_corroboration" and claim.locale != "zh-CN":
+            raise ValueError(f"unsupported tutorial language for {claim.claim_id}")
+        resolved.append((claim, eid))
+
+    # Do not leave half a batch of descriptions, routes or proofs on failure.
+    for claim, eid in resolved:
         ref = _normalize_runtime_source_ref({
             "source_id": "tht:author_manual", "path": "local://the-hollow-throne/manual",
             "revision": digest, "record_ids": [claim.claim_id, claim.page_or_table],
@@ -803,8 +966,6 @@ def project_tutorial_claims(
         if claim.predicate == "diff_corroboration":
             # Corroboration qualifies evidence, it does not by itself establish a gameplay delta.
             continue
-        if claim.locale != "zh-CN":
-            raise ValueError(f"unsupported tutorial language for {claim.claim_id}")
         summary = f"作者说明 · {claim.page_or_table}  {claim.value}"
         entity["description"] = "\n".join(filter(None, [entity.get("description"), summary]))
         if claim.predicate in {"acquisition_route", "acquisition_and_behavior"}:
@@ -817,7 +978,7 @@ def project_tutorial_claims(
                 "source_tags": ["author_guide"], "verification_status": "verified_source_record_identity",
                 "source_refs": [ref],
             })
-    return _sha256_file(path)
+    return sha256(raw).hexdigest()
 
 
 def inject_mechanics_into_snapshot(
@@ -832,12 +993,15 @@ def inject_mechanics_into_snapshot(
     mechanics_count = 0
     mechanic_search_texts: dict[str, str] = {}
     if mechanics_declarations_path is not None and mechanics_declarations_path.is_file():
-        mechanics_sha = _sha256_file(mechanics_declarations_path)
+        raw = mechanics_declarations_path.read_bytes()
+        mechanics_sha = sha256(raw).hexdigest()
+        declarations = parse_mechanic_declarations(raw)
+        del raw
         claims_path = mechanics_declarations_path.with_name("tutorial-claims.jsonl")
         if claims_path.is_file():
             claims_sha = project_tutorial_claims(snapshot, claims_path, dataset_id, release_version)
             mechanics_sha = sha256((mechanics_sha + claims_sha).encode()).hexdigest()
-        for decl in load_mechanic_declarations(mechanics_declarations_path):
+        for decl in declarations:
             if (decl.dataset_id != dataset_id or decl.release != release_version
                     or decl.status != "published" or decl.mode != "standard"):
                 continue

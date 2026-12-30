@@ -33,9 +33,9 @@ from elden_rag.ingest.tht_adapter import (
     WEAPON_SKILL_COMPATIBILITY,
     _is_placeholder,
     _norm_name,
+    _read_tht_display_texts,
     _read_tht_texts,
     read_tht_scaling_thresholds,
-    read_tht_weapon_effects,
 )
 from elden_rag.ingest.tht_audit import DATASET_ID
 from elden_rag.ingest.tht_reviewed_names import reviewed_catalog_names
@@ -668,7 +668,6 @@ def compare_tht_against_vanilla(
         "BuddyParam",
         "NpcParam",
         "NpcThinkParam",
-        "MenuValueTableParam",
         "BonfireWarpParam",
         "ShopLineupParam",
         "ItemLotParam_map",
@@ -676,17 +675,16 @@ def compare_tht_against_vanilla(
     v_tables = {name: _load_param_optional(vanilla_param_dir, name) for name in table_names}
     m_tables = {name: _load_param_optional(mod_param_dir, name) for name in table_names}
 
-    v_zh, _ = _read_tht_texts(vanilla_zh_dir, vanilla_zh_dir)
+    v_zh, _, v_weapon_effects, v_menu = _read_tht_display_texts(vanilla_zh_dir, vanilla_zh_dir)
     v_en, _ = _read_tht_texts(vanilla_en_dir, vanilla_en_dir)
-    m_zh, _ = _read_tht_texts(mod_decoded_root / "msg/zhocn", mod_decoded_root)
-    v_weapon_effects = read_tht_weapon_effects(vanilla_zh_dir)
-    m_weapon_effects = read_tht_weapon_effects(mod_decoded_root / "msg/zhocn")
+    m_zh, _, m_weapon_effects, m_menu = _read_tht_display_texts(mod_decoded_root / "msg/zhocn", mod_decoded_root)
 
     # Identify global / category-level impacts so shared behavior categories or scaling tables
     # are separated into global_impacts instead of inflating individual weapons as modified.
     global_impacts: list[dict[str, Any]] = []
-    v_scaling_tiers = read_tht_scaling_thresholds(vanilla_param_dir, vanilla_zh_dir)
-    m_scaling_tiers = read_tht_scaling_thresholds(mod_param_dir, mod_decoded_root / "msg/zhocn")
+    v_scaling_tiers = read_tht_scaling_thresholds(vanilla_param_dir, menu_texts=v_menu)
+    m_scaling_tiers = read_tht_scaling_thresholds(mod_param_dir, menu_texts=m_menu)
+    del v_menu, m_menu
     if v_scaling_tiers and m_scaling_tiers:
         v_sig = [(r["row_id"], r["min_value"], r["text_id"]) for r in v_scaling_tiers]
         m_sig = [(r["row_id"], r["min_value"], r["text_id"]) for r in m_scaling_tiers]

@@ -7,11 +7,11 @@ from elden_rag.retrieval.base import normalize_query
 from elden_rag.retrieval.route_frames import ACQUISITION, DIRECTIONS, METHOD, off_topic, unsupported_prerequisite
 
 
-_OBTAIN = (
+OBTAIN_FRAME = (
     r"(?:应该?|要)?(?:(?:去|在|到|从)?(?:哪[里儿]?|何处|什么地方|什么地点)|怎么|怎样|如何)"
     r"(?:才能|可以|能够?|可)?(?:拿到|获得|获取|取得|入手|找到|寻找)"
 )
-OBTAIN_QUESTION = re.compile(rf"^(?:{_OBTAIN}),?|,?(?:{_OBTAIN})$")
+OBTAIN_QUESTION = re.compile(rf"^(?:{OBTAIN_FRAME}),?|,?(?:{OBTAIN_FRAME})$")
 _SHORT_QUESTION = re.compile(
     r",?(?:在(?:哪[里儿]?|何处)拿?|(?:怎么|如何|怎样)(?:拿|得到)|的?(?:获取|获得)(?:位置|地点|方式|方法))$"
 )
@@ -24,6 +24,14 @@ _EFFECT_CONTEXT = re.compile(
     r"(?:提升|提高|增加|增强|强化|加快|延长|减少|减轻|降低|缩短|抵抗|免疫|防止)"
     r"[^的,]{2,}(?:的|,)[^在从,]{3,}"
 )
+
+
+def unverified_name(query: str) -> bool:
+    """An explicit hypothetical or missing name is not a description of a different item."""
+    return bool(re.fullmatch(
+        r"(?:请问|搜索|查找|查询)?\s*(?:不存在|虚构|杜撰|编造|找不到|未收录|没有收录)的\s*\S.+",
+        normalize_query(query).strip(),
+    ))
 
 
 def effect_with_context(subject: str) -> bool:

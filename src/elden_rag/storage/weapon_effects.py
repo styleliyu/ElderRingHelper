@@ -1,7 +1,6 @@
 """Local weapon flags bound to the selected vanilla matrix coordinate."""
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 import json
 from pathlib import Path
@@ -9,19 +8,17 @@ import re
 import sqlite3
 import stat
 from threading import Lock
-from typing import Any
 from weakref import ref
 from xml.etree import ElementTree as ET
 
-from elden_rag.domain.detail_mechanics import EQUIPMENT_PROJECTION_VERSION
 from elden_rag.storage import weapon_ashes, weapon_correction, weapon_spell_power
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
-from elden_rag.storage.equipment_sources import iter_equipment_source_rows
 from elden_rag.storage.map_points import _file
-from elden_rag.storage.map_routes import _local_record
 from elden_rag.storage.overlay import canonical_json, file_identity, sha256_text
-from elden_rag.storage.scaling_rows import UpgradeSeries
-from elden_rag.storage.weapon_matrix import AFFINITIES, _parameters, read_matrix_sources, vanilla_matrix_version
+from elden_rag.storage.weapon_matrix import (
+    AFFINITIES, MatrixPoint, MatrixSources, iter_weapon_bases, read_matrix_sources,
+    matches_weapon_parameter, vanilla_matrix_version,
+)
 
 
 _VERSION = "1.17.1"
@@ -62,6 +59,7 @@ class WeaponEffectPoint:
     right_hand: bool
     same_motion: bool = False
     affinity: str = "standard"
+    upgrade_level: int = field(kw_only=True)
     # Keep the originally checked coordinate so an edited copy cannot reuse its approval.
     _ash_proof: tuple = field(default=(), repr=False, compare=False)
     attack_scaling: weapon_correction.AttackScaling | None = field(default=None, repr=False, compare=False)
@@ -69,18 +67,46 @@ class WeaponEffectPoint:
     two_hand_eligible: bool = False
     spell_scaling: weapon_correction.SpellScaling | None = field(default=None, repr=False, compare=False)
 
+    @staticmethod
+    def bound_parameter(
+        rows: _Rows, member: str, affinity: str, level: int, sources: tuple[tuple[str, str, str], ...],
+    ) -> str | None:
+        """Bind a selected point or an ash slot peer to the exact parameter and reinforcement."""
+        if any(table not in _REVISIONS or revision != _REVISIONS[table] for table, _, revision in sources):
+            return None
+        parameters = [key for table, key, _ in sources if table == "EquipParamWeapon"]
+        rates = [key for table, key, _ in sources if table == "ReinforceParamWeapon"]
+        if len(parameters) != 1 or len(rates) != 1 or not matches_weapon_parameter(member, affinity, parameters[0]):
+            return None
+        key = parameters[0]
+        row = rows.get(key)
+        return key if row is not None and rates[0] == str(row["reinforceTypeId"] + level) else None
+
+    def matches(self, member: str, affinity: str, level: int, revision: str) -> bool:
+        # The same EquipParamWeapon row can cover all 26 levels. Its ID
+        # cannot by itself bind the selected reinforcement or scaling.
+        return (type(level) is int and 0 <= level <= 25 and type(self.upgrade_level) is int
+                and self.upgrade_level == level and self.affinity == affinity and self.member_id == member
+                and self.revision == revision and matches_weapon_parameter(member, affinity, self.parameter_id))
+
 
 def _mount(repo: DetailReadOnlyRepository) -> tuple:
-    return ref(repo), repo.verified_database_identity, repo._ro_conn().total_changes
+    db = repo._ro_conn()
+    # Another connection can change the WAL without touching the main file
+    # or this connection's total_changes. Keep both versions in every cache key.
+    return (
+        ref(repo), repo.verified_database_identity, id(db), db.total_changes, db.in_transaction,
+        db.execute("PRAGMA data_version").fetchone()[0], repo.manifest.get("manifest_sha256"),
+        tuple(sorted(_REVISIONS.items())),
+    )
 
 
 def _approved(repo: DetailReadOnlyRepository) -> bool:
     manifest = repo.manifest
     baseline = manifest["rag_baseline"]
-    if (repo._closed or vanilla_matrix_version(repo) != _VERSION or manifest.get("overlay_base") is not None
+    if (repo._closed or vanilla_matrix_version(repo) != _VERSION
             or (repo.build_id, manifest["database_sha256"]) != _DETAIL
             or (baseline["build_id"], baseline["database_sha256"]) != _RAG
-            or not all(_local_record(row) for row in (manifest, manifest["options"], baseline))
             or repo.verified_database_identity is None
             or repo.verified_database_identity != file_identity(repo.database_path)):
         return False
@@ -93,6 +119,16 @@ def _approved(repo: DetailReadOnlyRepository) -> bool:
         return False
     source = dict(records[0])
     return source.pop("source_key") == _SOURCE_KEY == sha256_text(canonical_json(source))
+
+
+def weapon_source_stamp(repo: DetailReadOnlyRepository) -> tuple:
+    """Bind a shared numeric projection to this approved, read-only connection."""
+    if not _approved(repo):
+        raise RuntimeError("unapproved weapon source")
+    db = repo._ro_conn()
+    if db.in_transaction or db.execute("PRAGMA query_only").fetchone()[0] != 1:
+        raise RuntimeError("unstable weapon source")
+    return repo.build_id, repo.manifest["database_sha256"], _mount(repo)
 
 
 def _identity(path: Path) -> tuple[int, ...]:
@@ -154,21 +190,16 @@ def _index(manifest: Path, weapons: Path) -> _Rows:
 
 def _valid_members(members: tuple[str, ...]) -> bool:
     return bool(members and isinstance(members, tuple) and len(set(members)) == len(members)
-                and all(re.fullmatch(r"er:weapon:[0-9]{1,10}", member) for member in members))
+                and all(re.fullmatch(r"er:weapon:[1-9][0-9]{0,9}", member) for member in members))
 
 
 def _point(
     rows: _Rows, member: str, affinity: str, level: int, sources: tuple[tuple[str, str, str], ...],
 ) -> WeaponEffectPoint | None:
-    if any(table not in _REVISIONS or revision != _REVISIONS[table] for table, _, revision in sources):
+    key = WeaponEffectPoint.bound_parameter(rows, member, affinity, level, sources)
+    if key is None:
         return None
-    parameters = [key for table, key, _ in sources if table == "EquipParamWeapon"]
-    levels = [key for table, key, _ in sources if table == "ReinforceParamWeapon"]
-    if len(parameters) != 1 or len(levels) != 1:
-        return None
-    row = rows.get(parameters[0])
-    if row is None or levels[0] != str(row["reinforceTypeId"] + level):
-        return None
+    row = rows[key]
     base = rows.get(member.removeprefix("er:weapon:"), {})
     two_hand = bool(
         row.get("wepType") in weapon_correction.TWO_HAND_MELEE and row.get("wepType") == base.get("wepType")
@@ -177,11 +208,11 @@ def _point(
         and not (row["isDualBlade"] or row["enableMagic"] or row["enableMiracle"])
     )
     return WeaponEffectPoint(
-        member_id=member, parameter_id=parameters[0], revision=_REVISIONS["EquipParamWeapon"],
+        member_id=member, parameter_id=key, revision=_REVISIONS["EquipParamWeapon"],
         enhance=bool(row["isEnhance"]), paired=bool(row["isDualBlade"]),
         two_hand=bool(row["bothHandEquipable"]), sorcery=bool(row["enableMagic"]),
         incantation=bool(row["enableMiracle"]), skill_id=row["swordArtsParamId"],
-        right_hand=bool(row["rightHandEquipable"]), affinity=affinity,
+        right_hand=bool(row["rightHandEquipable"]), affinity=affinity, upgrade_level=level,
         two_hand_eligible=two_hand,
         same_motion=all(name in row and row[name] == base.get(name) for name in (*_MOTION, "isDualBlade")),
     )
@@ -190,53 +221,18 @@ def _point(
 def _enchantable(
     repository: DetailReadOnlyRepository, members: tuple[str, ...], rows: _Rows,
 ) -> tuple[WeaponEffectPoint, ...] | None:
-    def needs_validation(row: Mapping[str, Any]) -> bool:
-        # Never admit evidence through this shortcut. A higher level with the
-        # pinned parameter pair cannot contradict a verified +0 on that track.
-        level = row["upgrade_level"]
-        refs = row.get("source_refs")
-        if not level or not isinstance(refs, list) or len(refs) < 2:
-            return True
-        weapon, reinforcement = refs[0], refs[1]
-        if (not isinstance(weapon, dict) or not isinstance(reinforcement, dict)
-                or weapon.get("table") != "EquipParamWeapon" or reinforcement.get("table") != "ReinforceParamWeapon"
-                or weapon.get("revision") != _REVISIONS["EquipParamWeapon"]
-                or reinforcement.get("revision") != _REVISIONS["ReinforceParamWeapon"]):
-            return True
-        parameter = rows.get(weapon.get("record_id"))
-        return parameter is None or reinforcement.get("record_id") != str(parameter["reinforceTypeId"] + level)
-
-    tracks: dict[tuple[str, str], UpgradeSeries] = {}
-    points: dict[tuple[str, str], WeaponEffectPoint] = {}
-    for (member, _, affinity, level), _, refs in iter_equipment_source_rows(
-        repository, members, ("shared",), required_schema=EQUIPMENT_PROJECTION_VERSION,
-        weapon_only=True, row_filter=needs_validation,
-    ):
-        if affinity not in AFFINITIES or level is None or level > 25:
-            continue
-        key = member, affinity
-        if key not in tracks:
-            tracks[key] = UpgradeSeries()
-        if level and not refs:
-            continue
-        ids = _parameters(member, affinity, refs)
-        if ids is None:
-            if level == 0:
-                return None
-            continue
-        tracks[key].add(level, refs, ids)
-        if level == 0:
-            sources = tuple((r["table"], r["record_id"], r["revision"]) for r in refs)
-            point = _point(rows, member, affinity, level, sources)
-            if point is None:
-                return None
-            points[key] = point
-
-    if (points.keys() != tracks.keys() or any(not track.valid for track in tracks.values())
-            or {owner for owner, _ in points} != set(members)):
+    covered = set()
+    points = []
+    for base in iter_weapon_bases(repository, members, _REVISIONS):
+        point = _point(rows, base.member_id, base.affinity, 0, base.sources)
+        if point is None:
+            return None
+        covered.add(base.member_id)
+        if point.enhance:
+            points.append(point)
+    if covered != set(members):
         return None
-    ordered = sorted(points, key=lambda k: (k[0], AFFINITIES.index(k[1])))
-    return tuple(points[key] for key in ordered if points[key].enhance)
+    return tuple(sorted(points, key=lambda item: (item.member_id, AFFINITIES.index(item.affinity))))
 
 
 class WeaponEffectReader:
@@ -303,14 +299,25 @@ class WeaponEffectReader:
                 return None
             mount = _mount(repository)
             files, rows = self._table()
-            if point._ash_proof != (mount, files, point) or point.revision != self.weapon_revision:
+            if (point._ash_proof != (mount, files, point)
+                    or not point.matches(point.member_id, point.affinity, point.upgrade_level, self.weapon_revision)):
                 return None
+            transient = repository._ro_conn().in_transaction
+            if transient:
+                # ROLLBACK TO may have removed a sibling without changing the connection counters.
+                shield = getattr(self, "read_shield", None)
+                if shield is not None:
+                    current = shield(repository, point.member_id, point.affinity, point.upgrade_level)
+                else:
+                    current = self.read(repository, (point.member_id,), affinity=point.affinity, level=point.upgrade_level)
+                if current is None or current._ash_proof != point._ash_proof:
+                    return None
             gem_identity = files[0], _identity(self._gem_file)
             with self._lock:
                 if mount != self._edges_mount:
                     if not weapon_ashes.verified_edges(repository) or _mount(repository) != mount:
                         return None
-                    self._edges_mount = mount
+                    self._edges_mount = None if transient else mount
                 if gem_identity != self._gem_identity:
                     gems = weapon_ashes.read_ashes(self._files[0], _MANIFEST_SHA, self._gem_file)
                     if gem_identity != (_identity(self._files[0]), _identity(self._gem_file)):
@@ -337,64 +344,93 @@ class WeaponEffectReader:
                     self._reverse = None
                     return None
                 files, rows = self._table()
-                db = repository._ro_conn()
-                changes = db.total_changes
-                snapshot = ref(repository), repository.verified_database_identity, changes, files, members
+                mount = _mount(repository)
+                snapshot = mount, files, members
                 if self._reverse is not None and self._reverse[0] == snapshot:
-                    return self._reverse[1]
-                if not _valid_members(members):
-                    return None
-                points = _enchantable(repository, members, rows)
-                if (points is None or not _approved(repository) or db.total_changes != changes
+                    points = self._reverse[1]
+                else:
+                    self._reverse = None
+                    if not _valid_members(members):
+                        return None
+                    points = _enchantable(repository, members, rows)
+                # A hit also spans the parameter lookup and can outlive its permission.
+                if (points is None or not _approved(repository) or _mount(repository) != mount
                         or files != tuple(_identity(path) for path in self._files)):
+                    self._reverse = None
                     return None
-                self._reverse = snapshot, points
+                self._reverse = None if repository._ro_conn().in_transaction else (snapshot, points)
                 return points
             except _INVALID:
                 self._reverse = None
                 return None
 
-    def read(
-        self, repository: DetailReadOnlyRepository, members: tuple[str, ...], *, affinity: str, level: int,
-    ) -> WeaponEffectPoint | None:
+    def read_level(
+        self, repository: DetailReadOnlyRepository, members: tuple[str, ...], *, level: int,
+        affinity: str | None = None,
+    ) -> tuple[MatrixSources, dict[str, WeaponEffectPoint]] | None:
+        """Bind the matrix and its effects to one read, including each affinity's own +0."""
         try:
-            if (not _valid_members(members) or affinity not in AFFINITIES
+            if (not _valid_members(members) or (affinity is not None and affinity not in AFFINITIES)
                     or type(level) is not int or not 0 <= level <= 25 or not _approved(repository)):
                 return None
             mount = _mount(repository)
             matrix = read_matrix_sources(repository, members)
             if matrix is None or matrix.game_version != _VERSION:
                 return None
-            points = [p for p in matrix.points if p.affinity == affinity and p.level == level]
-            if len(points) != 1:
-                return None
-            point = points[0]
-            if point.state != "recorded" or point.member_id not in members:
-                return None
+            selected = [p for p in matrix.points if p.level == level and p.state == "recorded"
+                        and p.member_id in members and (affinity is None or p.affinity == affinity)]
+            if not selected:
+                return (matrix, {}) if _mount(repository) == mount and _approved(repository) else None
             files, rows = self._table()
-            result = _point(rows, point.member_id, affinity, level, point.sources)
-            if result is None:
-                return None
-            if weapon_ashes.stable_slot(result, matrix, level, rows):
-                result = replace(result, _ash_proof=(mount, files, result))
             try:
-                weapon = rows[result.parameter_id]
-                baseline = None
-                if weapon.get("attackElementCorrectId") in weapon_correction.OVERRIDE_RULES:
-                    matches = [p for p in matrix.points if p.affinity == affinity and p.level == 0]
-                    if len(matches) == 1 and matches[0].state == "recorded" and matches[0].member_id == point.member_id:
-                        original = _point(rows, point.member_id, affinity, 0, matches[0].sources)
-                        if original and original.parameter_id == result.parameter_id:
-                            baseline = matches[0]
-                attack, status, casting = weapon_correction.read_scaling(
-                    self._root, self._files[0], _MANIFEST_SHA, weapon, point, baseline=baseline,
-                )
+                tables = weapon_correction.read_correction_tables(self._root, self._files[0], _MANIFEST_SHA)
             except (*_INVALID, OverflowError):
-                # A missing optional graph must not suppress the verified weapon flags.
-                attack = status = casting = None
+                tables = None
+            bases = {(p.member_id, p.affinity): p for p in matrix.points if p.level == 0 and p.state == "recorded"}
+            results = {}
+            slots: dict[str, bool] = {}
+            for point in selected:
+                result = _point(rows, point.member_id, point.affinity, level, point.sources)
+                if result is None:
+                    continue
+                # The proof covers every affinity of one member at this level.
+                if point.member_id not in slots:
+                    slots[point.member_id] = weapon_ashes.stable_slot(result, matrix, level, rows)
+                if slots[point.member_id]:
+                    result = replace(result, _ash_proof=(mount, files, result))
+                base = bases.get((point.member_id, point.affinity))
+                if tables is not None:
+                    result = _with_scaling(result, point, base, rows, tables)
+                results[point.affinity] = result
             if (_mount(repository) != mount or not _approved(repository)
                     or files != tuple(_identity(path) for path in self._files)):
                 return None
-            return replace(result, attack_scaling=attack, status_scaling=status, spell_scaling=casting)
+            return matrix, results
         except _INVALID:
             return None
+
+    def read(
+        self, repository: DetailReadOnlyRepository, members: tuple[str, ...], *, affinity: str, level: int,
+    ) -> WeaponEffectPoint | None:
+        if affinity not in AFFINITIES:
+            return None
+        group = self.read_level(repository, members, level=level, affinity=affinity)
+        return group[1].get(affinity) if group is not None else None
+
+
+def _with_scaling(
+    result: WeaponEffectPoint, point: MatrixPoint, base: MatrixPoint | None, rows: _Rows,
+    tables: weapon_correction.CorrectionTables,
+) -> WeaponEffectPoint:
+    try:
+        weapon = rows[result.parameter_id]
+        baseline = None
+        if base is not None and weapon.get("attackElementCorrectId") in weapon_correction.OVERRIDE_RULES:
+            original = _point(rows, point.member_id, point.affinity, 0, base.sources)
+            if original and original.parameter_id == result.parameter_id:
+                baseline = base
+        attack, status, casting = weapon_correction.read_scaling(tables, weapon, point, baseline=baseline)
+        return replace(result, attack_scaling=attack, status_scaling=status, spell_scaling=casting)
+    except (*_INVALID, OverflowError):
+        # A missing optional graph must not suppress the verified weapon flags.
+        return result

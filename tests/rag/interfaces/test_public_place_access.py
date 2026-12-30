@@ -175,7 +175,7 @@ def test_public_multi_dataset_suggestions_filter_before_limit_and_after_catalog_
 
     def book(key, name):
         app = dataset(key, [_row("same", name, "Test Spire", kind="location"), _row("other", "公示物品")],
-                      anchors={"same": [ALIAS], "other": [ALIAS + " blade"]})
+                      anchors={"same": [ALIAS], "other": [ALIAS + " blade"]}, public_only=False)
         app.state.catalog_service.article_disambiguation["same"] = HINTS
         return app
 
@@ -207,7 +207,8 @@ def test_public_multi_dataset_suggestions_filter_before_limit_and_after_catalog_
 
 def test_delayed_or_replaced_anchors_never_expand_public_place_names(dataset, monkeypatch):
     monkeypatch.delenv("ELDEN_RAG_PUBLIC_BASE_URL", raising=False)
-    app = dataset("eldenring", [_row("spot", "星港", "Star Port", kind="location")], anchors={"spot": [ALIAS]})
+    app = dataset("eldenring", [_row("spot", "星港", "Star Port", kind="location")],
+                  anchors={"spot": [ALIAS]}, public_only=False)
     service = app.state.search_service
     loaded = service.retrievers
     service.retrievers = {}

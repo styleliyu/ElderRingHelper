@@ -2,11 +2,44 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from threading import Lock
+from typing import TYPE_CHECKING
 
 from elden_rag.retrieval.icon_names import IconNames as IconNames, NameMatch as NameMatch
 from elden_rag.retrieval.visual_language import appearance_prompt
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+
+
+def matrix_scores(matrix: ndarray, vector: ndarray) -> list[float]:
+    """Bound the temporary FP32 conversion of a memory-mapped FP16 catalogue."""
+    scores: list[float] = []
+    start = 0
+    while start < len(matrix):
+        # A one-row tail uses a different dot-product reduction in NumPy.
+        # Keep the split aligned and leave enough rows for matrix-vector scoring.
+        stop = start + (240 if len(matrix) - start == 257 else 256)
+        scores.extend((matrix[start:stop] @ vector).tolist())
+        start = stop
+    return scores
+
+
+class VisualWorkLock:
+    """Limit waits for a busy CPU channel to the visual client's 30-second timeout."""
+
+    def __init__(self, timeout: float = 30.0) -> None:
+        self._lock = Lock()
+        self._timeout = timeout
+
+    def __enter__(self) -> None:
+        if not self._lock.acquire(timeout=self._timeout):
+            raise TimeoutError("visual search queue timed out")
+
+    def __exit__(self, *_: object) -> None:
+        self._lock.release()
 
 
 class VisualEncoder:
@@ -18,20 +51,34 @@ class VisualEncoder:
         options = ort.SessionOptions()
         options.intra_op_num_threads = options.inter_op_num_threads = 1
         self._session = ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
-        self._lock = Lock()
+        self._lock = VisualWorkLock()
 
-    def scores(self, query: str, matrix) -> list[float]:
+    def scores(
+        self, query: str, matrix: ndarray, check_current: Callable[[], object] | None = None,
+    ) -> list[float]:
         import numpy as np
 
-        ids = self._tokens.encode(appearance_prompt(query).lower()).ids
-        if len(ids) != 64:
-            raise ValueError("unexpected visual tokenizer length")
-        inputs = {"ids": np.asarray([ids], dtype=np.int64)}
-        with self._lock:
-            vector = self._session.run(None, inputs)[0][0]
-            if vector.shape != (768,) or not np.isfinite(vector).all():
-                raise ValueError("invalid visual embedding")
-            return (matrix @ vector).tolist()
+        try:
+            ids = self._tokens.encode(appearance_prompt(query).lower()).ids
+            if len(ids) != 64:
+                raise ValueError("unexpected visual tokenizer length")
+            inputs = {"ids": np.asarray([ids], dtype=np.int64)}
+            with self._lock:
+                if check_current is not None:
+                    check_current()
+                outputs = self._session.run(None, inputs)
+                if check_current is not None:
+                    check_current()
+                # Exactly one text embedding belongs to this one request. A broken
+                # tower must not turn into a successful name-only response.
+                batch = outputs[0] if outputs else None
+                if (not isinstance(batch, np.ndarray) or batch.shape != (1, 768)
+                        or batch.dtype.kind != "f" or not np.isfinite(batch).all() or not batch.any()):
+                    raise ValueError("invalid visual embedding")
+                return matrix_scores(matrix, batch[0])
+        finally:
+            # An exception retained by a cancelled caller must not own the session or map.
+            del self, matrix
 
 
 def rank_icons(

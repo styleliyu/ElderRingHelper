@@ -40,6 +40,11 @@ def _amount(token: str) -> int:
 def parse_price(match: re.Match[str], *, merchant: bool) -> dict[str, Any] | None:
     op = (match["op"] or "").casefold()
     suffix = (match["suffix"] or "").casefold().strip()
+    if not match["label"] and re.search(
+        r"(?:重量|力量|力气|灵巧|敏捷|智力|信仰|感应|专注值|精力|积累|等级|强化|weight|strength|dexterity|level)"
+        r"(?:需求|要求|门槛|消耗)?\s*(?:为|是|[:：])?\s*$", match.string[:match.start()], re.I,
+    ):
+        raise ValueError("属性数值不能使用卢恩，请为价格单独写明售价。")
     if re.search(r"[-+\d.]$|\d,$", match.string[:match.start()].rstrip()):
         raise ValueError("请用非负整数指定卢恩价格。")
     if not (merchant or match["label"] or op or suffix or match["upper"]):

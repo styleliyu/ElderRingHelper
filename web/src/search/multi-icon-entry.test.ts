@@ -43,7 +43,7 @@ function fixture(owner = guide) {
     items: [{ entity_id: detail.entry.entity_id, entity_type: "weapon", image: detail.image }],
   };
   const cards = (id: string): VisualResponse => ({
-    dataset_id: id, build_id: "catalog-one", cards: [{
+    dataset_id: id, build_id: id === owner ? detail.build_id : "catalog-one", cards: [{
       thumbnail: image(id, "10002").thumbnail.url, match: "strong",
       entries: [{ id: identity(id) + "-2", name: "测试物品", type: "weapon" }],
     }],
@@ -157,6 +157,64 @@ describe("finding similar icons from an open entry", () => {
     f.dialog().querySelector<HTMLButtonElement>(".multi-icon-heading button")!.click();
     expect(f.dialog()).toBeNull();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it.each(["entity", "reference", "rgb"])("rejects stale %s matches and empty replies only in the source book", async method => {
+    for (const empty of [true, false]) {
+      const f = fixture();
+      const origin = f.options.choices[0]!;
+      if (method === "reference") origin.capabilities = { indexed_icon_sources: [guide] };
+      if (method === "rgb") origin.capabilities = { icon_search: true };
+      const old = f.cards(guide);
+      old.build_id = f.detail.build_id + "-old";
+      if (empty) old.cards = [];
+      f.reply.mockResolvedValueOnce(f.summary).mockResolvedValueOnce(old);
+      f.mount().trigger.click();
+      await vi.waitFor(() => expect(f.group(overlay)?.dataset.status).toBe("ready"));
+      expect(f.group(guide).dataset.status).toBe("failed");
+      expect(f.group(guide).querySelector("a")).toBeNull();
+      f.group(guide).querySelector<HTMLButtonElement>("button")!.click();
+      await vi.waitFor(() => expect(f.group(guide).dataset.status).toBe("ready"));
+      expect(f.calls).toHaveLength(5);
+      f.page.abort();
+    }
+  });
+
+  it.each(["capability", "available", "version"])("drops a late result after a changed %s", async flag => {
+    const f = fixture();
+    const choice = f.options.choices[0]!;
+    f.reply.mockResolvedValueOnce(f.summary).mockImplementationOnce(async () => {
+      if (flag === "available") choice.available = false;
+      if (flag === "capability") choice.capabilities = {};
+      if (flag === "version") choice.version = "V11";
+      return f.cards(guide);
+    });
+    f.mount().trigger.click();
+    await vi.waitFor(() => expect(f.group(overlay)?.dataset.status).toBe("ready"));
+    expect(f.group(guide).dataset.status).toBe("failed");
+    expect(f.group(guide).querySelector("a")).toBeNull();
+  });
+
+  it("closes the dialog and cancels child reads when a previous parent selection is restored", async () => {
+    const f = fixture();
+    let complete!: (value: VisualResponse) => void;
+    f.reply.mockResolvedValueOnce(f.summary).mockResolvedValueOnce(f.cards(guide))
+      .mockImplementationOnce(() => new Promise<VisualResponse>(resolve => { complete = resolve; }));
+    const { trigger } = f.mount();
+    trigger.click();
+    await vi.waitFor(() => expect(f.calls).toHaveLength(4));
+    const child = f.calls[2]!;
+    f.api.setDataset(guide);
+    expect(child.signal.aborted).toBe(false);
+    f.api.setDataset(overlay);
+    f.api.setDataset(guide);
+    complete(f.cards(base));
+    await tick();
+    expect(child.signal.aborted).toBe(true);
+    expect(f.dialog()).toBeNull();
+    trigger.click();
+    await tick();
+    expect(f.calls).toHaveLength(4);
   });
 
   it("keeps the current entry lookup in sync when its library is unchecked and reselected", async () => {

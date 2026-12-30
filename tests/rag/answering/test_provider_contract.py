@@ -168,6 +168,20 @@ def test_disabled_provider_is_explicit_and_structured_search_remains_available()
     assert response.groups and response.groups[0].results
 
 
+def test_disabled_provider_keeps_offline_synthetic_search_available() -> None:
+    with pytest.raises(ProviderDisabledError) as raised:
+        complete_provider(None, _bundle(evidence=(_evidence(),)))
+
+    assert raised.value.code == "provider_disabled"
+
+    manifest = PROJECT_ROOT / "tests" / "fixtures" / "synthetic_release" / "release-manifest.json"
+    with ReadOnlyRepository.open_manifest(manifest) as repository, SearchService(repository) as service:
+        response = service.search(SearchRequest("Mooncrest Scholar"))
+    assert response.schema_version == API_SCHEMA_VERSION
+    assert response.status == "ok"
+    assert response.groups[0].results[0].entity_id == "demo:character:moon-scholar"
+
+
 def test_answer_schema_is_a_valid_draft_schema_and_accepts_bundle() -> None:
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     Draft202012Validator.check_schema(schema)

@@ -3,12 +3,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from functools import partial
 import os
 import re
 from urllib.parse import quote
 
 from fastapi import FastAPI, Request
+
+from .entry_access import DatasetBinding
 
 
 _SITE_NAME = "交界地手记 · 艾尔登法环资料库"
@@ -85,6 +86,7 @@ class PublicCatalog:
     label_zh: str | None = None
     label_en: str | None = None
     entry_visible: Callable[[str], bool] | None = field(default=None, compare=False, repr=False)
+    binding: DatasetBinding | None = field(default=None, compare=False, repr=False)
 
     @property
     def is_guide(self) -> bool:
@@ -95,11 +97,24 @@ class PublicCatalog:
         return localized or _dataset_label(self.dataset_id, lang)
 
     def can_link(self, entity_id: str) -> bool:
+        if self.binding is not None and (
+            not self.binding.catalog_available()
+            or getattr(self.binding.app.state, "knowledge_facade", None) is None
+            or listed_article(self.binding.app.state.catalog_service, entity_id) is None
+        ):
+            return False
         return self.entry_visible is None or self.entry_visible(entity_id)
 
 
 def listed_article(catalog: object, entity_id: str) -> str | None:
     """Use the live catalogue's canonical membership without loading entry details."""
+    if getattr(catalog, "_closed", False) is True:
+        return None
+    return article_membership(catalog, entity_id)
+
+
+def article_membership(catalog: object, entity_id: str) -> str | None:
+    """Resolve a member in a materialized catalogue. The caller owns its lifetime check."""
     if not catalog or not isinstance(entity_id, str) or not entity_id:
         return None
     resolve = getattr(catalog, "article_for_member", None)
@@ -107,18 +122,22 @@ def listed_article(catalog: object, entity_id: str) -> str | None:
     if not article:
         return None
     members = getattr(catalog, "member_ids", None)
-    if isinstance(members, Mapping) and (
-        article not in members or (entity_id != article and entity_id not in members[article])
-    ):
-        return None
+    if isinstance(members, Mapping):
+        group = members.get(article)
+        if not group or article not in group or entity_id not in group:
+            return None
     return article
 
 
-def _entry_visible(root: FastAPI, dataset_id: str, entity_id: str) -> bool:
-    site = root if dataset_id == "eldenring" else getattr(root.state, "dataset_apps", {}).get(dataset_id)
-    if site is None or getattr(site.state, "knowledge_facade", None) is None:
-        return False
-    return listed_article(getattr(site.state, "catalog_service", None), entity_id) is not None
+def current_catalogs(app: FastAPI, *, dataset_id: str | None = None) -> tuple[PublicCatalog, ...]:
+    """Keep the original edition objects used by chapter and guide permission checks."""
+    catalogs = getattr(app.state, "public_catalogs", None)
+    if catalogs is None:
+        return tuple(item for item in mounted_catalogs(app) if dataset_id is None or item.dataset_id == dataset_id)
+    return tuple(
+        item for item in catalogs if (dataset_id is None or item.dataset_id == dataset_id)
+        and (item.binding is None or item.binding.catalog_available())
+    )
 
 
 def _public_guide_label(label: str | None) -> str | None:
@@ -142,12 +161,12 @@ def mounted_catalogs(app: FastAPI) -> tuple[PublicCatalog, ...]:
     mounts = {"eldenring": app, **getattr(app.state, "dataset_apps", {})}
     visible = []
     for key, child in mounts.items():
-        if getattr(child.state, "catalog_service", None) is None:
+        binding = DatasetBinding.capture(app, key, child)
+        if not binding.catalog_available():
             continue
-        available = partial(_entry_visible, app, key)
         publication = publications.get(key)
         if publication is None or publication.identity.dataset != key:
-            visible.append(PublicCatalog(key, entry_visible=available))
+            visible.append(PublicCatalog(key, binding=binding))
             continue
         baseline = publication.baseline
         guide = publication.scope == "excerpt" and key.endswith("-guide")
@@ -156,6 +175,6 @@ def mounted_catalogs(app: FastAPI) -> tuple[PublicCatalog, ...]:
             _public_release(baseline.release) if baseline else None,
             _public_guide_label(getattr(child.state, "guide_label", None)) if guide else None,
             _public_guide_label(publication.label_en) if guide else None,
-            entry_visible=available,
+            binding=binding,
         ))
     return tuple(visible)

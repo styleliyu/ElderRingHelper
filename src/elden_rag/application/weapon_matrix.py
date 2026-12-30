@@ -13,7 +13,7 @@ from elden_rag.application.catalog import CatalogService
 from elden_rag.domain.p0 import StrictModel
 from elden_rag.domain.weapon_scaling import ScalingTable
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
-from elden_rag.storage.weapon_matrix import MatrixPoint, read_matrix_sources
+from elden_rag.storage.weapon_matrix import MatrixPoint, MatrixSources, read_matrix_sources, vanilla_matrix_version
 
 _ATTRIBUTES = ("strength", "dexterity", "intelligence", "faith", "arcane")
 _COLUMNS = {
@@ -149,8 +149,8 @@ def read_weapon_matrix(
     result = WeaponMatrix(
         dataset_id=dataset_id, build_id=repository.build_id, entity_id=entity_id, availability="no_data",
     )
-    if (not permitted or dataset_id != "eldenring" or catalog.repository is not repository
-            or catalog.build_id != repository.build_id):
+    if (permitted is not True or dataset_id != "eldenring" or catalog.repository is not repository
+            or catalog.build_id != repository.build_id or getattr(catalog, "_closed", False)):
         return result
     types = catalog.article_types.get(article)
     if types not in (["weapon"], ["shield"]):
@@ -158,15 +158,30 @@ def read_weapon_matrix(
 
     shield = types == ["shield"]
     result = result.model_copy(update={"equipment_type": "shield" if shield else "weapon"})
-    members = catalog.member_ids.get(article, ()) if article == entity_id else (entity_id,)
+    group = catalog.member_ids.get(article, ())
+    if (entity_id not in group or article not in group or len(set(group)) != len(group)
+            or any(catalog.article_for_member(member) != article for member in group)):
+        return result
+    members = group if article == entity_id else (entity_id,)
     # This version only binds independently addressable shield members.
     if shield and (entity_id != article or members != (entity_id,)):
         return result
-    if any(catalog.article_for_member(member) != article for member in members):
-        return result
-    sources = read_matrix_sources(repository, members, shield=shield)
+    sources = read_matrix_sources(repository, members, shield=shield, display_only=True)
     if sources is None:
         return result
+    projected = _project_matrix(result, sources)
+    if (getattr(catalog, "_closed", False)
+            or vanilla_matrix_version(repository) != sources.game_version
+            or catalog.repository is not repository or catalog.build_id != result.build_id
+            or repository.build_id != result.build_id or catalog.member_ids.get(article) != group
+            or catalog.article_types.get(article) != (["shield"] if shield else ["weapon"])
+            or any(catalog.article_for_member(member) != article for member in group)):
+        return result
+    return projected
+
+
+def _project_matrix(result: WeaponMatrix, sources: MatrixSources) -> WeaponMatrix:
+    shield = result.equipment_type == "shield"
     rows = []
     partial = sources.partial
     for point in sources.points:

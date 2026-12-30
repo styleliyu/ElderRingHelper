@@ -356,6 +356,8 @@ def write_report(registry: Path, run: str) -> dict:
             with (folder / f"{name}.jsonl").open("x", encoding="utf-8", newline="\n") as stream:
                 for row in rows:
                     stream.write(json.dumps(row, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n")
+        if sha256(regular(registry.absolute()).read_bytes()).hexdigest() != summary["registry_sha256"]:
+            raise ValueError("registry_changed")
         folder.rename(target)
     return summary["totals"]
 

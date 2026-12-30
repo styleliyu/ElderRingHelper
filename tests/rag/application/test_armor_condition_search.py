@@ -28,6 +28,7 @@ def _prepare(request, detail):
     structured._entities = {key: {"entity_type": "armor"} for key in weights}
     structured._stats = tuple({"entity_id": key, "stat_id": "stat-" + key, "weight": weight, "context": "shared"}
                               for key, weight in weights.items())
+    structured._row_indexes = {"stats": structured._build_row_index(structured._stats)}
     return prepare_query(request, planner=QueryPlanner(), detail=detail, retrievers={"structured": structured},
                          player_results_enabled=False, timing=SearchTiming(False))
 
@@ -100,6 +101,8 @@ def test_slot_index_uses_only_true_flags_and_reads_each_mount_once():
             detail._connection = db
             detail._current_manifest = {"active_build_id": build}
             detail._conn_lock = threading.Lock()
+            detail._conn_tls = threading.local()
+            detail._serving_reads = None
             detail._closed = False
             detail._extra_connections = []
             queries: list[str] = []

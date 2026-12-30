@@ -1,5 +1,6 @@
 from contextlib import closing
 import json
+from pathlib import Path
 import sqlite3
 
 import pytest
@@ -55,6 +56,88 @@ def test_pair_rejects_missing_or_foreign_proofs(tmp_path, table, refs):
     with pytest.raises(ValueError, match="source ownership"):
         _write(tmp_path, snapshot)
     assert not (tmp_path / "rag/current-manifest.json").exists()
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_distinguishes_known_empty_collections_from_missing_values_in_both_stores(tmp_path, empty):
+    snapshot = _snapshot()
+    mapping, sequence = ({}, []) if empty else (None, None)
+    snapshot["stats_rows"][0].update(damage_types=mapping, requirements=mapping, scaling=mapping,
+                                     status_buildup=mapping)
+    snapshot["acquisitions"].append(dict(
+        acquisition_id="a", entity_id="demo:1", region=None, location=None, acquisition_type="pickup",
+        source_entity_id=None, requirements=mapping, prerequisites=sequence, earliest_stage=None,
+        is_repeatable=0, local_param_row_id="1", source_flag_id=None, source_record_id="1",
+        source_tags=[], verification_status="verified", source_refs=snapshot["entities"][0]["source_refs"],
+    ))
+    pointers = _write(tmp_path, snapshot)
+    encoded = "{}" if empty else None
+    for layer, pointer in zip(("rag", "detail"), pointers, strict=True):
+        with closing(sqlite3.connect(tmp_path / layer / pointer["database_path"])) as db:
+            assert db.execute(
+                "SELECT damage_types_json, requirements_json, scaling_json, status_buildup_json, weight FROM stats"
+            ).fetchone() == (encoded, encoded, encoded, encoded, 0.0)
+            assert db.execute(
+                "SELECT requirements_json, prerequisites_json, is_repeatable FROM acquisitions"
+            ).fetchone() == (encoded, "[]" if empty else None, 0)
+
+
+def test_second_directory_failure_rolls_back_the_first_and_allows_retry(tmp_path, monkeypatch):
+    output = tmp_path / "pair"
+    rename = Path.rename
+
+    def interrupt(path, target):
+        if target == output / "detail":
+            raise OSError("detail interrupted")
+        return rename(path, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", interrupt)
+        with pytest.raises(OSError, match="detail interrupted"):
+            _write(output, _snapshot())
+    assert not (output / "rag").exists()
+    assert not (output / "detail").exists()
+    rag, detail = _write(output, _snapshot())
+    assert detail["rag_baseline"]["database_sha256"] == rag["database_sha256"]
+
+
+@pytest.mark.parametrize("layer", ["rag", "detail"])
+def test_interrupt_after_directory_move_leaves_no_half_pair(tmp_path, monkeypatch, layer):
+    output = tmp_path / "pair"
+    rename = Path.rename
+
+    def interrupt(path, target):
+        moved = rename(path, target)
+        if target == output / layer:
+            raise KeyboardInterrupt("move completed")
+        return moved
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", interrupt)
+        with pytest.raises(KeyboardInterrupt, match="move completed"):
+            _write(output, _snapshot())
+    assert not list(output.iterdir())
+    rag, detail = _write(output, _snapshot())
+    assert detail["rag_baseline"]["database_sha256"] == rag["database_sha256"]
+
+
+def test_failed_move_does_not_undo_another_builders_directory(tmp_path, monkeypatch):
+    output = tmp_path / "pair"
+    rename = Path.rename
+
+    def interrupt(path, target):
+        if target == output / "detail":
+            rename(output / "rag", tmp_path / "displaced")
+            (output / "rag").mkdir()
+            (output / "rag" / "other").write_bytes(b"keep")
+            raise SystemExit("competing writer")
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", interrupt)
+    with pytest.raises(SystemExit, match="competing writer"):
+        _write(output, _snapshot())
+    assert (output / "rag" / "other").read_bytes() == b"keep"
+    assert not (output / "detail").exists()
 
 
 def test_snapshot_fts_indexes_middle_of_chinese_prose_and_binds_lexical_settings(tmp_path):

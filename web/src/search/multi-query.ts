@@ -5,7 +5,7 @@ import { toCatalogRequest, type CatalogResponse } from "./catalog";
 import { DatasetRequestQueue } from "./multi-queue";
 import { GROUP_SIZE, type GroupSize } from "./multi-state";
 import { searchHash, toSearchRequest, type SearchState } from "./state";
-import type { VisualResponse } from "./visual";
+import { matchesVisualResponse, type VisualResponse } from "./visual";
 
 export type GroupPage =
   | { kind: "catalog"; data: CatalogResponse }
@@ -16,7 +16,15 @@ interface CachedPage { page: GroupPage; expires: number; bytes: number }
 
 class MultiCache {
   private entries = new Map<string, CachedPage>();
+  private pending = new Map<string, symbol>();
   private bytes = 0;
+
+  // A slow, earlier lookup must not overwrite a completed refresh from another view.
+  startRead(key: string) {
+    const token = Symbol();
+    this.pending.set(key, token);
+    return () => this.pending.get(key) === token && this.pending.delete(key);
+  }
 
   private remove(key: string): void {
     const row = this.entries.get(key);
@@ -86,8 +94,14 @@ export function isInventory(state: SearchState): boolean {
   return !state.query && !state.entityTypes.length && state.contentScope === "all" && !state.catalogFilters;
 }
 
+export function libraryKey(choice: DatasetChoice) {
+  const summary = choice.catalog_summary;
+  return JSON.stringify([choice.id, choice.release, choice.version, choice.scope, summary?.total, summary?.illustrated]);
+}
+
 export class DatasetQueries {
   private readonly cache: MultiCache;
+  private readonly selection: AbortSignal;
   private readonly prefix: string;
   private readonly published?: CatalogResponse;
 
@@ -95,11 +109,12 @@ export class DatasetQueries {
     private readonly api: ApiClient, private readonly choice: DatasetChoice,
     private readonly queue = new DatasetRequestQueue(),
   ) {
+    this.selection = api.selectionSignal;
     this.cache = sessions.get(api) ?? new MultiCache();
     sessions.set(api, this.cache);
     const summary = choice.catalog_summary;
     // Payloads carry both languages. Order is an explicit part of the query, independent of UI locale.
-    this.prefix = JSON.stringify([choice.id, choice.release, choice.version, summary?.total, summary?.illustrated]);
+    this.prefix = libraryKey(choice);
     if (summary) {
       const catalog = { ...summary, offset: 0, limit: 1, items: [] };
       try {
@@ -121,19 +136,31 @@ export class DatasetQueries {
   }
 
   private check(api: ApiClient, signal: AbortSignal, data: object): void {
+    this.selection?.throwIfAborted();
     if (signal.aborted || api.datasetId !== this.choice.id) throw new DOMException("Cancelled", "AbortError");
     if ("dataset_id" in data && data.dataset_id !== this.choice.id) {
       throw new ApiClientError(t("资料库不匹配", "Dataset mismatch"), "invalid-response");
     }
   }
 
+  private checkVisual(): void {
+    if (!this.choice.available || !this.choice.capabilities?.visual_search || libraryKey(this.choice) !== this.prefix) {
+      throw new ApiClientError(t("当前库未启用外观检索", "Appearance search is unavailable here"), "invalid-response");
+    }
+  }
+
+  private run<T>(signal: AbortSignal, request: (active: AbortSignal) => Promise<T>, background = false): Promise<T> {
+    return this.queue.run(this.choice.id, signal, request, background, this.selection);
+  }
+
   async loadInventory(signal: AbortSignal, options: { refresh?: boolean; background?: boolean } = {}): Promise<CatalogResponse> {
     signal.throwIfAborted();
+    this.selection?.throwIfAborted();
     const cached = this.inventory;
     if (cached && (this.published || !options.refresh)) return cached;
     const api = this.api.forDataset(this.choice.id);
-    const data = await this.queue.run(this.choice.id, signal, () =>
-      api.catalog<CatalogResponse>({ query: "", scope: "all", types: [], offset: 0, limit: 1 }, signal), options.background);
+    const data = await this.run(signal, active =>
+      api.catalog<CatalogResponse>({ query: "", scope: "all", types: [], offset: 0, limit: 1 }, active), options.background);
     this.check(api, signal, data);
     validateCounts(data);
     return this.rememberInventory(data);
@@ -143,7 +170,9 @@ export class DatasetQueries {
     state: SearchState, page: number, signal: AbortSignal, refresh = false, per: GroupSize = GROUP_SIZE,
   ): Promise<GroupPage> {
     signal.throwIfAborted();
+    this.selection?.throwIfAborted();
     const key = this.prefix + "|" + per + "|" + searchHash(state) + "|";
+    if (state.query && state.visual && !state.nameOnly) this.checkVisual();
     // A cancelled refresh must not evict a valid page just before navigation back.
     const cached = refresh ? undefined : this.cache.get(key + page);
     if (cached) return cached;
@@ -154,8 +183,8 @@ export class DatasetQueries {
       const offset = (page - 1) * per;
       // Prefetch whole pages only after a page turn, up to 36 entries per request.
       const limit = page === 1 ? per : per * Math.min(3, Math.floor(36 / per));
-      const data = await this.queue.run(this.choice.id, signal, () =>
-        api.catalog<CatalogResponse>({ ...body, offset, limit }, signal));
+      const data = await this.run(signal, active =>
+        api.catalog<CatalogResponse>({ ...body, offset, limit }, active));
       this.check(api, signal, data);
       validateCounts(data);
       checkScope(data, state);
@@ -171,11 +200,22 @@ export class DatasetQueries {
       result = slice(0);
       if (isInventory(state)) this.rememberInventory(data);
     } else if (state.visual) {
-      const data = await this.queue.run(this.choice.id, signal, () =>
-        api.visualSearch<VisualResponse>({ ...body, query: state.query, offset: 0, limit: 30 }, signal));
-      this.check(api, signal, data);
+      const finish = this.cache.startRead(key);
+      let latest: boolean;
+      try {
+        const data = await this.run(signal, active =>
+          api.visualSearch<VisualResponse>({ ...body, query: state.query, offset: 0, limit: 30 }, active));
+        this.check(api, signal, data);
+        this.checkVisual();
+        if (!matchesVisualResponse(data, this.choice.id)) {
+          throw new ApiClientError(t("资料库不匹配", "Dataset mismatch"), "invalid-response");
+        }
+        result = { kind: "visual", data };
+      } finally {
+        latest = finish();
+      }
+      if (!latest) return result;
       if (refresh) this.cache.clearSequence(key);
-      result = { kind: "visual", data };
     } else {
       return this.search(api, key, state, page, signal, refresh, per);
     }
@@ -197,11 +237,11 @@ export class DatasetQueries {
     for (let current = first; current <= page; current++) {
       const cursor = previous?.data.next_cursor;
       if (previous && !cursor) throw new PageUnavailable();
-      const data = await this.queue.run(this.choice.id, signal, () => api.search({
+      const data = await this.run(signal, active => api.search({
         ...toSearchRequest(state, current === 1),
         strict_scope: state.contentScope !== "all", limit_per_group: per,
         cursor: cursor ?? null,
-      }, signal));
+      }, active));
       this.check(api, signal, data);
       validateCounts(data);
       checkScope(data, state);

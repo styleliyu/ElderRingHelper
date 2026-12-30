@@ -7,12 +7,11 @@ from typing import Any
 from elden_rag.application.catalog import CatalogQuery, CatalogService
 from elden_rag.application.entry_chapters import displayable_record
 from elden_rag.application.quest_labels import _label
-from elden_rag.application.search_facets import _shared_catalog, search_facets
+from elden_rag.application.search_facets import _shared_catalog, _title_category, search_facets
 from elden_rag.domain.entry_detail import CatalogFilterLink, CatalogNavigation, CatalogPeer
 from elden_rag.domain.item_categories import ITEM_CATEGORY_LABELS
 from elden_rag.storage import RepositoryVersionError
 
-from .catalog_titles import public_game_members
 from .public_read import names_only
 from .seo_urls import PublicCatalog, listed_article
 
@@ -153,13 +152,11 @@ def _peers(
     filters = {"types": [kind]}
     if attribute:
         filters[attribute.facet] = [attribute.value]
-    members = None
+    category = None
     if shared and attribute and attribute.facet == "subcategories":
         # nearby_articles would otherwise consult a description-derived index
         # even when the source entry's own category was proved by its title.
-        members = public_game_members(catalog, CatalogQuery(**filters))
-        if article not in members:
-            return ()
+        category = attribute.value
         del filters["subcategories"]
     peers: list[CatalogPeer] = []
     ids = {article}
@@ -169,8 +166,11 @@ def _peers(
         eid = item["id"]
         if eid in ids or not displayable_record(item) or listed_article(catalog, eid) != eid:
             continue
-        if members is not None and (eid not in members or item.get("name") != catalog.article_names.get(eid)):
-            continue
+        if category is not None:
+            value = _title_category(catalog, eid)
+            if (not value or not (value == category or value.startswith(category + "."))
+                    or item.get("name") != catalog.article_names.get(eid)):
+                continue
         if eligible and not eligible(item):
             continue
         zh, en = _titles(item.get("name") or "", item.get("name_en"))

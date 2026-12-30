@@ -380,3 +380,11 @@ body:has(.world-full) { overflow: hidden; }
   .world-kind { grid-area: 2 / 1 / 3 / 3; }
   .world-kind + .world-expand { grid-area: 2 / 3; }
 }
+@container world-map (17.5rem <= width <= 22rem) {
+  .world-tools:lang(zh):has(.world-kind) {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  .world-tools:lang(zh) .world-browse { flex: none; }
+}

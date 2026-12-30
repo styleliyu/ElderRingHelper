@@ -5,6 +5,7 @@ from copy import deepcopy
 from functools import partial
 import json
 import sqlite3
+import threading
 from types import SimpleNamespace
 from typing import Any
 import zlib
@@ -52,6 +53,11 @@ def _section(version: str = _VANILLA) -> dict[str, Any]:
 def repo() -> Iterator[DetailReadOnlyRepository]:
     repository = object.__new__(DetailReadOnlyRepository)
     repository._connection = sqlite3.connect(":memory:")
+    repository._conn_lock = threading.Lock()
+    repository._conn_tls = threading.local()
+    repository._closed = False
+    repository._extra_connections = []
+    repository._serving_reads = None
     repository._overlay_mode = False
     repository._current_manifest = {"active_build_id": "build", "options": {"detail_game_version": _VANILLA}}
     repository.public_only = False

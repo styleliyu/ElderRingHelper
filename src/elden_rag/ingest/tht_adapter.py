@@ -99,67 +99,63 @@ def strip_fmg_rich_text(text: str | None) -> str:
     return cleaned
 
 
-def read_tht_weapon_effects(zh_dir: Path | None) -> dict[str, str]:
-    """Read and sanitize THT/vanilla ``WeaponEffect*.fmg.xml`` passive effect descriptions."""
-    if zh_dir is None or not zh_dir.is_dir():
-        return {}
-    by_id: dict[str, tuple[int, str]] = {}
-    for xml_path in sorted(zh_dir.rglob("*WeaponEffect*.fmg.xml")):
-        layer = 0
-        parts_lower = xml_path.as_posix().lower()
-        if "dlc02" in parts_lower:
-            layer = 2
-        elif "dlc01" in parts_lower:
-            layer = 1
-        try:
-            root = ET.parse(xml_path).getroot()
-        except ET.ParseError:
-            continue
+@dataclass
+class _DisplayTexts:
+    """Keep rich display strings separate from ordinary FMG identity resolution."""
+    effects: dict[str, tuple[int, str]] = field(default_factory=dict)
+    menu: dict[str, tuple[int, str]] = field(default_factory=dict)
+
+    def collect(self, relative: Path, root: ET.Element) -> None:
+        weapon = relative.match("*WeaponEffect*.fmg.xml")
+        if not weapon and not relative.match("*GR_MenuText*.fmg.xml"):
+            return
+        by_id = self.effects if weapon else self.menu
+        # Parent archive or workspace names cannot set the input's DLC layer.
+        name = relative.as_posix().lower()
+        layer = 2 if "dlc02" in name else 1 if "dlc01" in name else 0
         for node in root.findall("./entries/text"):
             rid = node.attrib.get("id")
             raw = "".join(node.itertext())
             if not rid or not raw or raw.strip() == "%null%":
                 continue
             cleaned = strip_fmg_rich_text(raw)
-            if not cleaned or _is_placeholder(cleaned):
+            if not cleaned or (weapon and _is_placeholder(cleaned)):
                 continue
             prev = by_id.get(rid)
             if prev is None or layer >= prev[0]:
                 by_id[rid] = (layer, cleaned)
-    return {rid: val for rid, (_, val) in sorted(by_id.items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0)}
+
+    def weapon_effects(self) -> dict[str, str]:
+        keys = sorted(self.effects, key=lambda key: int(key) if key.isdigit() else 0)
+        return {key: self.effects[key][1] for key in keys}
+
+    def menu_texts(self) -> dict[str, str]:
+        return {key: value for key, (_, value) in self.menu.items()}
 
 
-def _read_gr_menu_texts(zh_dir: Path | None) -> dict[str, str]:
+def _display_files(zh_dir: Path | None, pattern: str) -> _DisplayTexts:
+    display = _DisplayTexts()
     if zh_dir is None or not zh_dir.is_dir():
-        return {}
-    by_id: dict[str, tuple[int, str]] = {}
-    for xml_path in sorted(zh_dir.rglob("*GR_MenuText*.fmg.xml")):
-        layer = 0
-        parts_lower = xml_path.as_posix().lower()
-        if "dlc02" in parts_lower:
-            layer = 2
-        elif "dlc01" in parts_lower:
-            layer = 1
+        return display
+    for xml_path in sorted(zh_dir.rglob(pattern)):
         try:
             root = ET.parse(xml_path).getroot()
         except ET.ParseError:
             continue
-        for node in root.findall("./entries/text"):
-            rid = node.attrib.get("id")
-            raw = "".join(node.itertext())
-            if not rid or not raw or raw.strip() == "%null%":
-                continue
-            cleaned = strip_fmg_rich_text(raw)
-            if cleaned:
-                prev = by_id.get(rid)
-                if prev is None or layer >= prev[0]:
-                    by_id[rid] = (layer, cleaned)
-    return {rid: val for rid, (_, val) in by_id.items()}
+        display.collect(xml_path.relative_to(zh_dir), root)
+    return display
+
+
+def read_tht_weapon_effects(zh_dir: Path | None) -> dict[str, str]:
+    """Read and sanitize THT/vanilla passive effect descriptions."""
+    return _display_files(zh_dir, "*WeaponEffect*.fmg.xml").weapon_effects()
 
 
 def read_tht_scaling_thresholds(
     reg_dir: Path | None,
     zh_dir: Path | None = None,
+    *,
+    menu_texts: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Read THT's 20-tier weapon scaling grade thresholds from ``MenuValueTableParam`` 100..119.
 
@@ -172,7 +168,8 @@ def read_tht_scaling_thresholds(
     if not param_path.is_file():
         return []
     table = read_param(reg_dir, "MenuValueTableParam", fields=frozenset({"value", "textId", "compareType"}))
-    menu_texts = _read_gr_menu_texts(zh_dir)
+    if menu_texts is None:
+        menu_texts = _display_files(zh_dir, "*GR_MenuText*.fmg.xml").menu_texts()
     rows: list[dict[str, Any]] = []
     for row_id in range(_THT_SCALING_ROW_MIN, _THT_SCALING_ROW_MAX + 1):
         rec = table.rows.get(str(row_id))
@@ -268,7 +265,9 @@ def _is_placeholder(text: str) -> bool:
     return is_placeholder_text(text)
 
 
-def _read_tht_texts(directory: Path, relative_to: Path) -> tuple[dict[tuple[str, str], TextRow], list[dict[str, Any]]]:
+def _read_tht_texts(
+    directory: Path, relative_to: Path, *, display: _DisplayTexts | None = None,
+) -> tuple[dict[tuple[str, str], TextRow], list[dict[str, Any]]]:
     """Read FMG XML layers (base < dlc01 < dlc02) via audited layer resolution rules."""
     candidates: dict[tuple[str, str], dict[int, list[TextRow]]] = defaultdict(lambda: defaultdict(list))
     issues: list[dict[str, Any]] = []
@@ -278,13 +277,17 @@ def _read_tht_texts(directory: Path, relative_to: Path) -> tuple[dict[tuple[str,
         if not match:
             continue
         family, layer = match[1], int(match[2] or 0)
-        for index, node in enumerate(ET.parse(path).getroot().findall("./entries/text")):
+        root = ET.parse(path).getroot()
+        if display is not None:
+            display.collect(path.relative_to(directory), root)
+        source_file = path.relative_to(relative_to).as_posix()
+        for index, node in enumerate(root.findall("./entries/text")):
             text = node.text or ""
             if text == "%null%":
                 text = None
-            row = TextRow(family, node.attrib["id"], text,
-                          path.relative_to(relative_to).as_posix(), index, layer)
+            row = TextRow(family, node.attrib["id"], text, source_file, index, layer)
             candidates[(family, row.record_id)][layer].append(row)
+        del root
     resolved: dict[tuple[str, str], TextRow] = {}
     for key, layers in sorted(candidates.items()):
         winner, issue = resolve_fmg_layer(layers)
@@ -293,6 +296,14 @@ def _read_tht_texts(directory: Path, relative_to: Path) -> tuple[dict[tuple[str,
         elif winner is not None:
             resolved[key] = winner
     return resolved, issues
+
+
+def _read_tht_display_texts(
+    directory: Path, relative_to: Path,
+) -> tuple[dict[tuple[str, str], TextRow], list[dict[str, Any]], dict[str, str], dict[str, str]]:
+    display = _DisplayTexts()
+    texts, issues = _read_tht_texts(directory, relative_to, display=display)
+    return texts, issues, display.weapon_effects(), display.menu_texts()
 
 
 def _record_issue(
@@ -576,7 +587,7 @@ def import_regulation_standard(
     stats_by_source: dict[str, SourceStats] = defaultdict(SourceStats)
     anomalies: list[dict[str, Any]] = []
 
-    zh_texts, zh_text_issues = _read_tht_texts(zh_dir, zh_rel_root)
+    zh_texts, zh_text_issues, weapon_effect_texts, menu_texts = _read_tht_display_texts(zh_dir, zh_rel_root)
     tw_texts, tw_text_issues = _read_tht_texts(tw_dir, zh_rel_root) if (tw_dir is not None and tw_dir.is_dir()) else ({}, [])
     en_rel_root = en_dir.parent if en_dir is not None else zh_rel_root
     en_texts, en_text_issues = _read_tht_texts(en_dir, en_rel_root) if (en_dir is not None and en_dir.is_dir()) else ({}, [])
@@ -1291,8 +1302,8 @@ def import_regulation_standard(
         chara_stat.imported_count += 1
 
     # 3. Configurations, Measurements, Mechanics (same-config, affinity & upgrade-level exact)
-    weapon_effect_texts = read_tht_weapon_effects(zh_dir)
-    scaling_thresholds = read_tht_scaling_thresholds(reg_dir, zh_dir)
+    scaling_thresholds = read_tht_scaling_thresholds(reg_dir, menu_texts=menu_texts)
+    del menu_texts
     config_count = 0
     measurement_count = 0
     mechanic_count = 0

@@ -18,6 +18,7 @@ import sqlite3
 from typing import TYPE_CHECKING, Any
 
 from elden_rag.storage.acquisition_labels import LocationLabels, labels_for_methods
+from elden_rag.storage.local_repairs import _RepairInputs
 from elden_rag.storage.map_routes import _geography_sources, _local_record, acquisition_evidence
 from elden_rag.storage.overlay import canonical_json, file_identity, sha256_text
 
@@ -190,24 +191,28 @@ _PICKUP_ROWS = "571718afaba6a5448c149e04aa1ab7227e80535f9df71513dac2f5b6c469436e
 _PICKUP_FILTERS = "fe26aee0f4d73856e2174fed7f3fe320766c41d880a4779245d268be173f1d2e"
 
 
-def _withdrawn_pickups(
-    repo: ReadOnlyRepository, other: ReadOnlyRepository, *, filters_only: bool,
-) -> dict[str, tuple[str, str]]:
-    """Both callers have checked _pair. The public path compares only IDs and existing filter values."""
+def _pickup_rows(reader: ReadOnlyRepository, filters_only: bool) -> list[dict]:
     columns = ("acquisition_id,entity_id,region,acquisition_type,local_param_row_id,source_flag_id,source_record_id"
                if filters_only else "*")
     placeholders = ",".join("?" for _ in _REVIEWED_PICKUPS)
-
-    def read(reader: ReadOnlyRepository) -> list[dict]:
-        rows = reader._ro_conn().execute(f"""
+    rows = reader._ro_conn().execute(
+        f"""
             SELECT {columns} FROM main.acquisitions WHERE build_id=? AND acquisition_id IN ({placeholders})
             ORDER BY acquisition_id
-        """, (reader.build_id, *_REVIEWED_PICKUPS))
-        return [{k: row[k] for k in row.keys() if k != "build_id"} for row in rows]
+        """, (reader.build_id, *_REVIEWED_PICKUPS),
+    )
+    return [{k: row[k] for k in row.keys() if k != "build_id"} for row in rows]
 
+
+def _withdrawn_pickups(
+    repo: ReadOnlyRepository, other: ReadOnlyRepository, *, filters_only: bool, inputs: _RepairInputs | None = None,
+) -> dict[str, tuple[str, str]]:
+    """Both callers have checked _pair. The public path compares only IDs and existing filter values."""
     try:
-        rows = read(repo)
-        if _digest(rows) != (_PICKUP_FILTERS if filters_only else _PICKUP_ROWS) or rows != read(other):
+        inputs = inputs or _RepairInputs()
+        rows = inputs.read(_pickup_rows, filters_only, reader=repo)
+        if (_digest(rows) != (_PICKUP_FILTERS if filters_only else _PICKUP_ROWS)
+                or rows != inputs.read(_pickup_rows, filters_only, reader=other)):
             return {}
         return {r["acquisition_id"]: (r["entity_id"], r["region"] or "") for r in rows
                 if r["acquisition_id"] in _WITHDRAW_PICKUPS}
@@ -215,7 +220,18 @@ def _withdrawn_pickups(
         return {}
 
 
-def _unavailable_exchanges(repo: ReadOnlyRepository, other: ReadOnlyRepository) -> frozenset[str]:
+def _exchange_rows(reader: ReadOnlyRepository) -> tuple[sqlite3.Row, ...]:
+    return tuple(reader._ro_conn().execute(
+        """
+            SELECT * FROM main.acquisitions WHERE build_id=? AND acquisition_type='remembrance_exchange'
+        """, (reader.build_id,),
+    ))
+
+
+def _unavailable_exchanges(
+    repo: ReadOnlyRepository, other: ReadOnlyRepository, inputs: _RepairInputs | None = None,
+) -> frozenset[str]:
+    inputs = inputs or _RepairInputs()
     # Do not consult excluded_acquisition_ids here. That property would ask
     # the active request for the same plan while it is still being built.
     def reviewed(reader: ReadOnlyRepository) -> set[str]:
@@ -223,9 +239,7 @@ def _unavailable_exchanges(repo: ReadOnlyRepository, other: ReadOnlyRepository) 
         if not offers or not offers.excluded:
             return set()
         result = set()
-        for raw in reader._ro_conn().execute("""
-            SELECT * FROM main.acquisitions WHERE build_id=? AND acquisition_type='remembrance_exchange'
-        """, (reader.build_id,)):
+        for raw in inputs.read(_exchange_rows, reader=reader):
             if raw["acquisition_id"] not in offers.excluded:
                 continue
             row = reader._decode_row("acquisitions", raw)
@@ -264,16 +278,20 @@ def _shop_group(repo: ReadOnlyRepository, member: str, record: str, control: str
 
 def _misplaced_shops(
     repo: ReadOnlyRepository, other: ReadOnlyRepository, names: dict[str, str],
+    *, inputs: _RepairInputs | None = None,
 ) -> tuple[set[str], frozenset[tuple[str, str]]]:
+    inputs = inputs or _RepairInputs()
     hidden: set[str] = set()
     missing: set[tuple[str, str]] = set()
-    if not all({_REGULATION, _LOCATION, _SHOPS} <= _registered(r._ro_conn(), r.build_id) for r in (repo, other)):
+    required = {_REGULATION, _LOCATION, _SHOPS}
+    if not all(required <= inputs.read(_registered, r._ro_conn(), r.build_id) for r in (repo, other)):
         return hidden, frozenset()
     for member, record, slots, control, expected in _SHOP_REVIEWS:
         if member not in names or control.partition(":")[2] not in names:
             continue
-        rows = _shop_group(repo, member, record, control)
-        if (_digest(rows) != expected or _digest(_shop_group(other, member, record, control)) != expected
+        rows = inputs.read(_shop_group, member, record, control, reader=repo)
+        if (_digest(rows) != expected
+                or _digest(inputs.read(_shop_group, member, record, control, reader=other)) != expected
                 or not all(acquisition_evidence(row) for row in rows)):
             continue
         rejected = {f"er-ap:{record}:{slot}:{member}" for slot in slots}
@@ -289,10 +307,11 @@ def _misplaced_shops(
     return hidden, frozenset(missing)
 
 
-def _awards(repo: ReadOnlyRepository) -> dict[str, _Row]:
+def _awards(repo: ReadOnlyRepository, registered: frozenset[str] | None = None) -> dict[str, _Row]:
     """Only decode the two registered forms of empty P10 award and er-ap clues."""
     db = repo._ro_conn()
-    registered = _registered(db, repo.build_id)
+    if registered is None:
+        registered = frozenset(_registered(db, repo.build_id))
     valid = {}
     for raw in db.execute("""
         SELECT * FROM main.acquisitions WHERE build_id=? AND acquisition_type='boss_reward'
@@ -349,21 +368,37 @@ def _product(row: _Row) -> tuple[str, str] | None:
     return product, reference
 
 
-def _reference(detail: ReadOnlyRepository, region: str, reference: str) -> str | None:
-    """Keep only literal location names with a geography edge to the stated region."""
-    prefix, _, name = reference.partition(" ")
-    if prefix not in {"around", "near", "in", "at"} or not name:
-        return None
-    db = detail._ro_conn()
+def _geography_sections(detail: ReadOnlyRepository, name: str) -> tuple[str, ...]:
     # Restrict the indexed name first. Reversing this join parses the full
     # geography projection for every candidate merely to test json_valid.
-    for raw, in db.execute("""
+    return tuple(raw for raw, in detail._ro_conn().execute("""
         SELECT json_remove(g.section_json,'$.data.positions','$.data.map_image','$.data.map_images')
         FROM main.entities e CROSS JOIN main.entry_enrichments g
           ON e.build_id=g.build_id AND e.entity_id=g.entity_id
         WHERE e.build_id=? AND e.entity_type='location' AND e.name_en_normalized=? AND e.name_en=?
           AND g.kind='geography' AND g.visibility='local_only' AND json_valid(g.section_json)
-    """, (detail.build_id, name.casefold(), name)):
+    """, (detail.build_id, name.casefold(), name)))
+
+
+def _parent_name(detail: ReadOnlyRepository, entity_id: str, name: str) -> str | None:
+    parent = detail._ro_conn().execute(
+        """
+                SELECT name_en FROM main.entities
+                WHERE build_id=? AND entity_id=? AND entity_type='location' AND name_zh=?
+            """, (detail.build_id, entity_id, name),
+    ).fetchone()
+    return parent[0] if parent else None
+
+
+def _reference(
+    detail: ReadOnlyRepository, region: str, reference: str, *, inputs: _RepairInputs | None = None,
+) -> str | None:
+    """Keep only literal location names with a geography edge to the stated region."""
+    prefix, _, name = reference.partition(" ")
+    if prefix not in {"around", "near", "in", "at"} or not name:
+        return None
+    inputs = inputs or _RepairInputs()
+    for raw in inputs.read(_geography_sections, name, reader=detail):
         section = json.loads(raw)
         if (not isinstance(section, dict) or section.get("kind") != "geography"
                 or section.get("availability") not in ("available", "partial") or not _local_record(section)):
@@ -376,15 +411,10 @@ def _reference(detail: ReadOnlyRepository, region: str, reference: str) -> str |
         for link in links:
             if not isinstance(link, dict) or link.get("relation") != "region" or not _local_record(link):
                 continue
-            parent = db.execute("""
-                SELECT name_en FROM main.entities
-                WHERE build_id=? AND entity_id=? AND entity_type='location' AND name_zh=?
-            """, (detail.build_id, link.get("entity_id"), link.get("name"))).fetchone()
-            if parent and parent[0]:
-                label = parent[0]
-                if region in (label, label.removesuffix(" Plateau"), label.removesuffix(" Plain"),
-                              label.rpartition(", ")[2]):
-                    return reference
+            label = inputs.read(_parent_name, link.get("entity_id"), link.get("name"), reader=detail)
+            if label and region in (label, label.removesuffix(" Plateau"), label.removesuffix(" Plain"),
+                                    label.rpartition(", ")[2]):
+                return reference
     return None
 
 
@@ -402,7 +432,7 @@ def _menu_table(path: Path) -> list[dict[str, str]]:
     return list(csv.DictReader(lines, delimiter="\t", strict=True))
 
 
-def _communion_history(repo: ReadOnlyRepository, members: set[str]) -> list[_Row]:
+def _communion_history(repo: ReadOnlyRepository, members: tuple[str, ...]) -> list[_Row]:
     rows = []
     params = ",".join("?" for _ in members)
     for raw in repo._ro_conn().execute(f"""
@@ -423,18 +453,21 @@ class _MenuReview:
 
 def _communion_updates(
     repo: ReadOnlyRepository, other: ReadOnlyRepository, detail: ReadOnlyRepository, names: dict[str, str],
+    *, inputs: _RepairInputs | None = None,
 ) -> _MenuReview:
+    inputs = inputs or _RepairInputs()
     required = {_REGULATION, _LOCATION, _SHOPS, _MERCHANTS}
-    if not all(required <= _registered(r._ro_conn(), r.build_id) for r in (repo, other)):
+    if not all(required <= inputs.read(_registered, r._ro_conn(), r.build_id) for r in (repo, other)):
         return _MenuReview()
     try:
-        stock, ranges, sellers = map(_menu_table, merchant_inputs())
+        stock, ranges, sellers = (inputs.read(_menu_table, path) for path in merchant_inputs())
     except (OSError, ValueError, RuntimeError, csv.Error):
         return _MenuReview()
     slots = {s["row_id"]: s for s in stock if s["stock_flag"] in _COMMUNION_FLAGS}
-    members = {"er:goods:" + s["equip_id"] for s in slots.values() if s["equip_type"] == "3"}
-    rows = _communion_history(repo, members)
-    if (_digest(rows) != _COMMUNION_HISTORY or _digest(_communion_history(other, members)) != _COMMUNION_HISTORY
+    members = tuple({"er:goods:" + s["equip_id"] for s in slots.values() if s["equip_type"] == "3"})
+    rows = inputs.read(_communion_history, members, reader=repo)
+    if (_digest(rows) != _COMMUNION_HISTORY
+            or _digest(inputs.read(_communion_history, members, reader=other)) != _COMMUNION_HISTORY
             or not all(acquisition_evidence(row) for row in rows)):
         return _MenuReview()
     vendors = defaultdict(list)
@@ -457,7 +490,8 @@ def _communion_updates(
                 and names.get(member) == offer["item_name"]
                 and names.get("er:npc:" + vendor["npc_name_id"]) == vendor["merchant_name"]):
             review.sellers[slot] = (member, offer["stock_flag"], vendor["merchant_name"])
-    both_sites = all(_reference(detail, region, "at " + name) for _, name, region in _COMMUNION_SITES.values())
+    both_sites = all(inputs.read(_reference, region, "at " + name, reader=detail)
+                     for _, name, region in _COMMUNION_SITES.values())
     for row in rows:
         if row["source_flag_id"] not in _COMMUNION_FLAGS:
             continue
@@ -490,22 +524,41 @@ def _communion_updates(
     return review
 
 
-def _matches(repo: ReadOnlyRepository, other: ReadOnlyRepository, detail: ReadOnlyRepository) -> AcquisitionRepairs | None:
-    from elden_rag.storage.acquisition_methods import verified_methods
-
-    unavailable = _unavailable_exchanges(repo, other)
-    peer = _awards(other)
-    awards = {}
-    for key, row in _awards(repo).items():
-        if key in peer and row == {**peer[key], "build_id": repo.build_id}:
-            awards[key] = row
-    names = {}
-    for reader in (repo, other):
-        found = dict(reader._ro_conn().execute("""
+def _verified_names(reader: ReadOnlyRepository) -> dict[str, str]:
+    return dict(reader._ro_conn().execute(
+        """
             SELECT entity_id,name_en FROM main.entities WHERE build_id=? AND name_en IS NOT NULL
             AND identity_id IS NULL AND form_id IS NULL AND verification_status='verified_by_game_id'
-        """, (reader.build_id,)))
-        names = found if reader is repo else {k: v for k, v in names.items() if found.get(k) == v}
+        """, (reader.build_id,),
+    ))
+
+
+def _other_acquisitions(reader: ReadOnlyRepository, member: str, award: str) -> tuple[str, ...]:
+    return tuple(key for key, in reader._ro_conn().execute(
+        """
+            SELECT acquisition_id FROM main.acquisitions WHERE build_id=? AND entity_id=? AND acquisition_id<>?
+        """, (reader.build_id, member, award),
+    ))
+
+
+def _matches(
+    repo: ReadOnlyRepository, other: ReadOnlyRepository, detail: ReadOnlyRepository, inputs: _RepairInputs,
+) -> AcquisitionRepairs | None:
+    from elden_rag.storage.acquisition_methods import verified_methods
+
+    def read_awards(reader: ReadOnlyRepository) -> dict[str, _Row]:
+        sources = frozenset(inputs.read(_registered, reader._ro_conn(), reader.build_id))
+        return inputs.read(_awards, sources, reader=reader)
+
+    unavailable = _unavailable_exchanges(repo, other, inputs)
+    peer = read_awards(other)
+    awards = {}
+    for key, row in read_awards(repo).items():
+        if key in peer and row == {**peer[key], "build_id": repo.build_id}:
+            awards[key] = row
+    own_names = inputs.read(_verified_names, reader=repo)
+    peer_names = inputs.read(_verified_names, reader=other)
+    names = {k: v for k, v in own_names.items() if peer_names.get(k) == v}
     targets = defaultdict(list)
     products = {}
     for key, row in awards.items():
@@ -525,9 +578,8 @@ def _matches(repo: ReadOnlyRepository, other: ReadOnlyRepository, detail: ReadOn
         if _digest([key, target["acquisition_id"], old["source_flag_id"], old["region"]]) not in _BINDINGS:
             continue
         member, lot = target["entity_id"], target["local_param_row_id"]
-        if any(extra not in unavailable for reader in (repo, other) for extra, in reader._ro_conn().execute("""
-            SELECT acquisition_id FROM main.acquisitions WHERE build_id=? AND entity_id=? AND acquisition_id<>?
-        """, (reader.build_id, member, target["acquisition_id"]))):
+        if any(extra not in unavailable for reader in (repo, other)
+               for extra in inputs.read(_other_acquisitions, member, target["acquisition_id"], reader=reader)):
             continue
         # The original recipient must still have its own named reward on the
         # same lot. A shared flag alone is never enough to reassign a result.
@@ -540,16 +592,16 @@ def _matches(repo: ReadOnlyRepository, other: ReadOnlyRepository, detail: ReadOn
             return None
         new = {
             **old, "acquisition_id": new_id, "entity_id": member, "local_param_row_id": lot,
-            "location": _reference(detail, old["region"], reference),
+            "location": _reference(detail, old["region"], reference, inputs=inputs),
             "source_tags": [*old["source_tags"], f"ItemLotParam_map:{lot}:{slot}"],
         }
         replacements[key] = by_id[new_id] = new
         by_entity[member] = (new,)
-    shops, removed_regions = _misplaced_shops(repo, other, names)
-    menu = _communion_updates(repo, other, detail, names)
+    shops, removed_regions = _misplaced_shops(repo, other, names, inputs=inputs)
+    menu = _communion_updates(repo, other, detail, names, inputs=inputs)
     merchants = menu.updates
-    methods, npc_events = verified_methods(repo, other)
-    withdrawn = _withdrawn_pickups(repo, other, filters_only=False)
+    methods, npc_events = verified_methods(repo, other, inputs=inputs)
+    withdrawn = _withdrawn_pickups(repo, other, filters_only=False, inputs=inputs)
     if not replacements and not shops and not methods and not merchants and not withdrawn:
         return None
     originals = {key: awards[key] for key in replacements}
@@ -562,12 +614,14 @@ def _matches(repo: ReadOnlyRepository, other: ReadOnlyRepository, detail: ReadOn
                               npc_events=npc_events)
 
 
-def acquisition_repairs(repo: ReadOnlyRepository, counterpart: ReadOnlyRepository) -> AcquisitionRepairs | None:
+def acquisition_repairs(
+    repo: ReadOnlyRepository, counterpart: ReadOnlyRepository, *, inputs: _RepairInputs | None = None,
+) -> AcquisitionRepairs | None:
     """Return corrections for this side only, after checking both live local mounts."""
     try:
         rag, detail = (repo, counterpart) if repo.build_id == _RAG[0] else (counterpart, repo)
         if _pair(rag, detail):
-            return _matches(repo, counterpart, detail)
+            return _matches(repo, counterpart, detail, inputs or _RepairInputs())
     except (AttributeError, IndexError, KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
         return None
     return None

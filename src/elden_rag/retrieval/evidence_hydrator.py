@@ -18,7 +18,9 @@ import time
 from typing import Any, Literal
 
 from elden_rag.domain.evidence_priority import EvidencePriority
-from elden_rag.retrieval.base import StructuredFilters, allowed_stat_contexts, content_scope_allows, numeric_bounds_allow
+from elden_rag.retrieval.base import (
+    StructuredFilters, allowed_stat_contexts, content_scope_allows, current_reader, current_record, numeric_bounds_allow,
+)
 from elden_rag.retrieval.fusion import FusedCandidate
 from elden_rag.retrieval.tokenization import LexicalCandidate, normalize_text
 
@@ -305,6 +307,9 @@ class EvidenceHydrator:
         selected_contract = contract or evidence_contract_for_plan(plan)
         values = tuple(candidates)
         entity_ids = tuple(dict.fromkeys(candidate.entity_id for candidate in values))
+        if not current_reader(self.repository):
+            return HydrationResult((), dict.fromkeys(entity_ids, ()),
+                                   dict.fromkeys(entity_ids, "unavailable_reader"), selected_contract)
         relations = tuple(_required_relation_ids(c, contract=selected_contract) for c in values)
         query_terms = _EVIDENCE_TOKENIZER.query_terms(str(getattr(plan, "normalized_query", "")))
         cache_keys = [
@@ -382,30 +387,32 @@ class EvidenceHydrator:
                         diagnostics.get("evidence_single_calls", 0)
                     ) + 1
 
+        if not current_reader(self.repository):
+            return HydrationResult((), dict.fromkeys(entity_ids, ()),
+                                   dict.fromkeys(entity_ids, "unavailable_reader"), selected_contract)
         evidence_by_entity: dict[str, tuple[str, ...]] = {}
         rejected: dict[str, str] = {}
         hydrated: list[FusedCandidate] = []
         for candidate, cache_key, required in zip(values, cache_keys, relations):
             cached = cached_values[cache_key]
+            # The cache saves the supplemental lookup, not the right to reuse
+            # an old decision. The current batch already contains its rows.
+            qualifying, reason = self._qualifying_from_rows(
+                plan, candidate, selected_contract, entities.get(candidate.entity_id), evidence_map,
+                cached if cached is not None else supplemental.get(candidate.entity_id, ()),
+                query_terms=query_terms, required_relation_ids=required,
+            )
             if cached is not None:
-                qualifying = cached
-                reason = None if qualifying else "missing_or_invalid_evidence"
                 diagnostics["cache_hits"] = int(diagnostics.get("cache_hits", 0)) + 1
+                if reason or cached != qualifying:
+                    with self._cache_lock:
+                        self._cache.pop(cache_key, None)
             else:
-                qualifying, reason = self._qualifying_from_rows(
-                    plan,
-                    candidate,
-                    selected_contract,
-                    entities.get(candidate.entity_id),
-                    evidence_map,
-                    supplemental.get(candidate.entity_id, ()),
-                    query_terms=query_terms,
-                    required_relation_ids=required,
-                )
-                self._cache_put(cache_key, qualifying)
+                if qualifying and not reason:
+                    self._cache_put(cache_key, qualifying)
                 diagnostics["cache_misses"] = int(diagnostics.get("cache_misses", 0)) + 1
             evidence_by_entity[candidate.entity_id] = qualifying
-            if self.strict and selected_contract.strict and len(qualifying) < selected_contract.minimum_evidence_count:
+            if self.strict and selected_contract.strict and reason:
                 rejected[candidate.entity_id] = reason or "missing_required_evidence"
                 continue
             if not qualifying and not selected_contract.strict:
@@ -667,7 +674,7 @@ class EvidenceHydrator:
         required_relation_ids: Sequence[str],
     ) -> tuple[tuple[str, ...], str | None]:
         entity_id = candidate.entity_id
-        if not isinstance(entity, Mapping):
+        if not current_record(self.repository, entity, entity_id):
             return (), "unknown_entity"
         if not self._entity_scope_allowed(entity, plan):
             return (), "entity_scope_mismatch"
@@ -704,7 +711,7 @@ class EvidenceHydrator:
             raw = evidence_map.get(evidence_id)
             if not isinstance(raw, Mapping):
                 continue
-            if not self._row_allowed(raw, entity_id, plan, contract):
+            if not self._row_allowed(raw, entity_id, plan, contract, evidence_id):
                 continue
             if evidence_contract_type(raw) not in allowed:
                 continue
@@ -765,7 +772,7 @@ class EvidenceHydrator:
     ) -> tuple[tuple[str, ...], str | None]:
         entity_id = candidate.entity_id
         entity = self.repository.get_entity(entity_id)
-        if not isinstance(entity, Mapping):
+        if not current_record(self.repository, entity, entity_id):
             return (), "unknown_entity"
         if not self._entity_scope_allowed(entity, plan):
             return (), "entity_scope_mismatch"
@@ -789,7 +796,7 @@ class EvidenceHydrator:
             raw = self.repository.get_evidence(evidence_id)
             if not isinstance(raw, Mapping):
                 continue
-            if not self._row_allowed(raw, entity_id, plan, contract):
+            if not self._row_allowed(raw, entity_id, plan, contract, evidence_id):
                 continue
             if evidence_contract_type(raw) not in set(contract.evidence_types):
                 continue
@@ -816,9 +823,22 @@ class EvidenceHydrator:
         entity_id: str,
         plan: Any,
         contract: EvidenceContract,
+        evidence_id: str,
     ) -> bool:
-        if not _supports_entity(raw, entity_id):
+        if not _supports_entity(raw, entity_id) or not current_record(self.repository, raw, entity_id):
             return False
+        kind = raw.get("evidence_type")
+        if kind == "chunk":
+            if ("chunk_id" in raw or "evidence_id" in raw) and evidence_id not in (raw.get("chunk_id"), raw.get("evidence_id")):
+                return False
+        else:
+            field = {"relation": "relationship_id", "stat": "stat_id", "fact": "fact_id",
+                     "acquisition": "acquisition_id"}.get(kind)
+            if field and raw.get(field, evidence_id) != evidence_id:
+                return False
+        for part in ("source_ref", "payload"):
+            if isinstance(raw.get(part), Mapping) and not current_record(self.repository, raw[part], entity_id):
+                return False
         if contract.source_required and not _has_source(raw):
             return False
         if (

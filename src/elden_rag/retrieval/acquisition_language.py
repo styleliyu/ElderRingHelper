@@ -65,6 +65,7 @@ _INCOMPLETE = re.compile(rf'(?:{_PREREQUISITE}|{_LOCATION})\s*[「“"『]', re.
 _INCOMPLETE_LOCATION = re.compile(r'(?:在|于|\bat\b|\bin\b)\s*[「“"『]|地点(?:为|是|[:：])', re.I)
 _UNCONFIRMED = re.compile(
     r"(?:首领|头目|boss)(?:会)?掉落|(?:敌人|小怪|怪物)(?:不|无法|不会)掉落|不(?:用|需要)?买|"
+    r"(?:买|购|捡|刷)不到|(?:商人|商店|店铺)(?:不|不会)(?:卖|出售|售卖|贩卖)|"
     r"\b(?:(?:drops? from|dropped by) (?:a |the )?boss(?:es)?|"
     r"(?:enemies|mobs|monsters) (?:never|do not|don['’]t) drop|"
     r"(?:with|has|have|having) (?:an? )?prerequisites?)\b", re.I,

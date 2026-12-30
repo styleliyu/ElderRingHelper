@@ -57,7 +57,7 @@ def test_icon_name_and_visible_siblings(tmp_path, monkeypatch):
     store = VisualStore.open(tmp_path, images, "detail")
     visual = service.VisualSearchService(store, images, tmp_path)
     assert visual.search("旋风", frozenset(), 1) == []
-    encoder = SimpleNamespace(scores=lambda q, matrix: [0.01])
+    encoder = SimpleNamespace(scores=lambda q, matrix, check_current: [0.01])
     monkeypatch.setattr(visual.encoders, "get", lambda *args: encoder)
     cards = visual.search("旋风", frozenset("ab"), 1)
     assert len(cards) == 1 and cards[0]["match"] == "strong"
@@ -124,6 +124,89 @@ def test_tower_same_path_replacement_is_verified_again(tmp_path, monkeypatch, fi
         pool.get(tmp_path, manifest)
     target.write_bytes(filename.encode())
     assert pool.get(tmp_path, manifest) is not first
+
+
+@pytest.mark.parametrize("name", ["int8.onnx", "tokens.json", "tokens.u8", "encoder-layout.json"])
+@pytest.mark.parametrize("stage", ["before", "queued", "inference", "cards"])
+def test_changed_tower_retires_the_session_and_can_recover(tmp_path, monkeypatch, name, stage):
+    from weakref import ref
+
+    images, manifest = _encoder_files(tmp_path)
+    pin = _external_layout(tmp_path, manifest, monkeypatch) if name in ("tokens.u8", "encoder-layout.json") else None
+    pool = service.VisualEncoderPool(layout_sha256=pin)
+    visual = service.VisualSearchService(VisualStore.open(tmp_path, images, "detail"), images, tmp_path, encoders=pool)
+    file = tmp_path / name
+    original = file.read_bytes()
+    sessions, runs = [], []
+
+    def change():
+        replacement = tmp_path / "replacement"
+        replacement.write_bytes(b"x" * len(original))
+        replacement.replace(file)
+
+    class Session:
+        def __init__(self, *_):
+            sessions.append(ref(self))
+
+        def scores(self, _query, _vectors, check_current):
+            if stage == "queued":
+                change()
+            check_current()
+            runs.append(1)
+            if stage == "inference":
+                change()
+            check_current()
+            return [0.01]
+
+    def assemble(*args):
+        cards = original_cards(*args)
+        change()
+        return cards
+
+    monkeypatch.setattr(service, "VisualEncoder", Session)
+    pool.get(tmp_path, manifest)
+    # Another library's mismatched manifest cannot evict a healthy shared session.
+    with pytest.raises(ValueError):
+        pool.get(tmp_path, manifest.model_copy(update={"tokenizer_sha256": "c" * 64}))
+    assert sessions[0]() is not None
+    original_cards = visual.cards
+    with monkeypatch.context() as patch:
+        if stage == "before":
+            change()
+        if stage == "cards":
+            patch.setattr(visual, "cards", assemble)
+        with pytest.raises(ValueError):
+            visual.search("旋风", frozenset("ab"), 1)
+    assert len(runs) == int(stage in ("inference", "cards"))
+    assert pool._encoder is pool._binding is sessions[0]() is None
+    stage = "restored"
+    file.write_bytes(original)
+    assert visual.search("旋风", frozenset("ab"), 1)[0]["entries"][0]["id"] == "b"
+    assert len(sessions) == 2
+
+
+@pytest.mark.parametrize("fault", ["zero", "integer", "complex", "nan", "width", "empty", "batch", "missing"])
+def test_invalid_visual_output_cannot_become_an_exact_name_hit(tmp_path, monkeypatch, fault):
+    from threading import Lock
+    from elden_rag.retrieval.visual import VisualEncoder
+
+    images = _package(tmp_path)
+    visual = service.VisualSearchService(VisualStore.open(tmp_path, images, "detail"), images, tmp_path)
+    encoder = VisualEncoder.__new__(VisualEncoder)
+    encoder._lock = Lock()
+    encoder._tokens = SimpleNamespace(encode=lambda _: SimpleNamespace(ids=[1] * 64))
+    valid = np.eye(1, 768, dtype=np.float32)
+    invalid = {
+        "zero": [np.zeros_like(valid)], "integer": [valid.astype(np.int32)],
+        "complex": [valid.astype(np.complex64)], "nan": [valid * np.nan], "width": [valid[:, :-1]],
+        "empty": [valid[:0]], "batch": [np.repeat(valid, 2, axis=0)], "missing": [],
+    }[fault]
+    encoder._session = SimpleNamespace(run=lambda *_: invalid)
+    monkeypatch.setattr(visual.encoders, "get", lambda *_: encoder)
+    with pytest.raises(ValueError, match="embedding"):
+        visual.search("旋风", frozenset("ab"), 1)
+    encoder._session.run = lambda *_: [valid]
+    assert visual.search("旋风", frozenset("ab"), 1)[0]["entries"][0]["id"] == "b"
 
 
 def test_model_replacement_during_initialization_cannot_publish_a_session(tmp_path, monkeypatch):
@@ -313,6 +396,41 @@ def test_appearance_words_cannot_override_visual_ranking(query):
     assert rank_icons(dict(a=0.1, b=0.10000001), matches, threshold=0.1, strong_threshold=0.2) == []
     ranked = rank_icons(dict(a=0.2, b=0.21, c=0.25), matches, threshold=0.1, strong_threshold=0.2)
     assert ranked[0] == ("c", None, True)
+
+
+def test_query_gate_candidate_window_and_name_fallback_are_independent():
+    names = IconNames([("asset-99", "owner", "紫色行囊", ("旅行袋",))])
+    allowed = frozenset({"owner"})
+    scores = {f"asset-{i}": 0.2 - i * 0.001 for i in range(100)}
+
+    def ranked(query):
+        return rank_icons(scores, names.search(query, allowed), threshold=0.3, strong_threshold=0.6)
+
+    assert names.search("紫色图案", allowed)
+    scores["asset-0"] = 0.3 + 1e-7
+    assert ranked("紫色图案") == []
+    assert ranked("旅行袋") == [("asset-99", "owner", True)]
+    # The gate applies to the query. The remaining weak neighbours can still
+    # be returned, while exact names have an independent route into the list.
+    scores["asset-0"] = 0.31
+    assert ranked("紫色图案") == [(f"asset-{i}", None, False) for i in range(80)]
+    assert ranked("旅行袋")[0] == ("asset-99", "owner", True)
+
+
+@pytest.mark.parametrize(("score", "allowed", "expected", "level"), [
+    (0.01, "ab", ["b", "a"], "strong"),
+    (0.01, "a", [], None),
+    (0.15, "a", ["a"], "possible"),
+])
+def test_shared_image_does_not_transfer_a_filtered_owners_exact_match(
+    tmp_path, monkeypatch, score, allowed, expected, level,
+):
+    images = _package(tmp_path)
+    visual = service.VisualSearchService(VisualStore.open(tmp_path, images, "detail"), images, tmp_path)
+    monkeypatch.setattr(visual.encoders, "get", lambda *_: SimpleNamespace(scores=lambda *_: [score]))
+    cards = visual.search("旋风", frozenset(allowed), 1)
+    assert [entry["id"] for card in cards for entry in card["entries"]] == expected
+    assert [card["match"] for card in cards] == ([level] if level else [])
 
 
 def test_similar_icons_skip_shared_source_without_loading_tower(tmp_path):

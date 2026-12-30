@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import ctypes
 from ctypes import wintypes
 import http.client
@@ -17,23 +17,21 @@ from pathlib import Path
 from typing import Any
 
 
-def business(value: Any) -> Any:
+def business(value: Any, path: tuple[str, ...] = ()) -> Any:
     if isinstance(value, dict):
-        return {
-            k: business(v)
-            for k, v in value.items()
-            if k
-            not in {
-                "stage_timings_ms",
-                "substage_timings_ms",
-                "timing_integrity",
-                "channel_latency_ms",
-                "evidence_hydration",
-            }
-        }
+        ignored = {"stage_timings_ms", "substage_timings_ms", "timing_integrity", "channel_latency_ms"}
+        if path == ("query_plan", "diagnostics", "evidence_hydration", "diagnostics"):
+            ignored.update({"cache_hits", "cache_misses", "rows_read", "evidence_batch_calls",
+                            "prefetched_evidence_count"})
+        return {k: business(v, (*path, k)) for k, v in value.items() if k not in ignored}
     if isinstance(value, list):
-        return [business(v) for v in value]
+        return [business(v, path) for v in value]
     return value
+
+
+def equivalent(left: dict, right: dict) -> bool:
+    # Python equality merges boolean and numeric values, even inside lists.
+    return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(right, sort_keys=True, allow_nan=False)
 
 
 def _child_pids_win32(root_pid: int) -> list[int]:
@@ -53,21 +51,22 @@ def _child_pids_win32(root_pid: int) -> list[int]:
         ]
 
     TH32CS_SNAPPROCESS = 0x00000002
-    kernel32 = ctypes.windll.kernel32
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-    if snap in (0, -1, ctypes.c_void_p(-1).value):
-        return [root_pid]
+    if not snap or snap == ctypes.c_void_p(-1).value:
+        return []
+    snap = wintypes.HANDLE(snap)
     parent_map: dict[int, list[int]] = {}
     try:
         pe = _PE32()
         pe.dwSize = ctypes.sizeof(_PE32)
-        if kernel32.Process32First(snap, ctypes.byref(pe)):
-            while True:
-                parent_map.setdefault(int(pe.th32ParentProcessID), []).append(
-                    int(pe.th32ProcessID)
-                )
-                if not kernel32.Process32Next(snap, ctypes.byref(pe)):
-                    break
+        if not kernel32.Process32First(snap, ctypes.byref(pe)):
+            return []
+        while True:
+            parent_map.setdefault(int(pe.th32ParentProcessID), []).append(int(pe.th32ProcessID))
+            if not kernel32.Process32Next(snap, ctypes.byref(pe)):
+                break
     finally:
         kernel32.CloseHandle(snap)
     seen = [root_pid]
@@ -102,7 +101,8 @@ def _process_memory_mib(pid: int) -> dict[str, float] | None:
 
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
         PROCESS_VM_READ = 0x0010
-        kernel32 = ctypes.windll.kernel32
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.OpenProcess.restype = wintypes.HANDLE
         psapi = ctypes.windll.psapi
         rss = peak = commit = faults = 0
         counted = 0
@@ -111,16 +111,18 @@ def _process_memory_mib(pid: int) -> dict[str, float] | None:
                 PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, False, target_pid
             )
             if not handle:
-                continue
+                return None
+            handle = wintypes.HANDLE(handle)
             try:
                 pmc = _PMC()
                 pmc.cb = ctypes.sizeof(_PMC)
-                if psapi.GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):
-                    rss += int(pmc.WorkingSetSize)
-                    peak += int(pmc.PeakWorkingSetSize)
-                    commit += int(pmc.PagefileUsage)
-                    faults += int(pmc.PageFaultCount)
-                    counted += 1
+                if not psapi.GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):
+                    return None
+                rss += int(pmc.WorkingSetSize)
+                peak += int(pmc.PeakWorkingSetSize)
+                commit += int(pmc.PagefileUsage)
+                faults += int(pmc.PageFaultCount)
+                counted += 1
             finally:
                 kernel32.CloseHandle(handle)
         if not counted:
@@ -147,12 +149,15 @@ def call(port: int, url: str, body: dict | None) -> tuple[dict, float]:
             json.dumps(body) if body is not None else None,
             {"Content-Type": "application/json"},
         )
-        resp = h.getresponse()
-        buf = resp.read()
-        ms = round((time.perf_counter() - start) * 1000, 2)
-        if resp.status != 200:
-            raise RuntimeError((port, url, resp.status, buf[:200]))
-        return business(json.loads(buf)), ms
+        with closing(h.getresponse()) as resp:
+            buf = resp.read()
+            ms = round((time.perf_counter() - start) * 1000, 2)
+            if resp.status != 200:
+                raise RuntimeError((port, url, resp.status))
+            data = json.loads(buf)
+            if not isinstance(data, dict) or not data or data.get("degraded_reason"):
+                raise ValueError("empty, invalid or degraded benchmark response")
+            return business(data), ms
     finally:
         h.close()
 
@@ -205,9 +210,23 @@ def _catalog_payload(dataset: str, index: int) -> dict[str, Any]:
     return payload
 
 
+def _number(value: Any) -> bool:
+    return type(value) in (float, int) and 0 <= value <= sys.float_info.max
+
+
+def _plan(samples: int, detail_samples: int | None, equip_samples: int | None, idle: float) -> dict:
+    detail = samples if detail_samples is None else detail_samples
+    equip = detail if equip_samples is None else equip_samples
+    if (type(samples) is not int or samples < 1 or not _number(idle)
+            or any(type(n) is not int or not 0 <= n <= samples for n in (detail, equip))):
+        raise ValueError("require positive samples, detail/equip counts in [0,samples] and finite nonnegative idle")
+    return dict(samples=samples, detail_samples=detail, equip_samples=equip, idle=idle)
+
+
 def run(args: argparse.Namespace, iteration: int) -> dict[str, Any]:
     ports = [19262, 19263]
-    meta: dict[str, Any] = {"iteration": iteration, "startup_ms": {}, "memory": {}}
+    plan = _plan(args.samples, args.detail_samples, args.equip_samples, args.idle)
+    meta: dict[str, Any] = {"iteration": iteration, "startup_ms": {}, "memory": {}, "plan": plan}
     with ExitStack() as stack:
         procs: dict[int, subprocess.Popen] = {}
         for port, label, factory in zip(
@@ -242,12 +261,8 @@ def run(args: argparse.Namespace, iteration: int) -> dict[str, Any]:
             meta["memory"][f"{label}_ready"] = _process_memory_mib(proc.pid)
             print("startup", label, port, startup_ms, flush=True)
 
-        detail_samples = (
-            args.detail_samples if args.detail_samples is not None else args.samples
-        )
-        equip_samples = (
-            args.equip_samples if args.equip_samples is not None else detail_samples
-        )
+        detail_samples = plan["detail_samples"]
+        equip_samples = plan["equip_samples"]
         total_steps = args.samples + 2
 
         with (args.output / f"{iteration}.jsonl").open("x", encoding="utf8") as out:
@@ -273,11 +288,11 @@ def run(args: argparse.Namespace, iteration: int) -> dict[str, Any]:
                         order = ports[:: 1 if (i + iteration) % 2 == 0 else -1]
                         data = {p: call(p, prefix + url, payload) for p in order}
                         (x, t), (y, u) = (data[ports[0]], data[ports[1]])
-                        eq_ok = x == y
+                        eq_ok = equivalent(x, y)
                         row = [i, phase, d, op, t, u, eq_ok]
                         print(json.dumps(row), file=out, flush=True)
                         if not eq_ok:
-                            raise RuntimeError((iteration, i, phase, d, op, url, payload, "business mismatch"))
+                            raise RuntimeError((iteration, i, phase, d, op, "business mismatch"))
 
         for port, label in zip(ports, ("before", "after")):
             meta["memory"][f"{label}_end"] = _process_memory_mib(procs[port].pid)
@@ -289,14 +304,64 @@ def _pct(sorted_values: list[float], ratio: float) -> float:
     return sorted_values[idx]
 
 
+def _metadata(meta: dict, index: int) -> tuple[dict, int]:
+    try:
+        plan = _plan(**meta["plan"])
+        if meta["plan"] != plan or type(meta["iteration"]) is not int or meta["iteration"] != index:
+            raise ValueError("inconsistent benchmark plan or iteration")
+        observed = 0
+        for label in ("before", "after"):
+            elapsed = meta["startup_ms"][label]
+            if not _number(elapsed) or elapsed == 0:
+                raise ValueError("invalid startup duration")
+            for phase in ("ready", "end"):
+                memory = meta["memory"][f"{label}_{phase}"]
+                if memory is None:
+                    continue
+                if (not all(_number(memory[k]) for k in ("rss_mib", "peak_mib", "commit_mib"))
+                        or memory["rss_mib"] > memory["peak_mib"]
+                        or type(memory["processes"]) is not int or memory["processes"] < 1
+                        or type(memory["page_faults"]) is not int or memory["page_faults"] < 0):
+                    raise ValueError("invalid memory sample")
+                observed += 1
+    except (KeyError, TypeError) as exc:
+        raise ValueError("incomplete round metadata") from exc
+    return plan, observed
+
+
+def _expected(plan: dict):
+    for i in range(plan["samples"] + 2):
+        phase = "first" if i == 0 else "idle" if i > plan["samples"] else "warm"
+        for dataset in DATASETS:
+            for op in ("search", "catalog", "equip_filter", "detail"):
+                if phase == "warm" and (
+                    (op == "equip_filter" and i > plan["equip_samples"])
+                    or (op == "detail" and i > plan["detail_samples"])
+                ):
+                    continue
+                yield [i, phase, dataset, op]
+
+
 def summarize(output: Path, rounds: int, round_metas: list[dict[str, Any]]) -> dict[str, Any]:
+    if type(rounds) is not int or rounds < 1 or len(round_metas) != rounds:
+        raise ValueError("wrong number of rounds")
     rows: list[list[Any]] = []
+    observed = 0
     for index in range(rounds):
+        plan, available = _metadata(round_metas[index], index)
+        if plan != round_metas[0]["plan"]:
+            raise ValueError("inconsistent plans across rounds")
+        observed += available
+        per_round = len(DATASETS) * (8 + 2 * plan["samples"] + plan["detail_samples"] + plan["equip_samples"])
         lines = (output / f"{index}.jsonl").read_text(encoding="utf-8").splitlines()
-        batch = [json.loads(line) for line in lines]
-        if not batch or not all(r[6] for r in batch):
-            raise ValueError(f"incomplete or unequal round {index}")
-        rows.extend(batch)
+        if len(lines) != per_round:
+            raise ValueError(f"incomplete round {index}")
+        for line, expected in zip(lines, _expected(plan), strict=True):
+            row = json.loads(line)
+            if (not isinstance(row, list) or len(row) != 7 or type(row[0]) is not int or row[:4] != expected
+                    or row[6] is not True or not all(_number(ms) for ms in row[4:6])):
+                raise ValueError(f"invalid or unequal pair in round {index}")
+            rows.append(row)
 
     latency: dict[str, Any] = {}
     for d, op, phase in sorted({(r[2], r[3], r[1]) for r in rows}):
@@ -314,7 +379,7 @@ def summarize(output: Path, rounds: int, round_metas: list[dict[str, Any]]) -> d
         stats["p95_delta_pct"] = (
             round((after_p95 - before_p95) / before_p95 * 100.0, 2)
             if before_p95 > 0
-            else 0.0
+            else None
         )
         latency[f"{d}/{op}/{phase}"] = stats
 
@@ -329,10 +394,13 @@ def summarize(output: Path, rounds: int, round_metas: list[dict[str, Any]]) -> d
 
     return {
         "rounds": rounds,
+        "plan": plan,
+        "expected_pairs": per_round * rounds,
         "equal_pairs": len(rows),
         "mismatch_pairs": 0,
         "startup_ms": startup_summary,
         "memory_by_round": [m["memory"] for m in round_metas],
+        "memory_samples": {"expected": rounds * 4, "available": observed},
         "latency_ms": latency,
     }
 
@@ -347,8 +415,12 @@ def main() -> int:
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--idle", type=float, default=15.0)
     args = parser.parse_args()
-    if args.samples < 1 or args.rounds < 1 or args.idle < 0:
-        parser.error("positive samples and rounds required, idle must be nonnegative")
+    if args.rounds < 1:
+        parser.error("positive rounds required")
+    try:
+        _plan(args.samples, args.detail_samples, args.equip_samples, args.idle)
+    except ValueError as exc:
+        parser.error(str(exc))
     args.output.mkdir(parents=True, exist_ok=False)
     metas = [run(args, iteration) for iteration in range(args.rounds)]
     summary = summarize(args.output, args.rounds, metas)

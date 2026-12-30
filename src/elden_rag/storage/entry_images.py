@@ -11,15 +11,19 @@ Security & contract invariants:
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from functools import partial
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
+from stat import S_ISREG
 from typing import Any
 
 from elden_rag.domain.entry_images import EntryImage, EntryImageVariant
+from elden_rag.storage.overlay import file_identity
 
 _ALLOWED_VERIFICATION_BASES = frozenset({
     "same_entity_verified_icon_id_match",
@@ -27,6 +31,32 @@ _ALLOWED_VERIFICATION_BASES = frozenset({
     "skill_unique_weapon",
     "skill_shared_weapon_same_icon",
 })
+
+
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate image package field")
+    return fields
+
+
+def load_image_json(raw: bytes) -> Any:
+    """Read image bindings and their derived indexes with the same duplicate-key policy."""
+    try:
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
+    except RecursionError as exc:
+        raise ValueError("invalid image package structure") from exc
+
+
+def _build_ids(rag: str, details: Any) -> frozenset[str]:
+    if not isinstance(details, list) or any(not isinstance(k, str) or not k.strip() for k in details):
+        raise ValueError("invalid image detail build IDs")
+    return frozenset([rag, *details])
+
+
+def _file_stamp(info: os.stat_result) -> tuple[int, int, int]:
+    # Windows directory enumeration supplies these without opening each WebP.
+    return info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 class EntryImageStore:
@@ -43,6 +73,7 @@ class EntryImageStore:
         if api_prefix and not re.fullmatch(r"/datasets/[a-z][a-z0-9-]{0,47}", api_prefix):
             raise ValueError("invalid image dataset prefix")
         self.root = Path(root).resolve() if root is not None else None
+        self._api_prefix = api_prefix
         self.dataset_id = dataset_id
         self.rag_build_id = rag_build_id
         self.version: str | None = None
@@ -55,6 +86,8 @@ class EntryImageStore:
         self.images: dict[str, EntryImage] = {}
         self.mapped_images: dict[str, EntryImage] = {}
         self.files: dict[str, Path] = {}
+        self._file_stamps: dict[str, tuple[int, int, int]] = {}
+        self._manifests: dict[Path, tuple[int, int, int, int]] = {}
         self.mapping_meta: dict[str, Any] | None = None
 
         has_native_manifest = self.root is not None and (self.root / "manifest.json").is_file()
@@ -80,39 +113,62 @@ class EntryImageStore:
             )
 
         self.build_ids = self.native_build_ids | self.mapping_build_ids
+        self.check_current()
+
+    def _read_manifest(self, path: Path) -> bytes:
+        self._manifests[path] = file_identity(path)
+        return path.read_bytes()
+
+    def check_current(self) -> None:
+        """Check release and permission files once per operation, outside bulk entry loops."""
+        for path, identity in self._manifests.items():
+            if file_identity(path) != identity:
+                raise ValueError("image release or permission mapping changed")
 
     def _load_native_release(self, root: Path, *, rag_build_id: str, api_prefix: str) -> None:
         manifest_path = root / "manifest.json"
-        raw_bytes = manifest_path.read_bytes()
-        manifest = json.loads(raw_bytes.decode("utf-8"))
-        if manifest.get("schema_version") != 1 or manifest.get("rag_build_id") != rag_build_id:
+        raw_bytes = self._read_manifest(manifest_path)
+        manifest = load_image_json(raw_bytes)
+        if (not isinstance(manifest, dict) or type(manifest.get("schema_version")) is not int
+                or manifest["schema_version"] != 1 or manifest.get("rag_build_id") != rag_build_id):
             raise ValueError("image manifest is not paired with the active retrieval build")
-        version = manifest["asset_version"]
+        version = manifest.get("asset_version")
         if not isinstance(version, str) or not re.fullmatch(r"ei-[0-9a-f]{16}", version):
             raise ValueError("invalid image asset version")
         self.version = version
         self.manifest_sha256 = sha256(raw_bytes).hexdigest()
-        self.native_build_ids = frozenset([rag_build_id, *manifest.get("detail_build_ids", [])])
+        self.native_build_ids = _build_ids(rag_build_id, manifest.get("detail_build_ids", []))
 
         # Multiple forms often use exactly the same immutable image metadata.
         # Include the whole value in the key so invalid/extra fields still
         # undergo validation rather than inheriting another entry's model.
         models: dict[str, EntryImage] = {}
         loaded_images: dict[str, EntryImage] = {}
+        prefix = f"/media/entry-images/{version}/"
+        if not isinstance(manifest.get("entries"), dict):
+            raise ValueError("image entries must be an object")
         for key, value in manifest["entries"].items():
             signature = json.dumps(value, sort_keys=True, separators=(",", ":"))
             if signature not in models:
-                models[signature] = EntryImage.model_validate(value)
+                image = EntryImage.model_validate(value)
+                if len({v.label for v in image.alternatives}) != len(image.alternatives):
+                    raise ValueError("duplicate image variant label")
+                variants = (image, *image.alternatives)
+                if any(not v.thumbnail.url.startswith(prefix + "thumb/")
+                       or not v.detail.url.startswith(prefix + "detail/") for v in variants):
+                    raise ValueError("resource version differs from manifest or image role is invalid")
+                # Offline reviews must be able to examine the other bindings
+                # even if this one pairs two different icon numbers.
+                if any(v.thumbnail.url.rsplit("/", 1)[1] != v.detail.url.rsplit("/", 1)[1] for v in variants):
+                    continue
+                models[signature] = image
             loaded_images[key] = models[signature]
 
-        prefix = f"/media/entry-images/{version}/"
         asset_root = root / version
         directories: dict[str, tuple[Path, dict[str, os.DirEntry]]] = {}
-        for image in loaded_images.values():
+        for image in models.values():
             for variant in (image, *image.alternatives):
                 for resource in (variant.thumbnail, variant.detail):
-                    if not resource.url.startswith(prefix):
-                        raise ValueError("resource version differs from manifest")
                     relative = resource.url.removeprefix(prefix)
                     if relative in self.files:
                         continue
@@ -136,6 +192,7 @@ class EntryImageStore:
                     if not path.is_relative_to(asset_root):
                         raise ValueError("listed image is missing or escapes the release")
                     self.files[relative] = path
+                    self._file_stamps[relative] = _file_stamp(entry.stat())
 
         if api_prefix:
             def scoped(variant: EntryImage | EntryImageVariant) -> Any:
@@ -165,9 +222,10 @@ class EntryImageStore:
         dataset_id: str,
         source_stores: Mapping[str, EntryImageStore],
     ) -> None:
-        mapping_bytes = mapping_path.read_bytes()
-        raw = json.loads(mapping_bytes.decode("utf-8"))
-        if raw.get("schema_version") != 1:
+        mapping_bytes = self._read_manifest(mapping_path)
+        raw = load_image_json(mapping_bytes)
+        if (not isinstance(raw, dict) or type(raw.get("schema_version")) is not int
+                or raw["schema_version"] != 1):
             raise ValueError("unsupported image mapping schema_version")
         if raw.get("target_dataset") != dataset_id:
             raise ValueError("image mapping target_dataset does not match mounted dataset")
@@ -177,8 +235,13 @@ class EntryImageStore:
         if not isinstance(source_dataset, str) or source_dataset not in source_stores:
             raise ValueError("image mapping source_dataset store is unavailable")
         src_store = source_stores[source_dataset]
+        if src_store.dataset_id != source_dataset:
+            raise ValueError("image mapping source_dataset differs from registered store")
         if not src_store.version or not src_store.manifest_sha256:
             raise ValueError("source image store has no verified release manifest")
+        assert src_store.root is not None
+        native = src_store.root / "manifest.json"
+        self._manifests[native] = src_store._manifests[native]
         if raw.get("source_asset_version") != src_store.version:
             raise ValueError("image mapping source_asset_version mismatch")
         if raw.get("source_manifest_sha256") != src_store.manifest_sha256:
@@ -210,7 +273,8 @@ class EntryImageStore:
             if basis != "same_entity_verified_icon_id_match":
                 via_eid = spec.get("derived_via_entity_id")
                 via_kind = spec.get("derived_via_kind")
-                if not isinstance(via_eid, str) or not via_eid or via_kind not in {"ash_of_war", "weapon"}:
+                required_kind = "ash_of_war" if basis == "skill_direct_ash" else "weapon"
+                if not isinstance(via_eid, str) or not via_eid.strip() or via_kind != required_kind:
                     raise ValueError(f"derived skill image mapping {target_eid} lacks provenance chain")
 
             if entry_source_ds == dataset_id:
@@ -244,13 +308,13 @@ class EntryImageStore:
                 if not code.isdecimal() or int(code) != icon_id:
                     raise ValueError(f"mapped resource differs from verified icon ID for {target_eid}")
 
-            approved_alt_labels = spec.get("source_alternatives")
-            if isinstance(approved_alt_labels, list) and approved_alt_labels:
-                label_set = {str(lbl) for lbl in approved_alt_labels}
-                chosen_alts = tuple(v for v in base_img.alternatives if v.label in label_set)
-            else:
-                # Never implicitly expose unverified source alternatives
-                chosen_alts = ()
+            approved_alt_labels = spec.get("source_alternatives", [])
+            if (not isinstance(approved_alt_labels, list)
+                    or any(not isinstance(label, str) for label in approved_alt_labels)):
+                raise ValueError("invalid mapped image alternatives")
+            chosen_alts = tuple(v for v in base_img.alternatives if v.label in approved_alt_labels)
+            if len(chosen_alts) != len(approved_alt_labels):
+                raise ValueError("unknown or duplicate mapped image alternative")
 
             resolved[target_eid] = EntryImage(
                 thumbnail=chosen_thumb,
@@ -261,7 +325,7 @@ class EntryImageStore:
         self.mapped_images = resolved
         self._mapping_source = src_store
         self.mapping_sha256 = sha256(mapping_bytes).hexdigest()
-        self.mapping_build_ids = frozenset([rag_build_id, *raw.get("target_detail_build_ids", [])])
+        self.mapping_build_ids = _build_ids(rag_build_id, raw.get("target_detail_build_ids", []))
         self.mapping_meta = {
             "rules_version": raw.get("rules_version"),
             "target_release": raw.get("target_release"),
@@ -283,13 +347,69 @@ class EntryImageStore:
         return None
 
     def detail_path(self, image: EntryImage | EntryImageVariant) -> Path | None:
-        version, kind, filename = image.detail.url.split("/")[-3:]
-        if kind != "detail":
+        return self._detail_path(image, directories=None)
+
+    def thumbnail_path(self, image: EntryImage | EntryImageVariant) -> Path | None:
+        return self._resource_path(image.thumbnail.url, "thumb", directories=None)
+
+    @contextmanager
+    def detail_lookup(self) -> Iterator[Callable[[EntryImage | EntryImageVariant], Path | None]]:
+        """Check each canonical parent before and after one bulk digest pass."""
+        directories: set[Path] = set()
+        yield partial(self._detail_path, directories=directories)
+        for directory in directories:
+            if directory.resolve(strict=True) != directory:
+                raise ValueError("image directory changed during verification")
+
+    def _detail_path(
+        self, image: EntryImage | EntryImageVariant, *, directories: set[Path] | None,
+    ) -> Path | None:
+        return self._resource_path(image.detail.url, "detail", directories=directories)
+
+    def _resource_path(self, url: str, expected: str, *, directories: set[Path] | None) -> Path | None:
+        version, kind, filename = url.split("/")[-3:]
+        if kind != expected:
             return None
-        store = self if version == self.version else self._mapping_source
-        return store.file(version, kind, filename) if store else None
+        # Versions and numeric filenames are scoped to a dataset. The user's
+        # media URL and the bytes checked when mounting must have the same owner.
+        prefix = url.partition("/media/entry-images/")[0]
+        owner = None
+        for store in (self, self._mapping_source):
+            if store is None or prefix != store._api_prefix:
+                continue
+            path = store._file(version, kind, filename, directories)
+            if path is not None:
+                if owner is not None and owner != path:
+                    raise ValueError("ambiguous mapped image resource")
+                owner = path
+        return owner
 
     def file(self, version: str, kind: str, filename: str) -> Path | None:
+        try:
+            self.check_current()
+        except (OSError, ValueError):
+            return None
+        return self._file(version, kind, filename, None)
+
+    def _file(self, version: str, kind: str, filename: str, directories: set[Path] | None) -> Path | None:
         if not self.version or version != self.version:
             return None
-        return self.files.get(f"{kind}/{filename}")
+        relative = f"{kind}/{filename}"
+        path = self.files.get(relative)
+        if path is None:
+            return None
+        try:
+            info = path.stat(follow_symlinks=False)
+            if (not S_ISREG(info.st_mode) or not info.st_size or getattr(info, "st_reparse_tag", 0)
+                    or _file_stamp(info) != self._file_stamps[relative]):
+                return None
+            if directories is None:
+                if path.resolve(strict=True) != path:
+                    return None
+            elif path.parent not in directories:
+                if path.parent.resolve(strict=True) != path.parent:
+                    return None
+                directories.add(path.parent)
+        except (OSError, RuntimeError):
+            return None
+        return path

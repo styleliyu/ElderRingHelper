@@ -3,32 +3,61 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import ExitStack, suppress
 import heapq
 import json
 import logging
+from pathlib import Path
 import sqlite3
 import threading
-from typing import Any
-from urllib.parse import quote
+from typing import TYPE_CHECKING, Any
 import zlib
 
 from elden_rag.domain.equipment import NumericPredicate
 from elden_rag.domain.evidence_priority import EvidencePriority
+from elden_rag.storage import overlay as overlay_storage
 from elden_rag.storage.equipment_filtering import read_equipment
-from elden_rag.storage.serving_builder import EQUIPMENT_COLUMNS, prepare, prepare_overlay
-from elden_rag.storage.serving_contract import _COMPATIBLE_V1_RULES, _RULES, _binding
+from elden_rag.storage.serving_contract import (
+    _PREVIOUS_AXES_RULES,
+    _RULES,
+    _binding,
+    _check_base,
+    _check_layout,
+    _compatible_rules,
+    _matches,
+    _metadata,
+    _valid_source,
+)
 
+if TYPE_CHECKING:
+    from elden_rag.storage.serving_builder import prepare, prepare_overlay
 
 __all__ = ("ServingReads", "prepare", "prepare_overlay")
 
+_FileBinding = tuple[Path, tuple[int, int, int, int]]
 
-def _check_equipment_axes(db: sqlite3.Connection, *, overlay: bool) -> None:
-    schemas = ("base.table_info(equipment)", "main.table_info(ov_equipment_local)") if overlay else (
-        "main.table_info(equipment)",
-    )
-    for table in schemas:
-        if tuple(row[1] for row in db.execute("PRAGMA " + table)) != EQUIPMENT_COLUMNS:
-            raise ValueError("invalid equipment projection column order")
+
+def __getattr__(name: str) -> Any:
+    """Keep historical build imports without executing the writer on a read-only mount."""
+    if name in ("prepare", "prepare_overlay"):
+        from elden_rag.storage import serving_builder
+
+        return getattr(serving_builder, name)
+    raise AttributeError(name)
+
+
+def _unchanged(files: tuple[_FileBinding, ...]) -> bool:
+    try:
+        return all(overlay_storage.file_identity(path) == expected for path, expected in files)
+    except OSError:
+        return False
+
+
+def _close_connection(db: sqlite3.Connection) -> None:
+    # An optional reader's cleanup error must not hide the original failure.
+    # Interrupts still propagate after the remaining ExitStack callbacks run.
+    with suppress(Exception):
+        db.close()
 
 
 class ServingReads:
@@ -44,6 +73,7 @@ class ServingReads:
         uri: str | None = None,
         base_uri: str | None = None,
         views_sql: str | None = None,
+        files: tuple[_FileBinding, ...] = (),
     ):
         self.db, self.kind, self.overlay, self.build_id = db, kind, overlay, build_id
         self._has_inherited_chunks = bool(has_inherited_chunks)
@@ -51,6 +81,7 @@ class ServingReads:
         self._uri = uri
         self._base_uri = base_uri
         self._views_sql = views_sql
+        self._files = files
         self._owner_tid = threading.get_ident()
         self._tls = threading.local()
         self._conn_lock = threading.Lock()
@@ -65,13 +96,19 @@ class ServingReads:
         if conn is not None:
             return conn
         with self._conn_lock:
-            if self._closed:
+            # A reloaded package can reuse these paths. Never attach a new
+            # generation to an old reader, even in a newly created worker.
+            if self._closed or not _unchanged(self._files):
                 return self.db
-            conn = sqlite3.connect(self._uri, uri=True, check_same_thread=False)
-            conn.row_factory = sqlite3.Row
+            conn = None
             try:
+                conn = sqlite3.connect(self._uri, uri=True, check_same_thread=False)
+                conn.row_factory = sqlite3.Row
                 if self._base_uri:
                     conn.execute('ATTACH DATABASE ? AS base', (self._base_uri,))
+                if not _unchanged(self._files):
+                    conn.close()
+                    return self.db
                 if self._views_sql:
                     conn.executescript(self._views_sql)
                 conn.execute('PRAGMA query_only=ON')
@@ -81,29 +118,35 @@ class ServingReads:
                         conn.execute('PRAGMA mmap_size=134217728').fetchone()
                     except sqlite3.OperationalError:
                         pass
-            except Exception:
-                conn.close()
+                self._extra_dbs.append(conn)
+                self._tls.db = conn
+            except BaseException as exc:
+                if conn is not None:
+                    if self._extra_dbs and self._extra_dbs[-1] is conn:
+                        self._extra_dbs.pop()
+                    if getattr(self._tls, 'db', None) is conn:
+                        self._tls.db = None
+                    _close_connection(conn)
+                if isinstance(exc, (sqlite3.Error, OSError)):
+                    # A worker handle is optional. The owner opened its handle
+                    # with check_same_thread=False and verified both databases.
+                    logging.getLogger(__name__).debug("Reusing the pinned serving projection connection")
+                    return self.db
                 raise
-            self._tls.db = conn
-            self._extra_dbs.append(conn)
             return conn
 
     def close(self) -> None:
         with self._conn_lock:
+            if self._closed:
+                return
             self._closed = True
-            for conn in self._extra_dbs:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-            self._extra_dbs.clear()
-        if hasattr(self._tls, 'db'):
-            self._tls.db = None
-        if self.db is not None:
-            try:
-                self.db.close()
-            except Exception:
-                pass
+            workers, self._extra_dbs = self._extra_dbs, []
+            self._tls = threading.local()
+        with ExitStack() as cleanup:
+            if self.db is not None:
+                cleanup.callback(_close_connection, self.db)
+            for conn in reversed(workers):
+                cleanup.callback(_close_connection, conn)
 
     @classmethod
     def open_with_status(
@@ -132,35 +175,36 @@ class ServingReads:
             return None, status
         db = None
         try:
-            uri = 'file:' + quote(path.as_posix(), safe='/:%') + '?mode=ro'
+            uri = path.resolve().as_uri() + '?mode=ro'
+            primary = (path, overlay_storage.file_identity(path))
             db = sqlite3.connect(uri, uri=True, check_same_thread=False)
             db.row_factory = sqlite3.Row
-            records = db.execute("SELECT payload FROM metadata LIMIT 2").fetchall()
-            metadata = json.loads(records[0][0]) if len(records) == 1 else None
-            if (not isinstance(metadata, dict) or metadata.get("kind") not in ("rag", "detail")
-                    or type(metadata.get("overlay", False)) is not bool):
-                status['fallback_reason'] = 'invalid_metadata'
-                raise ValueError('invalid serving read projection metadata')
+            status['fallback_reason'] = 'invalid_metadata'
+            metadata = _metadata(db)
+            status['fallback_reason'] = None
             is_overlay = metadata.get('overlay', False)
+            kind = metadata['kind']
             status['overlay'] = is_overlay
             status['kind'] = metadata.get('kind')
             status['actual_rules'] = metadata.get('rules')
             status['actual_build_id'] = metadata.get('build_id')
             status['actual_database_sha256'] = metadata.get('database_sha256')
             expected = {**expected_base, 'version': 2} if is_overlay else expected_base
-            actual = {key: metadata.get(key) for key in expected}
-            binding_matches = all(
-                type(actual[key]) is type(value) and actual[key] == value
-                for key, value in expected.items() if key != "rules"
+            rules = metadata.get("rules")
+            expected_rules = expected.pop("rules")
+            binding_matches = (
+                _valid_source(repository, kind=kind, overlay=is_overlay)
+                and _matches(metadata, expected)
             )
-            if not binding_matches or actual["rules"] not in (expected["rules"], *_COMPATIBLE_V1_RULES):
-                db.close()
-                db = None
+            compatible = _compatible_rules(rules, expected_rules, public_only=repository.public_only)
+            if not binding_matches or not compatible:
                 status['fallback_reason'] = 'rules_mismatch' if binding_matches else 'binding_mismatch'
                 logging.getLogger(__name__).info('Serving read projection binding changed; using source repository')
                 return None, status
-            kind = metadata['kind']
-            has_axes = kind == 'detail' and actual['rules'] == _RULES
+            has_axes = kind == 'detail' and rules in (_RULES, _PREVIOUS_AXES_RULES)
+            status['fallback_reason'] = 'incomplete_tables'
+            _check_layout(db, schema="main", kind=kind, rules=rules, overlay=is_overlay)
+            status['fallback_reason'] = None
             if is_overlay:
                 from elden_rag.storage.overlay import resolve_base_path, sha256_file
                 ov_base = metadata.get('overlay_base')
@@ -171,13 +215,18 @@ class ServingReads:
                 exp_sha = ov_base.get('sha256')
                 status['overlay_base_path'] = raw_bp if isinstance(raw_bp, str) else None
                 status['overlay_base_expected_sha256'] = exp_sha if isinstance(exp_sha, str) else None
-                if not isinstance(raw_bp, str) or not isinstance(exp_sha, str):
+                if (not isinstance(raw_bp, str) or not raw_bp.strip()
+                        or not isinstance(exp_sha, str) or len(exp_sha) != 64):
                     status['fallback_reason'] = 'overlay_base_incomplete'
                     raise ValueError('incomplete overlay serving_reads base binding')
                 bp = resolve_base_path(raw_bp, path.parent)
+                if bp == path.resolve():
+                    status['fallback_reason'] = 'overlay_base_binding_mismatch'
+                    raise ValueError('overlay cannot be its own base')
                 if not bp.is_file():
                     status['fallback_reason'] = 'overlay_base_missing'
                     raise ValueError('overlay serving_reads base file missing')
+                files = (primary, (bp, overlay_storage.file_identity(bp)))
                 actual_bp_sha = (
                     mount_context.verified_file_sha256(bp)
                     if mount_context is not None
@@ -187,20 +236,16 @@ class ServingReads:
                 if actual_bp_sha != exp_sha:
                     status['fallback_reason'] = 'overlay_base_sha256_mismatch'
                     raise ValueError('overlay serving_reads base file sha256 mismatch')
-                base_uri = 'file:' + quote(bp.as_posix(), safe='/:%') + '?mode=ro'
+                base_uri = bp.as_uri() + '?mode=ro'
                 db.execute('ATTACH DATABASE ? AS base', (base_uri,))
+                status['fallback_reason'] = 'overlay_base_binding_mismatch'
+                _check_base(db, repository, schema="base", kind=kind, rules=rules)
+                if not _unchanged(files):
+                    raise ValueError('serving projection changed during verification')
+                status['fallback_reason'] = None
                 views_sql = ''
                 has_inherited_chunks = False
                 if kind == 'detail':
-                    has_row_excl = db.execute(
-                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ov_equipment_row_excluded'"
-                    ).fetchone() is not None
-                    excl_clause = (
-                        'WHERE NOT EXISTS (SELECT 1 FROM main.ov_equipment_row_excluded ex '
-                        'WHERE ex.entity_id = e.entity_id AND ex.context = e.context AND ex.ordinal = e.ordinal) '
-                        if has_row_excl
-                        else ''
-                    )
                     views_sql = (
                         'CREATE TEMP VIEW equipment_entities AS '
                         'SELECT entity_id FROM main.ov_base_equipment_entities '
@@ -208,13 +253,16 @@ class ServingReads:
                         'CREATE TEMP VIEW equipment AS '
                         'SELECT e.* FROM base.equipment e '
                         'JOIN main.ov_base_equipment_entities b ON b.entity_id = e.entity_id '
-                        + excl_clause
-                        + 'UNION ALL SELECT * FROM main.ov_equipment_local;'
+                        'WHERE NOT EXISTS (SELECT 1 FROM main.ov_equipment_row_excluded ex '
+                        'WHERE ex.entity_id = e.entity_id AND ex.context = e.context AND ex.ordinal = e.ordinal) '
+                        'UNION ALL SELECT * FROM main.ov_equipment_local;'
                     )
                     db.executescript(views_sql)
-                    if has_axes:
-                        _check_equipment_axes(db, overlay=True)
                 elif kind == 'rag':
+                    has_inherited_chunks = db.execute('SELECT 1 FROM main.ov_inherited_chunks LIMIT 1').fetchone() is not None
+                    if has_inherited_chunks and rules != _RULES:
+                        status['fallback_reason'] = 'rules_mismatch'
+                        raise ValueError("legacy projection lacks inherited chunk overrides")
                     views_sql = (
                         'CREATE TEMP VIEW chunks AS '
                         'SELECT ic.entity_id, ic.chunk_id, bc.content_type, bc.public '
@@ -222,57 +270,55 @@ class ServingReads:
                         'UNION ALL SELECT entity_id, chunk_id, content_type, public FROM main.ov_chunks_local;'
                         'CREATE TEMP VIEW evidence_selection AS '
                         'SELECT ic.chunk_id, ic.evidence_id, es.title, es.search_text, es.content_type, '
-                        'es.public, 1 AS sourced, json_array(ic.entity_id) AS owners '
+                        'es.public, json_array_length(ic.sources_json)>0 AS sourced, ic.owners '
                         'FROM main.ov_inherited_chunks ic '
                         'JOIN base.evidence_selection es ON es.chunk_id = ic.base_chunk_id '
                         'UNION ALL SELECT * FROM main.ov_evidence_selection_local;'
+                    ) if has_inherited_chunks else (
+                        'CREATE TEMP VIEW chunks AS SELECT * FROM main.ov_chunks_local;'
+                        'CREATE TEMP VIEW evidence_selection AS SELECT * FROM main.ov_evidence_selection_local;'
                     )
                     db.executescript(views_sql)
-                    has_inherited_chunks = db.execute('SELECT 1 FROM main.ov_inherited_chunks LIMIT 1').fetchone() is not None
                     try:
                         db.execute('PRAGMA mmap_size=134217728').fetchone()
                     except sqlite3.OperationalError:
                         logging.getLogger(__name__).debug('SQLite memory mapping unavailable')
                 db.execute('PRAGMA query_only=ON')
-                status['loaded'] = True
-                return (
-                    cls(
-                        db,
-                        kind,
-                        overlay=True,
-                        build_id=repository.build_id,
-                        has_inherited_chunks=has_inherited_chunks,
-                        has_equipment_axes=has_axes,
-                        uri=uri,
-                        base_uri=base_uri,
-                        views_sql=views_sql,
-                    ),
-                    status,
+                reader = cls(
+                    db,
+                    kind,
+                    overlay=True,
+                    build_id=repository.build_id,
+                    has_inherited_chunks=has_inherited_chunks,
+                    has_equipment_axes=has_axes,
+                    uri=uri,
+                    base_uri=base_uri,
+                    views_sql=views_sql,
+                    files=files,
                 )
+                status['loaded'] = True
+                return reader, status
 
+            if not _unchanged((primary,)):
+                raise ValueError('serving projection changed during verification')
             db.execute('PRAGMA query_only=ON')
-            required = {'equipment','equipment_entities'} if kind=='detail' else {'chunks','chunk_payloads','evidence_selection','fts_links'} if kind=='rag' else set()
-            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-            if not required or not required <= tables:
-                status['fallback_reason'] = 'incomplete_tables'
-                raise ValueError('incomplete serving read projection')
             if kind == 'rag':
                 # SQLite falls back to ordinary reads for unmapped pages.
                 try:
                     db.execute('PRAGMA mmap_size=134217728').fetchone()
                 except sqlite3.OperationalError:
                     logging.getLogger(__name__).debug('SQLite memory mapping unavailable')
-            if has_axes:
-                _check_equipment_axes(db, overlay=False)
+            reader = cls(db, kind, has_equipment_axes=has_axes)
             status['loaded'] = True
-            return cls(db, kind, has_equipment_axes=has_axes), status
-        except (sqlite3.Error, ValueError, KeyError, TypeError, OSError):
-            if db is not None:
-                db.close()
+            return reader, status
+        except (sqlite3.Error, ValueError, KeyError, TypeError, OSError, overlay_storage.OverlayBaselineError):
             if status['fallback_reason'] is None:
                 status['fallback_reason'] = 'open_error'
             logging.getLogger(__name__).warning('Serving read projection is unavailable; using source repository')
             return None, status
+        finally:
+            if db is not None and not status['loaded']:
+                _close_connection(db)
 
     @classmethod
     def open(cls, repository: Any, *, mount_context: Any | None = None) -> ServingReads | None:
@@ -284,7 +330,12 @@ class ServingReads:
         value['build_id'] = self.build_id
         value['chunk_id'] = row['chunk_id']
         value['evidence_id'] = row['evidence_id']
-        value['entity_ids'] = [row['entity_id']]
+        value['entity_ids'] = json.loads(row['owners'])
+        if row['category'] is not None:
+            value['category'] = row['category']
+        for field in ('document_ids', 'document_spans'):
+            if row[field] is not None:
+                value[field] = json.loads(row[field])
         value['sources'] = json.loads(row['sources_json'])
         if row['game_version'] is not None:
             value['game_version'] = row['game_version']
@@ -443,7 +494,7 @@ class ServingReads:
                     if self._has_inherited_chunks:
                         for row in conn.execute(
                             f'SELECT ic.chunk_id, ic.evidence_id, es.title, es.search_text, es.content_type, '
-                            f'es.public, 1 AS sourced, json_array(ic.entity_id) AS owners '
+                            f'es.public, json_array_length(ic.sources_json)>0 AS sourced, ic.owners '
                             f'FROM main.ov_inherited_chunks ic '
                             f'JOIN base.evidence_selection es ON es.chunk_id = ic.base_chunk_id '
                             f'WHERE ic.chunk_id IN ({ph})',
@@ -463,7 +514,7 @@ class ServingReads:
                     if self._has_inherited_chunks:
                         for row in conn.execute(
                             f'SELECT ic.chunk_id, ic.evidence_id, es.title, es.search_text, es.content_type, '
-                            f'es.public, 1 AS sourced, json_array(ic.entity_id) AS owners '
+                            f'es.public, json_array_length(ic.sources_json)>0 AS sourced, ic.owners '
                             f'FROM main.ov_inherited_chunks ic '
                             f'JOIN base.evidence_selection es ON es.chunk_id = ic.base_chunk_id '
                             f'WHERE ic.evidence_id IN ({ph})',

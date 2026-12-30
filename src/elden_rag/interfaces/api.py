@@ -79,7 +79,7 @@ from elden_rag.domain.scope import (
 from elden_rag.domain.entry_feedback import EntryFeedback
 from elden_rag.storage.feedback_repository import FeedbackRepository, FeedbackError
 from elden_rag.storage.entry_images import EntryImageStore
-from .boss_encounters import local_enemy_detail
+from .boss_encounters import local_enemy_detail, without_encounters
 from elden_rag.storage.enemy_status_flags import EnemyStatusFlagReader
 from .boss_resistances import router as boss_resistances_router
 from .catalog_routes import install_catalog_routes
@@ -98,7 +98,7 @@ from .map_routes import install_map_routes
 from .wiki_topics import install_wiki_topics
 from .provided_items import install_provided_items
 from .public_detail import public_detail
-from .public_read import is_public_release, listed_identity, public_read, show_media
+from .public_read import ReadAccess, current_entry_images, is_public_release, listed_identity, public_read
 from .seo_urls import listed_article
 from .quest_places import install_quest_places
 from .quest_directory import install_quest_directory
@@ -357,7 +357,9 @@ def _error(
     payload = ErrorResponse(build_id=build_id, code=code, message=message).model_dump(
         mode="json"
     )
-    return JSONResponse(status_code=status_code, content=payload)
+    return JSONResponse(
+        status_code=status_code, content=payload, headers={"Cache-Control": "private, no-store"},
+    )
 
 
 def _facade_error_status(code: FacadeErrorCode) -> int:
@@ -423,7 +425,74 @@ def create_app(
     visual_encoders: VisualEncoderPool | None = None,
     _icon_files: MountedIconFiles | None = None,
 ) -> FastAPI:
-    """Create an app; an unavailable index remains inspectable via health/version."""
+    """Assemble an app and transfer all owned readers to its lifespan on success."""
+    # Startup can fail before the ASGI lifespan is entered. Each constructor
+    # registers its own rollback as soon as a resource becomes available.
+    mounting = ExitStack()
+    try:
+        app = _assemble_app(
+            mounting,
+            service=service, facade=facade, answer_service=answer_service,
+            answer_runtime=answer_runtime, output_root=output_root, config_path=config_path,
+            project_root=project_root, mcp_server=mcp_server, mcp_enabled=mcp_enabled,
+            mcp_http_enabled=mcp_http_enabled, detail_enabled=detail_enabled,
+            random_enabled=random_enabled, feedback_config=feedback_config, ui_enabled=ui_enabled,
+            ui_default_entry=ui_default_entry, ui_dist=ui_dist, entry_images_root=entry_images_root,
+            entry_image_mapping_path=entry_image_mapping_path,
+            source_image_stores=source_image_stores, mcp_host=mcp_host,
+            answer_session_store=answer_session_store, answer_provider_probe=answer_provider_probe,
+            answer_session_runtime_factory=answer_session_runtime_factory, dataset_id=dataset_id,
+            datasets_config_path=datasets_config_path, optional_datasets=optional_datasets,
+            detail_output_root=detail_output_root, mount_context=mount_context,
+            visual_encoders=visual_encoders, _icon_files=_icon_files,
+        )
+    except BaseException as error:
+        try:
+            mounting.close()
+        except BaseException as cleanup_error:
+            raise error from cleanup_error
+        raise
+    mounting.pop_all()
+    return app
+
+
+def _assemble_app(
+    mounting: ExitStack,
+    *,
+    service: SearchService | None,
+    facade: KnowledgeFacade | None,
+    answer_service: Any | None,
+    answer_runtime: AnswerRuntime | None,
+    output_root: Path | str,
+    config_path: Path | str | None,
+    project_root: Path | str,
+    mcp_server: MCPServer | None,
+    mcp_enabled: bool | None,
+    mcp_http_enabled: bool | None,
+    detail_enabled: bool | None,
+    random_enabled: bool | None,
+    feedback_config: FeedbackConfig | None,
+    ui_enabled: bool | None,
+    ui_default_entry: bool | None,
+    ui_dist: Path | str | None,
+    entry_images_root: Path | str | None,
+    entry_image_mapping_path: Path | str | None,
+    source_image_stores: Mapping[str, EntryImageStore] | None,
+    mcp_host: str,
+    answer_session_store: AnswerSessionStore | None,
+    answer_provider_probe: Callable[[AnswerSessionConfig], None] | None,
+    answer_session_runtime_factory: Callable[
+        [AnswerSessionConfig, SearchService, RetryPolicy], Any
+    ]
+    | None,
+    dataset_id: str,
+    datasets_config_path: Path | str | None,
+    optional_datasets: frozenset[str] | None,
+    detail_output_root: Path | str | None,
+    mount_context: Any | None,
+    visual_encoders: VisualEncoderPool | None,
+    _icon_files: MountedIconFiles | None,
+) -> FastAPI:
 
     startup_error: str | None = None
     owns_service = service is None and facade is None
@@ -452,6 +521,7 @@ def create_app(
                 project_root=project_root,
                 mount_context=mount_context,
             )
+            mounting.callback(service.close)
         except (
             ConfigurationError,
             RepositoryVersionError,
@@ -465,6 +535,16 @@ def create_app(
     elif config_path is not None:
         runtime_config = load_config(config_path)
 
+    # The caller can reuse an injected service after teardown or a rejected
+    # mount. Keep its own scope and projection alive for the whole loan.
+    service_binding = ExitStack()
+    mounting.callback(service_binding.close)
+    if not owns_service and isinstance(service, SearchService):
+        for attribute in ("serving_dataset_id", "api_prefix", "quest_enabled"):
+            if attribute in vars(service):
+                service_binding.callback(setattr, service, attribute, getattr(service, attribute))
+            else:
+                service_binding.callback(vars(service).pop, attribute, None)
     if runtime_config is not None and isinstance(service, SearchService):
         service.quest_enabled = runtime_config.search.quest_enabled
 
@@ -496,41 +576,37 @@ def create_app(
                 and getattr(prepared, "_connection", None) is not None
                 and prepared.manifest == json.loads((detail_root / "current-manifest.json").read_text(encoding="utf-8"))
             )
-            detail_repository = (
-                prepared
-                if reuse_detail
-                else DetailReadOnlyRepository.open_current(detail_root, mount_context=mount_context)
-            )
-            if not reuse_detail:
-                attach_configured_scaling(detail_repository)
-            detail_projection_service = SearchService(
-                detail_repository,
-                defer_retrieval=True,
-                profile=Profile.LOCAL_FULL,
-                owns_repository=not reuse_detail,
-                quest_enabled=runtime_config.search.quest_enabled,
-                quest_search_enabled=runtime_config.search.quest_search_enabled,
-            )
-            attach_quest_projection = getattr(service, "attach_quest_projection", None)
-            if callable(attach_quest_projection):
-                quest_search_enabled = runtime_config.search.quest_search_enabled
-                if quest_search_enabled is None:
-                    quest_search_enabled = detail_projection_service.quest_search_enabled
-                attach_quest_projection(
-                    detail_repository,
-                    enabled=quest_search_enabled,
+            with ExitStack() as preparing:
+                detail_repository = (
+                    prepared
+                    if reuse_detail
+                    else DetailReadOnlyRepository.open_current(detail_root, mount_context=mount_context)
                 )
-            counts = detail_repository.counts()
-            detail_diagnostics = {
-                "status": "ready",
-                "schema_version": detail_repository.database_schema_version,
-                "build_id": detail_repository.build_id,
-                "recipes": counts.get("recipes", 0),
-                "recipe_ingredients": counts.get("recipe_ingredients", 0),
-                "relations": counts.get("relations", 0),
-                "crafting_ready": "recipes" in counts
-                and "recipe_ingredients" in counts,
-            }
+                if not reuse_detail:
+                    preparing.callback(detail_repository.close)
+                    attach_configured_scaling(detail_repository)
+                projection = SearchService(
+                    detail_repository,
+                    defer_retrieval=True,
+                    profile=Profile.LOCAL_FULL,
+                    owns_repository=not reuse_detail,
+                    quest_enabled=runtime_config.search.quest_enabled,
+                    quest_search_enabled=runtime_config.search.quest_search_enabled,
+                )
+                counts = detail_repository.counts()
+                detail_diagnostics = {
+                    "status": "ready",
+                    "schema_version": detail_repository.database_schema_version,
+                    "build_id": detail_repository.build_id,
+                    "recipes": counts.get("recipes", 0),
+                    "recipe_ingredients": counts.get("recipe_ingredients", 0),
+                    "relations": counts.get("relations", 0),
+                    "crafting_ready": "recipes" in counts
+                    and "recipe_ingredients" in counts,
+                }
+                detail_projection_service = projection
+                mounting.callback(projection.close)
+                preparing.pop_all()
         except (RepositoryVersionError, FileNotFoundError, OSError, ValueError) as exc:
             from elden_rag.storage.overlay import OverlayBaselineError
 
@@ -624,6 +700,7 @@ def create_app(
     catalog_repository_service = detail_projection_service or service
     if catalog_repository_service is not None and isinstance(getattr(catalog_repository_service, "repository", None), ReadOnlyRepository):
         catalog_service = CatalogService(catalog_repository_service.repository)
+        mounting.callback(catalog_service.close)
 
     if catalog_service is not None:
         scope_capability: ScopeCapability = scope_capability_from_catalog(catalog_service)
@@ -669,29 +746,53 @@ def create_app(
             if image_store.get(eid, build_id=catalog_service.build_id) is not None
         })
 
+    def release_mounted_readers(app: FastAPI, *, owned: bool) -> None:
+        # A withdrawal can detach these objects from app.state. Only close
+        # readers captured when this mount was assembled, never replacements.
+        with ExitStack() as shutdown:
+            if detail_projection_service is not None:
+                shutdown.callback(detail_projection_service.close)
+            if owned and service is not None:
+                shutdown.callback(service.close)
+            shutdown.callback(service_binding.close)
+            shutdown.callback(mounted_sessions.clear)
+            if catalog_service is not None:
+                shutdown.callback(catalog_service.close)
+            if mounted_comparison is not None:
+                shutdown.callback(mounted_comparison.close)
+            if mounted_encoders is not None:
+                shutdown.callback(mounted_encoders.clear)
+            shutdown.callback(release_visual_services, app)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        from elden_rag.interfaces.datasets import close_unstarted_datasets
+
         try:
             async with AsyncExitStack() as resources:
-                for child in app.state.dataset_apps.values():
-                    await resources.enter_async_context(child.router.lifespan_context(child))
+                # Every child already owns its readers. Its own finally block
+                # takes over upon entry, even if its session fails to start.
+                pending = dict(mounted_children)
+                try:
+                    for name, child in mounted_children:
+                        if app.state.dataset_apps.get(name) is not child:
+                            continue
+                        context = child.router.lifespan_context(child)
+                        del pending[name]
+                        await resources.enter_async_context(context)
+                except BaseException as startup_error:
+                    try:
+                        close_unstarted_datasets(pending.values())
+                    except BaseException as cleanup_error:
+                        raise startup_error from cleanup_error
+                    raise
+                # Detached before startup. No session was started for them.
+                close_unstarted_datasets(pending.values())
                 if app.state.mcp_http_enabled and app.state.mcp_server is not None:
                     await resources.enter_async_context(app.state.mcp_server.session_manager.run())
                 yield
         finally:
-            release_visual_services(app)
-            if visual_encoders is None:
-                app.state.visual_encoders.clear()
-            if app.state.comparison_store is not None:
-                app.state.comparison_store.close()
-            if catalog_service is not None:
-                catalog_service.close()
-            app.state.answer_sessions.clear()
-            active = app.state.search_service
-            if (owns_service or getattr(app.state, "dataset_owns_service", False)) and active is not None:
-                active.close()
-            if detail_projection_service is not None:
-                detail_projection_service.close()
+            release_mounted_readers(app, owned=owns_service or getattr(app.state, "dataset_owns_service", False))
 
     app = FastAPI(
         title="Elden RAG Search and Answer API",
@@ -701,6 +802,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.search_service = service
+    app.state.release_service_binding = service_binding.close
     if service is not None:
         service.serving_dataset_id = dataset_id
         service.api_prefix = "" if dataset_id == "eldenring" else f"/datasets/{dataset_id}"
@@ -739,8 +841,10 @@ def create_app(
             response.headers.setdefault("Cache-Control", "private, no-store")
         else:
             response = await call_next(request)
-        if path.startswith("/v1/entries/"):
+        if path.startswith("/v1/entries/") or path == "/v1/diagnostics":
             response.headers["Cache-Control"] = "private, no-store"
+        elif path.startswith("/v1/") and response.status_code >= 400:
+            response.headers.setdefault("Cache-Control", "private, no-store")
         response.headers.setdefault("X-Elden-Dataset", dataset_id)
         return response
 
@@ -853,7 +957,7 @@ def create_app(
         return detail.profile
 
     app.include_router(create_feedback_router(feedback_config, feedback_repository, validate_feedback_entry,
-                                              current_profile=lambda: require_facade().profile))
+                                              current_profile=lambda: require_facade().profile, owner=app))
 
     def require_answering_settings_access(
         request: Request,
@@ -1019,10 +1123,11 @@ def create_app(
             message = "无效的武器配置"
         elif request.url.path.endswith(("/v1/wearable-effects", "/v1/wearable-effects/catalog")):
             message = "无效的防具或护符选择"
-        elif request.url.path == "/v1/settings/answering":
+        elif request.url.path.endswith("/v1/settings/answering"):
             message = "answering settings request is invalid"
         else:
-            message = str(exc)
+            # A validation exception contains the submitted body and query values.
+            message = "请求参数无效，请检查必填项、类型和取值范围"
         return _error(
             code="invalid_request",
             message=message,
@@ -1065,17 +1170,23 @@ def create_app(
     async def repository_handler(
         request: Request, exc: RepositoryVersionError
     ) -> JSONResponse:
-        return _error(code="index_not_ready", message=str(exc), status_code=503)
+        return _error(code="index_not_ready", message="validated search index is unavailable", status_code=503)
 
     @app.exception_handler(HTTPException)
     async def http_handler(request: Request, exc: HTTPException) -> JSONResponse:
         code = "index_not_ready" if exc.status_code == 503 else "invalid_request"
-        return _error(
+        response = _error(
             code=code,
             message=str(exc.detail),
             status_code=exc.status_code,
             build_id=active_build_id(),
         )
+        for name, value in (exc.headers or {}).items():
+            if name.lower() in {"allow", "retry-after", "www-authenticate"}:
+                response.headers[name] = value
+            elif name.lower() == "cache-control" and value.lower() == "no-store":
+                response.headers[name] = value
+        return response
 
     error_responses: dict[int | str, dict[str, Any]] = {
         409: {"model": ErrorResponse, "description": "Cursor/build mismatch"},
@@ -1088,6 +1199,7 @@ def create_app(
         _icon_files = MountedIconFiles() if registry and image_store is not None else None
     elif not entry_image_mapping_path:
         _icon_files = None
+    mounting.callback(release_visual_services, app)
     install_catalog_routes(app, visual_encoders=visual_encoders, icon_files=_icon_files)
     install_entry_suggestions(app)
     install_comparison_route(app)
@@ -1148,6 +1260,7 @@ def create_app(
     @app.get("/v1/entities/random", response_model=RandomEntryResponse,
              responses={422: error_responses[422], 503: error_responses[503]})
     def random_entity(
+        request: Request,
         response: Response,
         scope: Literal["all", "base", "dlc"] = "all",
         strict_scope: bool = False,
@@ -1160,10 +1273,12 @@ def create_app(
                                 headers={"Cache-Control": "no-store"})
         if not effective_detail_enabled or detail_diagnostics.get("status") == "schema_unavailable":
             raise HTTPException(status_code=503, detail="validated detail index is unavailable")
+        access = ReadAccess.capture(request, dataset_id=dataset_id)
         scope_res = resolve_scope_request(scope, scope_capability, strict=strict_scope)
         selected = require_facade().get_random_entry(RandomEntryRequest(
             entity_type=entity_type, scope=scope_res.effective_scope, exclude_entity_id=exclude_entity_id,
         ))
+        access.require_current(request)
         return selected.model_copy(update={
             "requested_scope": scope_res.requested_scope,
             "effective_scope": scope_res.effective_scope,
@@ -1178,11 +1293,11 @@ def create_app(
     )
     def entries_summary(request: Request, body: EntrySummaryRequest, response: Response) -> EntrySummaryResponse:
         response.headers["Cache-Control"] = "private, no-store"
-        public = public_read(request)
+        access = ReadAccess.capture(request, dataset_id=dataset_id)
+        public = access.public
         service = app_state.search_service
         detail_projection_service = app_state.detail_projection_service
         catalog_service = app_state.catalog_service
-        image_store = app_state.entry_images if show_media(dataset_id, public=public) else None
         repo = None
         if detail_projection_service is not None and callable(getattr(getattr(detail_projection_service, "repository", None), "get_entities_many", None)):
             repo = detail_projection_service.repository
@@ -1192,6 +1307,7 @@ def create_app(
             raise HTTPException(status_code=503, detail="validated index is unavailable")
         unique_ids = list(dict.fromkeys(body.entity_ids))
         records = repo.get_entities_many(unique_ids)
+        image_store = current_entry_images(app_state, dataset_id, public=public, titles_only=access.titles_only)
         active_bid = repo.build_id
         rag_bid = service.repository.build_id if service is not None and getattr(service, "repository", None) is not None else active_bid
         items: list[EntrySummaryItem] = []
@@ -1215,7 +1331,9 @@ def create_app(
                 title = player_mechanic_text(title)
             img = None
             if image_store is not None:
-                img_model = image_store.get(lookup_id, build_id=active_bid) or image_store.get(lookup_id, build_id=rag_bid)
+                img_model = image_store.get(lookup_id, build_id=active_bid)
+                if img_model is None and rag_bid != active_bid:
+                    img_model = image_store.get(lookup_id, build_id=rag_bid)
                 if img_model is not None:
                     img = img_model.model_dump(mode="json")
             items.append(
@@ -1230,6 +1348,7 @@ def create_app(
                     mod_item=card.preview(source_version=mod_source_version(dataset_id, card)) if card else None,
                 )
             )
+        access.require_current(request)
         return EntrySummaryResponse(
             dataset_id=dataset_id,
             build_id=active_bid,
@@ -1244,9 +1363,12 @@ def create_app(
     )
     def entity(entity_id: str, request: Request, response: Response) -> EntityResponse:
         response.headers["Cache-Control"] = "private, no-store"
-        if public_read(request) and not is_public_release(request, entity_id=entity_id):
+        access = ReadAccess.capture(request, dataset_id=dataset_id)
+        if access.public and not is_public_release(request, entity_id=entity_id):
             raise KnowledgeFacadeError(FacadeErrorCode.NOT_FOUND)
-        return require_facade().get_legacy_entity(entity_id)
+        result = require_facade().get_legacy_entity(entity_id)
+        access.require_current(request)
+        return result
 
     if effective_detail_enabled:
         install_entry_access(app, Path(project_root))
@@ -1307,8 +1429,11 @@ def create_app(
             except (TypeError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             http_response.headers["Cache-Control"] = "private, no-store"
+            access = ReadAccess.capture(http_request, dataset_id=dataset_id)
             response = require_facade().get_entry_detail(request)
-            public = public_read(http_request)
+            public = access.public
+            if public or dataset_id != "eldenring":
+                response = without_encounters(response)
             if public:
                 visible = public_detail(
                     app_state, request.entity_id, response,
@@ -1332,9 +1457,10 @@ def create_app(
                     "guide_outfit": app_state.guide_outfits.get(eid),
                     "replacements": replacements,
                 })
-            image_store = app_state.entry_images if show_media(dataset_id, public=public) else None
+            image_store = current_entry_images(app_state, dataset_id, public=public, titles_only=access.titles_only)
             if image_store is not None:
                 response = response.model_copy(update={"image": image_store.get(response.entry.entity_id, build_id=response.build_id)})
+            access.require_current(http_request)
             return response
 
 
@@ -1356,7 +1482,8 @@ def create_app(
             cursor: str | None = None,
         ) -> RelationGraph:
             # The graph includes quotations and paths beyond the public chapter's scope.
-            if public_read(http_request):
+            access = ReadAccess.capture(http_request, dataset_id=dataset_id)
+            if access.public:
                 raise KnowledgeFacadeError(FacadeErrorCode.NOT_FOUND)
             try:
                 request = RelationGraphRequest(
@@ -1367,7 +1494,9 @@ def create_app(
                 )
             except (TypeError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
-            return require_facade().get_entry_graph(request)
+            graph = require_facade().get_entry_graph(request)
+            access.require_current(http_request)
+            return graph
 
         @app.get(
             "/v1/entries/{entity_id}/crafting",
@@ -1397,12 +1526,16 @@ def create_app(
                 )
             except (TypeError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
-            if public_read(http_request):
+            access = ReadAccess.capture(http_request, dataset_id=dataset_id)
+            if access.public:
                 catalog = app_state.catalog_service
                 if listed_article(catalog, request.entity_id) != request.entity_id:
                     raise KnowledgeFacadeError(FacadeErrorCode.NOT_FOUND)
-                return restricted_crafting(request, catalog.build_id)
-            return require_facade().get_crafting_links(request)
+                links = restricted_crafting(request, catalog.build_id)
+            else:
+                links = require_facade().get_crafting_links(request)
+            access.require_current(http_request)
+            return links
 
     @app.get(
         "/v1/health",
@@ -1451,7 +1584,10 @@ def create_app(
                     "ui_enabled": app_state.ui_enabled,
                     "ui_available": app_state.ui_available,
                     "mcp_enabled": app_state.mcp_enabled,
-                    "mcp_http": app_state.mcp_http_enabled,
+                    "mcp_http": bool(
+                        app_state.mcp_http_enabled and app_state.mcp_http_app is not None
+                        and app_state.mcp_http_app.allows(request)
+                    ),
                     "mcp_stdio": app_state.mcp_stdio_enabled,
                     "random_entry": effective_random_enabled and effective_detail_enabled,
                     "entry_feedback": feedback_config.enabled and effective_detail_enabled,
@@ -1549,27 +1685,46 @@ def create_app(
     def version() -> VersionResponse:
         return require_facade().version_info()
 
+    mounted_sessions = app.state.answer_sessions
+    mounted_encoders = app.state.visual_encoders if visual_encoders is None else None
     if dataset_id == "eldenring":
-        from elden_rag.interfaces.datasets import install_datasets
+        from elden_rag.interfaces.datasets import install_datasets, release_datasets
         from elden_rag.interfaces.seo_urls import mounted_catalogs
         if optional_datasets is None:
             raw_optional = os.environ.get("ELDEN_RAG_OPTIONAL_DATASETS", "")
             optional_datasets = frozenset(item.strip() for item in raw_optional.split(",") if item.strip())
-        with ExitStack() as mounting:
-            mounting.callback(release_visual_services, app)
-            for resource in (service if owns_service else None, detail_projection_service, catalog_service):
-                if resource is not None:
-                    mounting.callback(resource.close)
-            create_child = partial(create_app, _icon_files=_icon_files) if _icon_files else create_app
-            try:
-                install_datasets(app, registry, create_child=create_child, optional=optional_datasets)
-            finally:
-                if _icon_files:
-                    _icon_files.clear()
-            catalogs = mounted_catalogs(app)
-            for mounted in (app, *app.state.dataset_apps.values()):
-                mounted.state.public_catalogs = catalogs
-            mounting.pop_all()
+        create_child = partial(create_app, _icon_files=_icon_files) if _icon_files else create_app
+        try:
+            install_datasets(app, registry, create_child=create_child, optional=optional_datasets)
+            mounting.callback(release_datasets, app)
+        finally:
+            if _icon_files:
+                _icon_files.clear()
+        # Registration can change while publishing the catalogs. Use the
+        # same owners as rollback, captured before any publication hooks.
+        mounted_children, mounted_comparison = app.state.dataset_owners
+        catalogs = mounted_catalogs(app)
+        for mounted in (app, *app.state.dataset_apps.values()):
+            mounted.state.public_catalogs = catalogs
+    else:
+        mounted_children, mounted_comparison = (), None
+
+    app.state.release_mounted_readers = release_mounted_readers
+
+    # Attaching may retire the search service's previous projection. Wait
+    # until every mandatory route and child is ready before changing it.
+    if detail_projection_service is not None:
+        attach_quest_projection = getattr(service, "attach_quest_projection", None)
+        if not owns_service and isinstance(service, SearchService):
+            service_binding.enter_context(service.temporary_quest_projection(
+                detail_projection_service.repository,
+                enabled=detail_projection_service.quest_search_enabled,
+            ))
+        elif callable(attach_quest_projection):
+            attach_quest_projection(
+                detail_projection_service.repository,
+                enabled=detail_projection_service.quest_search_enabled,
+            )
     return app
 
 

@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import gc
 from types import SimpleNamespace
+from urllib.parse import urlencode
+from weakref import ref
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.testclient import TestClient
 import pytest
 
@@ -13,10 +16,17 @@ from elden_rag.application.catalog import CatalogService
 from elden_rag.application.weapon_coatings import Coating
 from elden_rag.application.weapon_effects import _COMBAT, _GAME_BUILD, _SOURCES, _TUTORIAL
 from elden_rag.config import Profile
+from elden_rag.interfaces import elemental_weapons as elemental_api
+from elden_rag.interfaces import shield_ashes as shield_api
+from elden_rag.interfaces import weapon_effects as effects_api
+from elden_rag.interfaces.shield_ashes import install_shield_ashes
 from elden_rag.interfaces.weapon_effects import install_weapon_effects
 from elden_rag.retrieval.pagination import CursorMismatch
+from elden_rag.storage.overlay import file_identity
+from elden_rag.storage.shield_ashes import ShieldAshReader
 from elden_rag.storage.skill_owners import SkillBinding, SkillOwnerHit
 from elden_rag.storage.weapon_effects import WeaponEffectPoint, WeaponEffectReader
+from elden_rag.storage.weapon_smithing import WeaponSmithingReader
 
 
 SWORD = "er:weapon:3000000"
@@ -88,11 +98,13 @@ def mounted(monkeypatch, tmp_path):
     state.candidates = ()
     state.ash_reads = []
     state.point = WeaponEffectPoint(SWORD, "3000000", "sha256:" + "1" * 64, True, False, True,
-                                    False, False, 106, True, same_motion=True)
+                                    False, False, 106, True, same_motion=True, upgrade_level=12)
 
     def repo(build, digest):
-        return SimpleNamespace(build_id=build, manifest={"database_sha256": digest * 64},
-                               verified_database_identity=(1, 2, 3, 4), public_only=False,
+        path = tmp_path / build
+        path.write_bytes(build.encode())
+        return SimpleNamespace(build_id=build, manifest={"active_build_id": build, "database_sha256": digest * 64},
+                               database_path=path, verified_database_identity=file_identity(path), public_only=False,
                                _overlay_mode=False, is_mod_guide=False)
 
     def service(repository):
@@ -134,10 +146,11 @@ def mounted(monkeypatch, tmp_path):
 
     monkeypatch.setattr(WeaponEffectReader, "compatible_ashes", compatible_ashes)
     state.reverse_reads = []
+    base = replace(state.point, upgrade_level=0)
     state.enchantments = (
-        replace(state.point, member_id=AXE, parameter_id="14500000", right_hand=False),
-        replace(state.point, affinity="heavy", parameter_id="3000100"),
-        state.point,
+        replace(base, member_id=AXE, parameter_id="14500000", right_hand=False),
+        replace(base, affinity="heavy", parameter_id="3000100"),
+        base,
     )
 
     def enchantable(self, repository, members):
@@ -217,7 +230,7 @@ def test_ashes_preserve_selected_affinity_and_exact_bound_skill_members(with_ash
     assert len(batches) <= 2 and any({ASH, OTHER_ASH, ART, ART_MEMBER} <= set(keys) for keys in batches)
     standard = state.point
     state.ashes = ((OTHER_ASH, ART_MEMBER),)
-    state.point = replace(standard, affinity="fire", parameter_id="3000400", enhance=False)
+    state.point = replace(standard, affinity="fire", parameter_id="3000400", enhance=False, upgrade_level=25)
     row = fetch(query="affinity=fire&upgrade_level=25").json()["conditions"]
     assert row["ashes"] == [{"id": OTHER_ASH, "skill_id": ART_MEMBER}]
     assert row["skill_id"] == SKILL and not row["can_enchant"]
@@ -248,6 +261,9 @@ def test_ash_reads_require_the_verified_weapon_coordinate_and_replaceable_slot(w
     catalog = state.catalog_service
     if problem == "wrong_affinity":
         state.point = replace(state.point, affinity="heavy", parameter_id="3000100")
+        data = fetch().json()
+        assert data["availability"] == "no_data" and data["conditions"] is None and not state.ash_reads
+        return
     elif problem == "locked":
         state.bindings = (replace(state.bindings[0], replaceable=False),)
     elif problem == "inferred":
@@ -357,7 +373,7 @@ def test_all_registered_media_share_the_forward_and_reverse_hand_check(media):
     spells = SORCERIES + INCANTATIONS
     assert set(weapon_effects._ENCHANTMENTS) == set(GREASES + spells)
     assert _links(fetch().json()["conditions"]) == [*GREASES, *spells, GRIP, _COMBAT]
-    state.point = state.enchantments[0]
+    state.point = replace(state.enchantments[0], upgrade_level=12)
     assert _links(fetch(AXE).json()["conditions"]) == [*GREASES, THROW, _COMBAT]
     state.point = replace(state.point, enhance=False)
     assert _links(fetch(AXE).json()["conditions"]) == [THROW, _COMBAT]
@@ -462,7 +478,7 @@ def test_configured_enchantment_changes_without_losing_a_verified_action(mounted
     assert _links(row) == [GREASE, MAGIC, LIGHTNING, GRIP, _COMBAT]
     assert row["links"][0]["name_en"] == "Example EN"
     assert all(term not in response.text for term in ("synthetic", "parameter_id", "local_regulation", "source_refs"))
-    state.point = replace(state.point, parameter_id="3000400", enhance=False)
+    state.point = replace(state.point, affinity="fire", parameter_id="3000400", enhance=False, upgrade_level=25)
     fire = fetch(query="affinity=fire&upgrade_level=25").json()
     assert (fire["affinity"], fire["upgrade_level"]) == ("fire", 25)
     assert fire["conditions"]["can_enchant"] is False and fire["conditions"]["skill_id"] == SKILL
@@ -636,7 +652,8 @@ def test_enchantable_weapons_page_by_article_before_expanding_affinities(mounted
 @pytest.mark.parametrize("owner", [GREASE, MAGIC, LIGHTNING])
 def test_enchantable_coordinates_have_the_same_medium_and_hand_as_forward_links(mounted, owner):
     fetch, state = mounted
-    state.enchantments += (replace(state.point, affinity="fire", parameter_id="3000400", enhance=False),)
+    state.enchantments += (replace(state.point, affinity="fire", parameter_id="3000400", enhance=False,
+                                   upgrade_level=0),)
     data = state.reverse(owner).json()
     assert data["hand"] == ("unspecified" if owner == GREASE else "right")
     assert data["total"] == (2 if owner == GREASE else 1)
@@ -701,3 +718,660 @@ def test_reverse_only_indexes_reopenable_visible_weapon_members(mounted, problem
 def test_enchantable_queries_reject_unknown_coordinates_before_indexing(mounted, query):
     _, state = mounted
     assert state.reverse(query=query).status_code == 422 and not state.reverse_reads
+
+
+@pytest.mark.parametrize("problem", ["duplicate", "revoked"])
+def test_reverse_does_not_publish_a_partial_or_duplicated_weapon_list(mounted, problem):
+    _, state = mounted
+    assert state.reverse().json()["availability"] == "available"
+    if problem == "duplicate":
+        state.enchantments += (state.enchantments[-1],)
+    else:
+        state.rows[SWORD]["revoked"] = True
+    result = state.reverse().json()
+    assert result["availability"] == "no_data" and result["total"] == 0
+
+
+@pytest.fixture
+def elemental_reader(monkeypatch, tmp_path):
+    """Call the handler directly. No server, transport, listener or production database."""
+    monkeypatch.delenv("ELDEN_RAG_PUBLIC_BASE_URL", raising=False)
+    app = FastAPI()
+    state = app.state
+    state.dataset_id = "eldenring"
+    state.detail_diagnostics = {"status": "ready", "build_id": "detail"}
+    state.detail_enabled = True
+    state.local_entry_pins = {"eldenring": {"rag": ["rag", "a" * 64], "detail": ["detail", "b" * 64]}}
+
+    def service(build, digest):
+        path = tmp_path / build
+        path.write_bytes(build.encode())
+        repo = SimpleNamespace(
+            build_id=build, manifest={"active_build_id": build, "database_sha256": digest * 64},
+            verified_database_identity=file_identity(path), database_path=path,
+            public_only=False, _overlay_mode=False, _closed=False, is_mod_guide=False,
+        )
+        return SimpleNamespace(repository=repo, serving_dataset_id="eldenring", profile=Profile.LOCAL_FULL)
+
+    state.search_service = service("rag", "a")
+    state.detail_projection_service = service("detail", "b")
+    detail = state.detail_projection_service.repository
+    detail.manifest.update(options={"detail_game_version": "1.17.1"},
+                           rag_baseline={"build_id": "rag", "database_sha256": "a" * 64})
+    state.catalog_service = SimpleNamespace(repository=detail, build_id="detail", _closed=False)
+    state.calls = 0
+    state.on_read = lambda: None
+
+    def read(catalog, repository, **kwargs):
+        assert catalog is state.catalog_service and repository is detail and kwargs["permitted"] is True
+        state.calls += 1
+        state.on_read()
+        return elemental_api.ElementalWeapons(build_id="detail", field="fire", level=12, items=())
+
+    monkeypatch.setattr(elemental_api, "_approved", lambda repo: repo is detail)
+    monkeypatch.setattr(elemental_api, "read_elemental_weapons", read)
+    elemental_api.install_elemental_weapons(app)
+    route = next(r for r in app.routes if r.path == "/v1/elemental-weapons")
+
+    def request(*, headers=(), client="127.0.0.1", host=b"localhost"):
+        req = Request({"type": "http", "app": app, "path": route.path, "scheme": "http",
+                       "query_string": b"field=fire&level=12", "headers": [(b"host", host), *headers],
+                       "client": (client, 1000) if client else None})
+        response = Response()
+        try:
+            return route.endpoint(req, response, field="fire", level="12")
+        finally:
+            assert response.headers["cache-control"] == "private, no-store"
+
+    return state, request
+
+
+@pytest.mark.parametrize("args", [
+    {"headers": [(b"x-forwarded-for", b"127.0.0.1")]}, {"headers": [(b"forwarded", b"for=localhost")]},
+    {"headers": [(b"origin", b"https://elsewhere.invalid")]}, {"headers": [(b"sec-fetch-site", b"cross-site")]},
+    {"client": "192.0.2.19"}, {"client": None}, {"host": b"remote.invalid"},
+])
+def test_elemental_requires_local_unforwarded_authority_before_any_read(elemental_reader, args):
+    state, request = elemental_reader
+    assert request().level == 12
+    with pytest.raises(HTTPException) as error:
+        request(**args)
+    assert error.value.status_code == 404 and state.calls == 1
+
+
+@pytest.mark.parametrize("during", [False, True], ids=["before", "during"])
+@pytest.mark.parametrize("fault", [
+    "rag_revoked", "detail_revoked", "rag_options", "detail_options", "rag_public", "detail_public",
+    "rag_replaced", "detail_replaced", "overlay", "public_base", "profile", "dataset", "pins", "catalog", "version",
+])
+def test_elemental_rechecks_both_bound_releases_before_return(elemental_reader, monkeypatch, fault, during):
+    state, request = elemental_reader
+    search = state.search_service.repository
+    detail = state.detail_projection_service.repository
+    assert request().build_id == "detail"
+
+    def revoke():
+        target = search if fault.startswith("rag_") else detail
+        if fault.endswith("_revoked"):
+            target.manifest["withdrawn"] = True
+        elif fault.endswith("_options"):
+            target.manifest.setdefault("options", {})["revoked"] = True
+        elif fault.endswith("_public"):
+            target.public_only = True
+        elif fault.endswith("_replaced"):
+            target.database_path.write_bytes(b"changed backing file")
+        elif fault == "overlay":
+            search._overlay_mode = True
+        elif fault == "public_base":
+            monkeypatch.setenv("ELDEN_RAG_PUBLIC_BASE_URL", "https://public.invalid")
+        elif fault == "profile":
+            state.search_service.profile = None
+        elif fault == "dataset":
+            state.dataset_id = "other"
+        elif fault == "pins":
+            state.local_entry_pins.clear()
+        elif fault == "catalog":
+            state.catalog_service._closed = True
+        elif fault == "version":
+            detail.manifest["options"]["detail_game_version"] = "1.16"
+
+    if during:
+        state.on_read = revoke
+    else:
+        revoke()
+    with pytest.raises(HTTPException) as error:
+        request()
+    assert error.value.status_code in (404, 503)
+    assert state.calls == 1 + int(during)
+
+
+@pytest.mark.parametrize("fault", ["revoked", "options", "overlay"])
+def test_search_layer_withdrawal_denies_both_directions_without_parameter_reads(mounted, fault):
+    fetch, state = mounted
+    repo = state.search_service.repository
+    if fault == "options":
+        repo.manifest["options"] = {"withdrawn": True}
+    elif fault == "revoked":
+        repo.manifest["revoked"] = True
+    else:
+        repo._overlay_mode = True
+    assert fetch().json()["availability"] == state.reverse().json()["availability"] == "no_data"
+    assert state.reads == state.ash_reads == state.reverse_reads == []
+
+
+def test_withdrawal_inside_effects_read_cannot_publish_prior_approval(mounted, monkeypatch):
+    fetch, state = mounted
+    original = WeaponEffectReader.read
+
+    def read(*args, **kwargs):
+        result = original(*args, **kwargs)
+        state.search_service.repository.manifest["revoked"] = True
+        return result
+
+    monkeypatch.setattr(WeaponEffectReader, "read", read)
+    result = fetch()
+    assert result.status_code == 503 and "conditions" not in result.json()
+    assert len(state.reads) == 1
+    assert fetch().json()["availability"] == "no_data" and len(state.reads) == 1
+
+
+def _mount_weapon_readers(tmp_path):
+    app = FastAPI()
+    install_weapon_effects(app, tmp_path)
+    install_shield_ashes(app, tmp_path)
+    endpoints = {r.path.rsplit("/", 1)[-1]: r.endpoint for r in app.routes if r.path.startswith("/v1/entries/")}
+    readers = {type(reader): reader for reader in app.state._route_readers.values()}
+    assert set(readers) == {WeaponEffectReader, WeaponSmithingReader, ShieldAshReader}
+    assert len(app.state._route_readers) == 3 and len(endpoints) == 5
+    return app, endpoints, readers
+
+
+def test_retaining_weapon_endpoints_releases_all_three_readers_and_their_original_locks(tmp_path):
+    def installed():
+        app, endpoints, readers = _mount_weapon_readers(tmp_path)
+        locks = [reader._lock for reader in readers.values()]
+        locks.extend(readers[cls]._reverse_lock for cls in (WeaponEffectReader, ShieldAshReader))
+        assert len(set(locks)) == 5
+        return list(endpoints.values()), [ref(obj) for obj in (app, *readers.values(), *locks)]
+
+    retained = []
+    for _ in range(2):
+        endpoints, references = installed()
+        retained.extend(endpoints)
+        gc.collect()
+        assert all(weak() is None for weak in references)
+    assert len(set(retained)) == 10
+
+
+def test_each_weapon_route_uses_its_own_bound_reader_and_denies_substitution(elemental_reader, tmp_path, monkeypatch):
+    state, _ = elemental_reader
+    app, endpoints, readers = _mount_weapon_readers(tmp_path)
+    state._route_readers = app.state._route_readers
+    app.state = state
+    foreign = FastAPI()
+    foreign.state = app.state
+    for module, key in (
+        (effects_api, "read_affinity_options"), (effects_api, "read_weapon_effects"),
+        (effects_api, "read_enchantable_weapons"), (effects_api, "read_weapon_smithing"),
+        (shield_api, "read_shield_ashes"),
+    ):
+        monkeypatch.setattr(module, key, lambda catalog, repo, reader, **kwargs: reader)
+    shared = {"affinity": "standard", "upgrade_level": 12}
+    routes = (
+        ("affinity-options", WeaponEffectReader, {"upgrade_level": 12}),
+        ("weapon-effects", WeaponEffectReader, shared),
+        ("enchantable-weapons", WeaponEffectReader, {"affinity": "standard", "limit": 5,
+                                                     "weapon_type": None, "cursor": None}),
+        ("smithing", WeaponSmithingReader, {"affinity": "standard", "from_level": 0, "to_level": 12}),
+        ("shield-ashes", ShieldAshReader, shared),
+    )
+
+    def invoke(owner, name, params):
+        query = urlencode({k: v for k, v in params.items() if v is not None}).encode()
+        request = Request({"type": "http", "app": owner, "scheme": "http", "path": "/" + name,
+                           "query_string": query, "headers": [(b"host", b"localhost")], "client": ("127.0.0.1", 1)})
+        return endpoints[name](request, Response(), SWORD, **params)
+
+    for name, cls, params in routes:
+        assert invoke(app, name, params) is invoke(app, name, params) is readers[cls]
+        with pytest.raises(HTTPException) as error:
+            invoke(foreign, name, params)
+        assert error.value.status_code == 503 and error.value.headers == {"Cache-Control": "private, no-store"}
+    del app.state._route_readers
+    for name, _, params in routes:
+        with pytest.raises(HTTPException) as error:
+            invoke(app, name, params)
+        assert error.value.status_code == 503 and error.value.headers == {"Cache-Control": "private, no-store"}
+
+
+@pytest.mark.parametrize("scope,field,value", [
+    ("item", "availability", "no_data"), ("item", "display_allowed", False),
+    ("item", "unknown", True), ("item", "name_zh", "来自另一版"),
+    ("source", "display_allowed", False), ("source", "availability", "withdrawn"),
+    ("source", "unknown", True),
+])
+def test_denied_or_relabelled_consumable_cannot_supply_either_direction(mounted, scope, field, value):
+    fetch, state = mounted
+    item = state.rows[GREASE]
+    target = item if scope == "item" else item["source_refs"][1]
+    target[field] = value
+    links = _links(fetch().json()["conditions"])
+    assert GREASE not in links and MAGIC in links
+    assert state.reverse(GREASE).json()["availability"] == "no_data"
+    assert state.reverse_reads == []
+    del target[field]
+    assert GREASE in _links(fetch().json()["conditions"])
+    assert state.reverse(GREASE).json()["total"] == 2
+
+
+@pytest.mark.parametrize("fault", ["item", "source", "catalog", "identity"])
+def test_reverse_withdrawal_during_parameter_lookup_never_publishes_a_page(mounted, monkeypatch, fault):
+    _, state = mounted
+    before = WeaponEffectReader.enchantable
+
+    def withdraw(*args, **kwargs):
+        points = before(*args, **kwargs)
+        if fault == "item":
+            state.rows[GREASE]["withdrawn"] = True
+        elif fault == "source":
+            state.rows[GREASE]["source_refs"][0]["revoked"] = True
+        elif fault == "catalog":
+            state.catalog_service.article_names[GREASE] = "重新登记的同号条目"
+        else:
+            state.catalog_service.member_ids[SWORD] = (AXE,)
+        return points
+
+    original = state.catalog_service.article_names[GREASE]
+    with monkeypatch.context() as edit:
+        edit.setattr(WeaponEffectReader, "enchantable", withdraw)
+        data = state.reverse(GREASE, "limit=1").json()
+        assert data["availability"] == "no_data" and data["total"] == 0
+        assert not data["items"] and not data["affinities"] and data["next_cursor"] is None
+    state.rows[GREASE].pop("withdrawn", None)
+    state.rows[GREASE]["source_refs"][0].pop("revoked", None)
+    state.catalog_service.article_names[GREASE] = original
+    state.catalog_service.member_ids[SWORD] = (SWORD,)
+    assert state.reverse(GREASE).json()["total"] == 2
+
+
+@pytest.mark.parametrize("fault", ["item", "source", "membership", "skill"])
+def test_forward_rechecks_link_evidence_after_optional_spell_reads(mounted, monkeypatch, fault):
+    fetch, state = mounted
+
+    def withdraw(*_):
+        if fault == "item":
+            state.rows[GREASE]["revoked"] = True
+        elif fault == "source":
+            state.rows[GREASE]["source_refs"][0]["withdrawn"] = True
+        elif fault == "membership":
+            state.catalog_service.member_ids[GREASE] = (GREASE, MAGIC)
+        else:
+            state.rows[SKILL]["display_allowed"] = False
+        return {}
+
+    monkeypatch.setattr(weapon_effects, "read_spell_costs", withdraw)
+    row = fetch().json()["conditions"]
+    assert row["can_enchant"] and MAGIC in _links(row)
+    if fault == "skill":
+        assert row["skill_id"] is None and row["ashes"] is None
+    else:
+        assert GREASE not in _links(row)
+
+
+@pytest.mark.parametrize("fault", ["weapon", "weapon_ref", "wrong_kind"])
+def test_withdrawn_weapon_evidence_cannot_authorize_conditions_or_costs(mounted, fault):
+    fetch, state = mounted
+    row = state.rows[SWORD]
+    if fault == "weapon":
+        row["withdrawn"] = True
+    elif fault == "weapon_ref":
+        row["source_refs"][0]["revoked"] = True
+    else:
+        row["entity_type"] = "shield"
+    assert fetch().json()["conditions"] is None
+    assert state.reverse(GREASE).json()["availability"] == "no_data"
+
+
+@pytest.mark.parametrize("change", ["member", "hand", "affinity", "category", "relabel"])
+def test_reverse_cursor_cannot_continue_across_a_changed_verified_population(mounted, change):
+    _, state = mounted
+    cursor = state.reverse(query="limit=1").json()["next_cursor"]
+    assert cursor
+    catalog = state.catalog_service
+    if change == "member":
+        catalog.member_ids[AXE] = ()
+    elif change == "hand":
+        state.enchantments = tuple(replace(p, enhance=False) if p.member_id == AXE else p for p in state.enchantments)
+    elif change == "affinity":
+        state.enchantments = tuple(p for p in state.enchantments if p.affinity != "heavy")
+    elif change == "category":
+        catalog.equipment_hints[AXE]["weapon_type"] = 11
+    else:
+        catalog.article_names[GREASE] = "同号另一物"
+    with pytest.raises(CursorMismatch):
+        state.reverse(query=f"limit=1&cursor={cursor}")
+
+
+@pytest.mark.parametrize("change", ["base", "affinity", "mislabel"])
+def test_reverse_refuses_borrowed_parameters_and_names(mounted, change):
+    _, state = mounted
+    if change == "mislabel":
+        state.rows[SWORD]["name_zh"] = "另一把剑"
+    else:
+        parameter = "14500000" if change == "base" else "3000400"
+        state.enchantments = (*state.enchantments[:-1], replace(state.enchantments[-1], parameter_id=parameter))
+    result = state.reverse().json()
+    assert result["availability"] == "no_data" and not result["items"] and not result["affinities"]
+
+
+@pytest.mark.parametrize("change", ["active", "ash", "skill", "membership"])
+def test_late_withdrawal_removes_the_whole_verified_ash_set_without_extra_reads(with_ashes, monkeypatch, change):
+    fetch, state = with_ashes
+    repo = state.detail_projection_service.repository
+    before = repo.get_entities_many
+    batches = []
+
+    def observe(keys):
+        batches.append(keys)
+        return before(keys)
+
+    def revoke(*_):
+        if change == "active":
+            state.rows[SKILL]["source_refs"][1]["revoked"] = True
+        elif change == "ash":
+            state.rows[OTHER_ASH]["display_allowed"] = False
+        elif change == "skill":
+            state.rows[ART_MEMBER]["source_refs"][0]["withdrawn"] = True
+        else:
+            state.catalog_service.member_ids[ART] = (ART,)
+        return {}
+
+    monkeypatch.setattr(repo, "get_entities_many", observe)
+    monkeypatch.setattr(weapon_effects, "read_spell_costs", revoke)
+    row = fetch().json()["conditions"]
+    assert row["ashes"] is None and row["can_enchant"] and GREASE in _links(row)
+    assert row["skill_id"] == (None if change == "active" else SKILL)
+    assert sum(OTHER_ASH in batch for batch in batches) == 1
+
+
+@pytest.mark.parametrize("key,value", [
+    ("subcategory", "shield"), ("subcategory", "ammo"), ("subcategory", "arrow"), ("subcategory", "bolt"),
+    ("name_zh", "另一版的混种大剑"), ("context", "pvp"),
+])
+def test_same_id_does_not_override_a_conflicting_weapon_declaration(mounted, key, value):
+    fetch, state = mounted
+    state.rows[SWORD][key] = value
+    assert fetch().json()["availability"] == "no_data"
+    assert state.reverse().json()["availability"] == "no_data"
+    del state.rows[SWORD][key]
+    assert fetch().json()["availability"] == "available"
+    assert state.reverse().json()["total"] == 2
+
+
+@pytest.mark.parametrize("change", ["sibling", "active", "identity", "gone"])
+@pytest.mark.parametrize("empty", [False, True])
+def test_ash_confirmation_cannot_outlive_the_slot_or_member(with_ashes, change, empty, monkeypatch):
+    fetch, state = with_ashes
+    catalog = state.catalog_service
+
+    def select(*_):
+        if change == "sibling":
+            catalog.member_ids[SKILL] = (SKILL, ART_MEMBER)
+        elif change == "active":
+            catalog.member_ids[SKILL] = ()
+        elif change == "identity":
+            catalog._canonical_by_member[SKILL] = ART
+        else:
+            catalog._all_entity_ids.remove(SKILL)
+        return () if empty else state.ashes
+
+    monkeypatch.setattr(WeaponEffectReader, "compatible_ashes", select)
+    row = fetch().json()["conditions"]
+    assert row["ashes"] is None and row["can_enchant"] and GREASE in _links(row)
+
+
+@pytest.mark.parametrize("level", [1, 12, False, 0.0])
+def test_reverse_only_accepts_points_bound_to_the_exact_integer_base_level(mounted, level):
+    _, state = mounted
+    base = state.enchantments
+    state.enchantments = (*base[:-1], replace(base[-1], upgrade_level=level))
+    result = state.reverse(query="limit=1").json()
+    assert result["availability"] == "no_data" and result["total"] == 0 and result["next_cursor"] is None
+    state.enchantments = base
+    assert state.reverse(query="limit=1").json()["total"] == 2
+
+
+@pytest.mark.parametrize("change", [
+    {"upgrade_level": 0}, {"upgrade_level": 12.0}, {"parameter_id": "3000400"},
+    {"affinity": "fire"}, {"affinity": "fire", "parameter_id": "3000400"},
+])
+def test_forward_conditions_require_the_exact_requested_parameter_and_level(with_ashes, change):
+    fetch, state = with_ashes
+    state.point = replace(state.point, **change)
+    data = fetch().json()
+    assert data["availability"] == "no_data" and data["conditions"] is None and not state.ash_reads
+
+
+SHIELD, OTHER_SHIELD = "er:weapon:31130000", "er:weapon:31190000"
+
+
+@pytest.fixture
+def shield_choices(with_ashes, tmp_path, monkeypatch):
+    _, state = with_ashes
+    for key in (SHIELD, OTHER_SHIELD):
+        _add_article(state, key, "shield")
+    state.point = replace(state.point, member_id=SHIELD, parameter_id="31130000")
+    state.candidates = tuple(replace(row, weapon_id=SHIELD) for row in state.candidates)
+    repo = state.detail_projection_service.repository
+    batch = repo.get_entities_many
+
+    def read_entity(key):
+        state.reads.append(key)
+        return state.rows.get(key)
+
+    def read_batch(keys):
+        state.reads.append(tuple(keys))
+        return batch(keys)
+
+    def read_point(self, repository, member, affinity, level):
+        assert repository is repo and member == SHIELD
+        state.on_point()
+        return state.point
+
+    state.on_point = lambda: None
+    repo.get_entity = read_entity
+    repo.get_entities_many = read_batch
+    monkeypatch.setattr(ShieldAshReader, "read_shield", read_point)
+    reader = ShieldAshReader(tmp_path)
+
+    def fetch(affinity="standard", level=12, *, permitted=True, dataset="eldenring"):
+        return shield_api.read_shield_ashes(
+            state.catalog_service, repo, reader, entity_id=SHIELD, affinity=affinity, level=level,
+            dataset_id=dataset, permitted=permitted,
+        )
+
+    return fetch, state
+
+
+@pytest.mark.parametrize("change", [
+    {"member_id": OTHER_SHIELD, "parameter_id": "31190000"},
+    {"affinity": "fire", "parameter_id": "31130400"},
+    {"parameter_id": "31130400"}, {"upgrade_level": 0}, {"upgrade_level": 12.0},
+    {"revision": "sha256:" + "2" * 64},
+])
+def test_shield_rejects_substituted_point_before_skill_or_ash_reads(shield_choices, change):
+    fetch, state = shield_choices
+    original = state.point
+    state.point = replace(original, **change)
+    state.candidates = tuple(replace(row, weapon_id=state.point.member_id) for row in state.candidates)
+    result = fetch()
+    assert result.source_revision is result.skill_id is result.ashes is None
+    assert state.reads == [SHIELD] and not state.ash_reads
+    state.point = original
+    state.ashes = ()
+    assert fetch().ashes == ()
+
+
+@pytest.mark.parametrize("when,key,source", [
+    ("point", SHIELD, False), ("point", SHIELD, True),
+    ("options", SHIELD, False), ("options", SHIELD, True),
+    ("options", SKILL, False), ("options", SKILL, True),
+    ("options", ASH, True), ("options", ART_MEMBER, False),
+])
+def test_shield_rechecks_held_records_after_ash_lookup(shield_choices, when, key, source):
+    fetch, state = shield_choices
+    repo = state.detail_projection_service.repository
+    row = state.rows[key]["source_refs"][0] if source else state.rows[key]
+    batch = repo.get_entities_many
+
+    def revoke():
+        row["withdrawn"] = True
+
+    def read_batch(keys):
+        result = batch(keys)
+        revoke()
+        return result
+
+    if when == "point":
+        state.on_point = revoke
+    else:
+        repo.get_entities_many = read_batch
+    denied = fetch()
+    assert denied.source_revision is denied.skill_id is denied.ashes is None
+    if when == "point":
+        assert state.reads == [SHIELD] and not state.ash_reads
+    del row["withdrawn"]
+    state.on_point = lambda: None
+    repo.get_entities_many = batch
+    state.reads.clear()
+    valid = fetch()
+    assert valid.skill_id == SKILL and valid.source_revision == state.point.revision
+    assert tuple((item.id, item.skill_id) for item in valid.ashes) == state.ashes
+    assert state.reads == [SHIELD, SKILL, (ASH, OTHER_ASH, ART, ART_MEMBER)]
+
+
+@pytest.mark.parametrize("affinity,level,parameter", [
+    ("standard", 0, "31130000"), ("fire", 12, "31130400"), ("occult", 25, "31131200"),
+])
+def test_shield_keeps_exact_affinity_and_level_at_boundaries(shield_choices, affinity, level, parameter):
+    fetch, state = shield_choices
+    state.point = replace(state.point, affinity=affinity, upgrade_level=level, parameter_id=parameter)
+    result = fetch(affinity, level)
+    assert (result.entity_id, result.affinity, result.upgrade_level) == (SHIELD, affinity, level)
+    assert result.skill_id == SKILL and len(result.ashes) == 2
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"level": False}, {"level": 12.0}, {"level": -1}, {"level": 26}, {"affinity": "unknown"},
+    {"dataset": "shared-edition"}, {"permitted": 1}, {"permitted": False},
+])
+def test_invalid_shield_requests_do_not_open_local_rows(shield_choices, kwargs):
+    fetch, state = shield_choices
+    with pytest.raises(weapon_effects.UnknownWeaponEntry):
+        fetch(**kwargs)
+    assert not state.reads and not state.ash_reads
+
+
+@pytest.fixture
+def shield_route(shield_choices, tmp_path):
+    _, state = shield_choices
+    app = FastAPI()
+    app.state = state
+    state.detail_enabled = True
+    state.detail_diagnostics["build_id"] = "detail"
+    install_shield_ashes(app, tmp_path)
+    route = next(r for r in app.routes if r.path.endswith("/shield-ashes"))
+
+    def read(query=b"upgrade_level=12&affinity=standard"):
+        request = Request({"type": "http", "app": app, "path": route.path, "scheme": "http",
+                           "query_string": query, "headers": [(b"host", b"localhost")], "client": ("127.0.0.1", 1)})
+        response = Response()
+        try:
+            return route.endpoint(request, response, SHIELD, affinity="standard", upgrade_level=12)
+        finally:
+            assert response.headers["cache-control"] == "private, no-store"
+
+    return read, state
+
+
+@pytest.mark.parametrize("query", [
+    b"affinity=fire&upgrade_level=12", b"affinity=standard&upgrade_level=012",
+    b"upgrade_level=12&upgrade_level=12", b"affinity=standard&upgrade_level=12&affinity=standard",
+])
+def test_shield_route_binds_each_query_axis_once(shield_route, query):
+    read, state = shield_route
+    with pytest.raises(HTTPException) as error:
+        read(query)
+    assert error.value.status_code == 422 and not state.reads
+    assert read().skill_id == SKILL
+
+
+@pytest.mark.parametrize("fault", ["search", "detail", "catalog", "version", "overlay", "public", "pins"])
+def test_shield_route_denies_release_change_and_retries_from_clean_evidence(shield_route, fault):
+    read, state = shield_route
+    repo = state.detail_projection_service.repository
+    search = state.search_service.repository
+    baseline = read()
+    assert baseline.skill_id == SKILL
+    with pytest.MonkeyPatch.context() as patch:
+        def change():
+            if fault == "search":
+                patch.setitem(search.manifest, "revoked", True)
+            elif fault == "detail":
+                patch.setitem(repo.manifest, "revoked", True)
+            elif fault == "catalog":
+                patch.setattr(state.catalog_service, "_closed", True, raising=False)
+            elif fault == "version":
+                patch.setitem(repo.manifest["options"], "detail_game_version", "1.16")
+            elif fault == "overlay":
+                patch.setattr(repo, "_overlay_mode", True)
+            elif fault == "public":
+                patch.setattr(repo, "public_only", True)
+            else:
+                patch.delitem(state.local_entry_pins, "eldenring")
+
+        patch.setattr(state, "on_point", change)
+        for _ in range(2):
+            with pytest.raises(HTTPException) as error:
+                read()
+            assert error.value.status_code in (404, 503)
+    assert read() == baseline
+
+
+@pytest.mark.parametrize("change", ["foreign_name", "renamed", "regroup", "hidden", "retracted", "replacement"])
+def test_shield_does_not_publish_drifted_active_skill(shield_choices, change):
+    fetch, state = shield_choices
+    catalog = state.catalog_service
+    repo = state.detail_projection_service.repository
+    batch = repo.get_entities_many
+
+    def read(keys):
+        result = batch(keys)
+        if change == "foreign_name":
+            state.rows[SKILL]["name_zh"] = "另一版本的战技"
+        elif change == "renamed":
+            catalog.article_names[SKILL] = "另一版本的战技"
+        elif change == "regroup":
+            catalog._canonical_by_member[SKILL] = ART
+            catalog.member_ids[ART] = (*catalog.member_ids[ART], SKILL)
+        elif change == "hidden":
+            catalog._all_entity_ids.remove(SKILL)
+        elif change == "retracted":
+            state.rows[SKILL]["source_refs"][0]["display_allowed"] = False
+        else:
+            state.rows[SKILL]["entity_id"] = ART
+        return result
+
+    repo.get_entities_many = read
+    result = fetch()
+    assert result.source_revision is result.skill_id is result.ashes is None
+
+
+def test_shield_accepts_verified_active_member_under_a_distinct_skill_article(shield_choices):
+    fetch, state = shield_choices
+    parent = "er:skill:105"
+    _add_article(state, parent, "skill")
+    state.catalog_service._canonical_by_member[SKILL] = parent
+    state.catalog_service.member_ids[parent] = (parent, SKILL)
+    state.rows[SKILL]["name_zh"] = "原始技能成员"
+    assert fetch().skill_id == SKILL

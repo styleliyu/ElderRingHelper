@@ -42,8 +42,10 @@ from elden_rag.application.quest_labels import _label
 from elden_rag.domain.entry_detail import CatalogFilterLink, CatalogNavigation
 from elden_rag.interfaces.catalog_titles import browse_titles
 from elden_rag.interfaces.guide_text import GuideTextParts, guide_text_parts, visible_guide_links
-from elden_rag.interfaces.public_detail import entry_target_visibility
-from elden_rag.interfaces.public_read import GAME_DATASETS, names_only
+from elden_rag.interfaces.public_detail import (
+    base_reference_current, entry_target_visibility, guide_references_current, restrict_unbound_detail,
+)
+from elden_rag.interfaces.public_read import GAME_DATASETS, ReadAccess, current_entry_images
 from elden_rag.interfaces.seo_entry_reading import (
     TopicPassage, catalog_attribute_label, chapter_target_titles, entry_reading_links, interactive_chapter_id,
 )
@@ -60,6 +62,7 @@ from elden_rag.interfaces.seo_urls import (
     _spa_entry_url,
     _spa_home_url,
     _with_lang,
+    current_catalogs,
     listed_article,
 )
 
@@ -1133,6 +1136,7 @@ def _render_entry_html(
     has_guide_overview = bool(guide and raw_desc and not is_en)
     guide_parts = None
     guide_links = ""
+    visible_links = []
     display_desc = raw_desc
     navigation = None
     passages: tuple[TopicPassage, ...] = ()
@@ -1308,7 +1312,8 @@ def _render_entry_html(
             rendered = _render_relationships_section(data, dataset_id, lang, target_titles=target_titles)
         elif kind == "starting_class":
             rendered = _render_starting_class_section(
-                data, dataset_id, lang, visible=edition.entry_visible if can_open else None,
+                data, dataset_id, lang,
+                visible=edition.can_link if can_open and (edition.binding or edition.entry_visible) else None,
             )
         elif kind == "mechanic":
             rendered = _render_mechanic_section(data, dataset_id, lang)
@@ -1359,7 +1364,7 @@ def _render_entry_html(
         ],
     }
 
-    return _render_shell(
+    rendered = _render_shell(
         dataset_id=dataset_id,
         title=title,
         description=meta_desc,
@@ -1373,6 +1378,21 @@ def _render_entry_html(
         extra_head=chapter_style + (_GUIDE_TEXT_STYLE if guide_parts else "") + (GUIDE_LINK_STYLE if guide_links else ""),
         catalogs=catalogs,
     )
+    if cited_id and not base_reference_current(
+        editions, dataset_id, entity_id, cited_id, state=_guide_state(app, dataset_id),
+    ):
+        raise HTTPException(503, "reference unavailable", headers={"Cache-Control": "no-store"})
+    if visible_links and not guide_references_current(_guide_state(app, dataset_id), edition, entry, visible_links):
+        raise HTTPException(503, "reference unavailable", headers={"Cache-Control": "no-store"})
+    return rendered
+
+
+def _page_catalogs(app: FastAPI, dataset_id: str) -> tuple[PublicCatalog, ...]:
+    catalogs = current_catalogs(app)
+    if (any(item.dataset_id == dataset_id for item in getattr(app.state, "public_catalogs", ()))
+            and not any(item.dataset_id == dataset_id for item in catalogs)):
+        raise HTTPException(404, "catalogue unavailable", headers={"Cache-Control": "no-store"})
+    return catalogs
 
 
 def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
@@ -1394,7 +1414,8 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
             raise HTTPException(status_code=503, detail="catalog is not ready")
         limit = 100
         offset = (page - 1) * limit
-        catalogs = getattr(request.app.state, "public_catalogs", ())
+        catalogs = _page_catalogs(request.app, dataset_id)
+        access = ReadAccess.capture(request, dataset_id=dataset_id, force_public=True)
         edition = _current_publication(catalogs, dataset_id)
         allowed_diff = (
             "all"
@@ -1407,13 +1428,23 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
             offset=offset,
             limit=limit,
         )
-        result = browse_titles(catalog, query_obj) if names_only(catalog, dataset_id) else catalog.browse(query_obj)
+        result = browse_titles(catalog, query_obj) if access.titles_only else catalog.browse(query_obj)
         rows = result.get("items") or []
-        items = [
-            row for row in rows if displayable_record(row) and row.get("id")
-            and listed_article(catalog, row["id"]) == row["id"]
-        ]
-        has_detail = getattr(request.app.state, "knowledge_facade", None) is not None
+
+        def directory_links(site: PublicCatalog) -> dict[str, bool]:
+            # _page_catalogs has checked each edition once for the entire page.
+            # Only membership and per-entry visibility vary from row to row.
+            if site.binding is not None and site.binding.app is not request.app:
+                raise HTTPException(503, "catalogue unavailable", headers={"Cache-Control": "no-store"})
+            detail = getattr(request.app.state, "knowledge_facade", None) is not None
+            return {
+                eid: detail and (site.entry_visible is None or site.entry_visible(eid))
+                for row in rows if displayable_record(row) and (eid := row.get("id"))
+                and listed_article(catalog, eid) == eid
+            }
+
+        targets = directory_links(edition)
+        items = [row for row in rows if displayable_record(row) and row.get("id") in targets]
         total: int | None = int(result.get("total") or 0)
         filtered = len(rows) != len(items)
         if filtered:
@@ -1489,7 +1520,7 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
             if dataset_id in GAME_DATASETS and item.get("type") == "location":
                 hint_text = ""
             hint_span = f' <span class="muted">· {_escape(hint_text)}</span>' if hint_text else ""
-            path = _entry_path(dataset_id, eid, active_lang) if has_detail and edition.can_link(eid) else None
+            path = _entry_path(dataset_id, eid, active_lang) if targets[eid] else None
             links.append((primary, path))
             name = f'<a href="{_escape(path)}">{_escape(primary)}</a>' if path else _escape(primary)
             rows_html.append(
@@ -1535,7 +1566,7 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
             f'<section class="card"><ul class="list">{"".join(rows_html)}</ul>'
             f'<div class="pager">{"".join(pager_parts)}</div></section>'
         )
-        return HTMLResponse(
+        response = HTMLResponse(
             _render_shell(
                 dataset_id=dataset_id,
                 title=title,
@@ -1555,6 +1586,11 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
             ),
             headers={"Cache-Control": "public, no-cache, must-revalidate"},
         )
+        current = _current_publication(_page_catalogs(request.app, dataset_id), dataset_id)
+        if current != edition or directory_links(current) != targets:
+            raise HTTPException(503, "catalogue changed", headers={"Cache-Control": "no-store"})
+        access.require_current(request)
+        return response
 
     @app.get("/entries/{entity_id:path}", include_in_schema=False)
     def seo_entry_page(
@@ -1567,6 +1603,8 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
         facade = getattr(request.app.state, "knowledge_facade", None)
         if facade is None:
             raise HTTPException(status_code=503, detail="knowledge service is not ready")
+        catalogs = _page_catalogs(request.app, dataset_id)
+        access = ReadAccess.capture(request, dataset_id=dataset_id, force_public=True)
         base_url = _public_base_url(request)
         try:
             catalog = getattr(request.app.state, "catalog_service", None)
@@ -1588,7 +1626,7 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
                     canonical_url=f"{base_url}{_catalog_path(dataset_id, active_lang)}",
                     lang=active_lang,
                     robots="noindex, follow",
-                    catalogs=getattr(request.app.state, "public_catalogs", ()),
+                    catalogs=catalogs,
                     body_html=(
                         f'<section class="card"><h1>{"Entry Not Found" if is_en else "词条未找到"}</h1>'
                         f'<p>{"Entry not found. Return to " if is_en else "未找到指定词条。你可以返回 "}'
@@ -1600,22 +1638,31 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
                 return HTMLResponse(not_found_html, status_code=404, headers={"Cache-Control": "no-store"})
             raise HTTPException(status_code=503, detail=exc.message) from exc
 
-        image_store = getattr(request.app.state, "entry_images", None)
+        restricted = restrict_unbound_detail(request.app.state, detail_dict)
+        image_store = current_entry_images(
+            request.app.state, dataset_id, public=True, titles_only=restricted or access.titles_only,
+        )
         # Only expose the image store's binding for this exact build. Atlas
         # media needs independent publication review.
         detail_dict.pop("image", None)
-        if image_store is not None and not dataset_id.endswith("-guide"):
+        if image_store is not None:
             image = image_store.get(detail.entry.entity_id, build_id=detail.build_id)
             if image is not None:
                 detail_dict["image"] = image.model_dump(mode="json")
         html_doc = _render_entry_html(
             detail_dict=detail_dict,
-            app=request.app,
-            catalogs=getattr(request.app.state, "public_catalogs", ()),
+            app=None if restricted else request.app,
+            catalogs=_page_catalogs(request.app, dataset_id),
             dataset_id=dataset_id,
             base_url=base_url,
             lang=active_lang,
         )
+        access.require_current(request)
+        if catalog is not None and any(
+            listed_article(catalog, eid) != article
+            for eid in {entity_id, detail_dict["entry"]["entity_id"]}
+        ):
+            raise HTTPException(404, "entry unavailable", headers={"Cache-Control": "no-store"})
         return HTMLResponse(html_doc, headers={"Cache-Control": "public, no-cache, must-revalidate"})
 
     if dataset_id == "eldenring":

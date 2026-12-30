@@ -10,10 +10,16 @@ import pytest
 
 from elden_rag.domain.dataset import Release, ReleaseSpec
 from elden_rag.evaluation.build import overlay_batches as batches
-from elden_rag.evaluation.build.overlay_builder import _compute_standard_deltas, _load_base_vector_text_hashes
+from elden_rag.evaluation.build.overlay_builder import (
+    _compute_standard_deltas,
+    _load_base_vector_text_hashes,
+    _standard_member_plan,
+)
 from elden_rag.ingest.knowledge import Writer, create_store
 from elden_rag.ingest.tht_snapshot import load_standard_snapshot
 from elden_rag.retrieval.embedding import EmbeddingCandidate, EmbeddingProtocol
+from elden_rag.storage import overlay
+from elden_rag.storage.overlay import build_overlay_standard_db, open_overlay_standard_store
 
 
 def _store(path: Path, *, mod: bool, count: int = 67) -> str:
@@ -109,6 +115,158 @@ def test_standard_deltas_keep_row_order_across_entity_and_measurement_batches(
     assert json.loads(changed["row_overrides"]) == [{"affinity": "heavy", "upgrade_level": 1, "attack": 36}]
     assert json.loads(removed["row_removed"]) == [["heavy", 1]]
     assert changed["inherited_row_count"] == removed["inherited_row_count"] == 1
+
+
+def _write_standard(tmp_path: Path, plans: dict, *, omit: str | None = None) -> Path:
+    baseline, current = tmp_path / "base.db", tmp_path / "mod.db"
+    output = tmp_path / "standard.sqlite3"
+    base_key = _store(baseline, mod=False, count=36)
+    mod_key = _store(current, mod=True, count=36)
+    if "tombstone:999" in plans:
+        with closing(sqlite3.connect(current)) as db, db:
+            proof = db.execute("SELECT proof FROM entities LIMIT 1").fetchone()[0]
+            for eid, kind in (("weapon:999", "weapon"), ("tombstone:999", "tombstone")):
+                db.execute(
+                    "INSERT INTO entities VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (mod_key, eid, kind, "reused", None, None, None, 0, 0, "", "verified", proof),
+                )
+                db.execute(
+                    "INSERT INTO names VALUES(?,?,?,?,?,?)",
+                    (mod_key, eid, "display", "zh", eid, eid),
+                )
+    with closing(sqlite3.connect(current.as_uri() + "?mode=ro", uri=True)) as db:
+        delta = _compute_standard_deltas(
+            staging_db=db, base_std_path=baseline, mod_rel_key=mod_key, base_rel_key=base_key,
+            member_plans=plans,
+        )
+        if omit:
+            delta[omit].pop()
+        build_overlay_standard_db(
+            output_path=output, base_standard_path=baseline, base_release_id=base_key,
+            base_release={"game": "eldenring", "dataset": "eldenring", "release": "fixture"},
+            mod_release_id=mod_key,
+            mod_release={"game": "eldenring", "dataset": "the-hollow-throne", "release": "fixture"},
+            rag_hash="a" * 64, detail_hash="b" * 64, mode="standard", rules_version="fixture",
+            baseline_manifest_sha256=None, staging_db=db, member_plans=plans, entity_field_overrides={},
+            delta_tables=delta,
+        )
+    return output
+
+
+@pytest.mark.parametrize("reused", [False, True])
+def test_standard_remapping_preserves_the_whole_target_and_excludes_tombstones(tmp_path: Path, reused: bool) -> None:
+    plans = {}
+    for i, (eid, original) in enumerate(sorted(_plans(36).items())):
+        diff = "modified" if i % 2 else "unchanged"
+        runtime = dict(original, diff_status=diff, mapping_status="matched", reuse_reason="runtime")
+        # The same base record can also have another reviewed target.
+        original_id = "weapon:999" if reused and i == 1 else original["base_entity_id"]
+        plan, patches = _standard_member_plan(
+            {"entity_id": eid}, runtime, original_id, {"id": original_id}, has_aliases=bool(i % 3),
+        )
+        assert plan["storage_mode"] == "local_full" and not patches
+        assert plan["base_entity_id"] is None and plan["reuse_reason"] == "standard_reassigned_entity_id"
+        assert plan["mapping_status"] == "matched" and plan["diff_status"] == diff
+        assert runtime["reuse_reason"] == "runtime"
+        plans[eid] = plan
+    if reused:
+        plans["weapon:999"] = dict(storage_mode="local_full", diff_status="added", mapping_status="new")
+        plans["tombstone:999"] = dict(
+            storage_mode="tombstone", base_entity_id="weapon:999", diff_status="removed", mapping_status="removed",
+        )
+    output = _write_standard(tmp_path, plans)
+    with (
+        closing(open_overlay_standard_store(output)) as db,
+        closing(sqlite3.connect((tmp_path / "mod.db").as_uri() + "?mode=ro", uri=True)) as staged,
+    ):
+        for table, columns, count in (
+            ("entities", "id,kind", 36 + reused),
+            ("names", "entity,role,language,value,normalized", 36 + reused),
+            ("configurations", "entity,context,affinity,level,id,weight", 107),
+            ("measurements", "configuration,category,attribute,magnitude,unit", 214),
+            ("mechanics", "entity,context,kind,id,computed", 36),
+        ):
+            sql = f"SELECT {columns} FROM {table} ORDER BY {columns}"
+            expected = [row for row in staged.execute(sql) if row[0] != "tombstone:999"]
+            assert len(expected) == count
+            assert [tuple(row) for row in db.execute(sql)] == expected
+
+
+@pytest.mark.parametrize(
+    ("mapping", "diff", "base", "mode"),
+    [
+        ("new", "added", None, "local_full"),
+        ("matched", "partial", {"id": "old"}, "standalone_unverified"),
+        ("matched", "unknown", {"id": "old"}, "standalone_unverified"),
+        ("matched", "modified", None, "standalone_unverified"),
+        ("replaced", "replaced", {"id": "old"}, "standalone_unverified"),
+    ],
+)
+def test_different_ids_do_not_promote_unverified_mappings(mapping, diff, base, mode):
+    runtime = dict(diff_status=diff, mapping_status=mapping, reuse_reason="original decision")
+    plan, patches = _standard_member_plan({"entity_id": "new"}, runtime, "old", base, has_aliases=False)
+    assert plan["storage_mode"] == mode and plan["reuse_reason"] == runtime["reuse_reason"]
+    assert not patches and plan["base_entity_id"] is None
+
+
+def test_standard_store_rejects_inheritance_across_entity_ids(tmp_path: Path) -> None:
+    plans = _plans(36)
+    for plan in plans.values():
+        plan.update(diff_status="modified", mapping_status="matched")
+    with pytest.raises(ValueError, match="different entity"):
+        _write_standard(tmp_path, plans)
+    assert not (tmp_path / "standard.sqlite3").exists()
+
+
+def _local_plans():
+    plans = _plans(36)
+    for plan in plans.values():
+        plan.update(storage_mode="local_full", base_entity_id=None, diff_status="modified", mapping_status="matched")
+    return plans
+
+
+@pytest.mark.parametrize("table", ["names", "configurations", "measurements", "mechanics"])
+def test_standard_store_verifies_effective_child_tables_before_publishing(tmp_path: Path, table: str) -> None:
+    with pytest.raises(ValueError, match=table):
+        _write_standard(tmp_path, _local_plans(), omit=table + "_local")
+    assert not (tmp_path / "standard.sqlite3").exists()
+    assert not list(tmp_path.glob(".standard-*"))
+
+
+@pytest.mark.parametrize("field", ["weight", "base", "effects", "scaling", "multipliers", "computed"])
+def test_standard_store_rejects_first_changed_value_and_releases_readback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str,
+) -> None:
+    def change(**kwargs):
+        delta = kwargs["delta_tables"]
+        if field == "weight":
+            delta["configurations_local"][0]["weight"] += 1
+        else:
+            row = delta["mechanics_local"][0]
+            if field == "computed":
+                value = json.loads(row[field])
+                value["equipment"]["rows"][0]["attack"] += 1
+                row[field] = json.dumps(value)
+            else:
+                row[field] = json.dumps([{"value": 7}] if field == "effects" else {"value": 7})
+        overlay.build_overlay_standard_db(**kwargs)
+
+    monkeypatch.setitem(globals(), "build_overlay_standard_db", change)
+    with pytest.raises(ValueError, match="overlay standard readback mismatch"):
+        _write_standard(tmp_path, _local_plans())
+    assert not (tmp_path / "standard.sqlite3").exists()
+    assert not list(tmp_path.glob(".standard-*"))
+
+
+def test_standard_store_closes_candidate_when_open_is_interrupted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    def interrupt(*args):
+        raise KeyboardInterrupt("opening candidate")
+
+    monkeypatch.setattr(overlay, "_verify_file_digest", interrupt)
+    with pytest.raises(KeyboardInterrupt, match="opening candidate"):
+        _write_standard(tmp_path, _local_plans())
+    assert not (tmp_path / "standard.sqlite3").exists()
+    assert not list(tmp_path.glob(".standard-*"))
 
 
 def test_snapshot_defaults_to_a_list_and_streams_only_with_an_open_database(tmp_path: Path) -> None:

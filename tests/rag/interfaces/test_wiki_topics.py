@@ -500,6 +500,31 @@ def test_collection_limits_match_the_reader_and_cross_card_reuse_is_allowed(loca
     assert [row["slug"] for row in _get(client, COLLECTIONS)["items"]] == [BOOK.slug, boundary.slug]
 
 
+@pytest.mark.parametrize("path", [ROOT, OFFERS, CHOICES, COLLECTIONS])
+@pytest.mark.parametrize("layer", ["search_service", "detail_projection_service"])
+def test_topic_reads_recheck_both_manifests_after_loading_and_recover(local, monkeypatch, path, layer):
+    client, state, _ = local
+    expected = _get(client, path)
+    manifest = getattr(state, layer).repository.manifest
+    original = topics.TopicReader.read
+
+    def withdraw(*args, **kwargs):
+        value = original(*args, **kwargs)
+        manifest["revoked"] = True
+        return value
+
+    with monkeypatch.context() as patch:
+        patch.setattr(topics.TopicReader, "read", withdraw)
+        _get(client, path, 503)
+    assert manifest.pop("revoked") is True
+    assert _get(client, path) == expected
+    with monkeypatch.context() as patch:
+        patch.setitem(manifest, "withdrawn", True)
+        _get(client, path, 503)
+        _get(client, path, 404, headers={"Forwarded": "for=localhost"})
+    assert _get(client, path) == expected
+
+
 def test_collections_use_a_private_error_when_catalogue_fails_or_snapshot_changes(local, monkeypatch):
     client, state, _ = local
     _get(client, COLLECTIONS, 404, headers={"CF-Connecting-IP": "127.0.0.1"})

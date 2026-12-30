@@ -11,6 +11,7 @@ from typing import Any
 import unicodedata
 
 from elden_rag.domain.acquisition import disputed_acquisition_field
+from elden_rag.domain.search import public_source_ref
 from elden_rag.retrieval.guide_owner import guide_owner
 from elden_rag.retrieval.guide_text import GuideQuery, english_hits, has_guide_terms, supports_chinese, supports_english
 from elden_rag.retrieval.query import description_text
@@ -18,7 +19,7 @@ from elden_rag.retrieval.condition_language import (
     RECOVERY_SOURCE_PATTERNS, expand_shared_recovery, requested_attack_boost, requested_effects, supports_effects,
 )
 from elden_rag.retrieval.combat_effects import COMBAT_PATTERNS, supports_effect_group
-from elden_rag.retrieval.base import content_scope_allows
+from elden_rag.retrieval.base import available_record, content_scope_allows, current_record
 
 
 _TERRAIN = (
@@ -180,6 +181,21 @@ def evidence_supports_entity(row: Mapping[str, Any], entity_id: str) -> bool:
             str(row.get("target_entity_id") or ""),
         }
     return str(row.get("entity_id") or "") == entity_id
+
+
+def live_member_evidence(repository: Any, row: Mapping[str, Any], key: str, owner: str) -> bool:
+    """Keep an unredacted proof on the member and lookup key that supplied it."""
+    if not evidence_supports_entity(row, owner) or not current_record(repository, row, owner):
+        return False
+    kind = row.get("evidence_type")
+    if kind == "chunk":
+        return key in (row.get("evidence_id"), row.get("chunk_id"))
+    field = {"fact": "fact_id", "stat": "stat_id", "acquisition": "acquisition_id",
+             "relation": "relationship_id", "relationship": "relationship_id"}.get(kind)
+    payload = row.get("payload")
+    if isinstance(payload, Mapping) and not current_record(repository, payload, owner):
+        return False
+    return row.get("evidence_id", key) == key and (not field or row.get(field, key) == key)
 
 
 @lru_cache(maxsize=2048)
@@ -570,6 +586,34 @@ def structured_fact_for_evidence(row: Mapping[str, Any]) -> dict[str, Any] | Non
     return value or None
 
 
+def local_place_sources(repository: Any, group: Any, entity: Mapping[str, Any] | None) -> list[dict[str, str]]:
+    """Credit a game-ID verified place title. A title supplies no descriptive passage."""
+    manifest = getattr(repository, "manifest", None)
+    if (group.entity_type != "location" or not entity or getattr(repository, "public_only", None) is not False
+            or getattr(repository, "_closed", False) or not isinstance(manifest, Mapping)
+            or not entity.get("build_id") or entity["build_id"] != getattr(repository, "build_id", None)
+            or manifest.get("active_build_id") != entity["build_id"]
+            or manifest.get("build_id", entity["build_id"]) != entity["build_id"]
+            or entity.get("entity_id") != group.entity_id or entity.get("entity_type") != "location"
+            or entity.get("verification_status") != "verified_by_game_id" or not entity.get("game_id")
+            or group.display_name not in (entity.get("name_zh"), entity.get("name_en"))):
+        return []
+    result = []
+    for ref in entity.get("source_refs") or ():
+        if (not isinstance(ref, Mapping) or ref.get("kind") != "fact"
+                or ref.get("source_id") not in ("local_game_zh_text", "local_game_en_text")
+                or not isinstance(ref.get("revision"), str) or not ref["revision"].strip()
+                or any(row.get("withdrawn", False) is not False or row.get("revoked", False) is not False
+                       or row.get("availability", "available") != "available"
+                       or "uses" in row and (not isinstance(row["uses"], (tuple, list)) or "local" not in row["uses"])
+                       for row in (manifest, entity, ref))):
+            continue
+        source = {key: ref[key] for key in ("source_id", "kind", "revision")}
+        if source not in result:
+            result.append(source)
+    return result
+
+
 def quest_source_refs(candidate: Any) -> tuple[dict[str, Any], ...]:
     """Extract only path-free quest source labels from fused diagnostics."""
 
@@ -590,7 +634,7 @@ def quest_source_refs(candidate: Any) -> tuple[dict[str, Any], ...]:
         if not isinstance(item, Mapping) or not item.get("quest_projection"):
             continue
         for source_ref in item.get("quest_source_refs") or ():
-            if not isinstance(source_ref, Mapping):
+            if not isinstance(source_ref, Mapping) or not available_record(source_ref):
                 continue
             source_id = str(source_ref.get("source_id") or "")
             if not source_id:
@@ -603,15 +647,6 @@ def quest_source_refs(candidate: Any) -> tuple[dict[str, Any], ...]:
             key = json.dumps(safe_ref, ensure_ascii=False, sort_keys=True)
             result[key] = safe_ref
     return tuple(result[key] for key in sorted(result))
-
-
-def public_source_ref(value: Any) -> dict[str, Any]:
-    if hasattr(value, "model_dump"):
-        value = value.model_dump(mode="json")
-    if not isinstance(value, Mapping):
-        return {}
-    allowed = ("source_id", "url", "revision", "record_ids")
-    return {key: value[key] for key in allowed if key in value and value[key] is not None}
 
 
 def public_relation(

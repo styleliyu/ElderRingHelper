@@ -43,6 +43,7 @@ P3_ACCEPTANCE_BUILD_ID = "p3-acceptance-fixture-v1"
 P3_ACCEPTANCE_PROVIDER_ID = "p3-acceptance-fake"
 P3_ACCEPTANCE_MODEL_ID = "p3-acceptance-answer-v1"
 P3_CODE_PATHS = (
+    "src/elden_rag/answering/acquisition_gate.py",
     "src/elden_rag/answering/answer_service.py",
     "src/elden_rag/answering/bundle.py",
     "src/elden_rag/answering/citations.py",
@@ -59,6 +60,9 @@ P3_CODE_PATHS = (
     "src/elden_rag/answering/token_budget.py",
     "src/elden_rag/application/acquisition_presentation.py",
     "src/elden_rag/application/acquisition_search.py",
+    "src/elden_rag/application/search_keyword_evidence.py",
+    "src/elden_rag/application/search_public_stats.py",
+    "src/elden_rag/application/search_relationships.py",
     "src/elden_rag/storage/detail_repository.py",
     "src/elden_rag/storage/equipment_sources.py",
     "src/elden_rag/storage/equipment_filtering.py",
@@ -75,6 +79,7 @@ P3_CODE_PATHS = (
     "src/elden_rag/evaluation/answer_replay.py",
     "src/elden_rag/evaluation/final_audit.py",
     "src/elden_rag/retrieval/acquisition_language.py",
+    "src/elden_rag/retrieval/description_target.py",
     "src/elden_rag/retrieval/base.py",
 )
 P3_REQUIRED_DESIGN_IDS = (

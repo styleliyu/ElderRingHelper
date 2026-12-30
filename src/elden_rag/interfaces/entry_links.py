@@ -8,7 +8,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, Response
 from elden_rag.application.entry_links import (
     EntryLinks, LinkDirection, LinkKind, UnknownLinkEntry, read_entry_links,
 )
-from elden_rag.interfaces.entry_access import check_entry_read
+from elden_rag.interfaces.entry_access import GameReaders, check_entry_read
 from elden_rag.retrieval.pagination import CursorError
 from elden_rag.storage import RepositoryVersionError
 
@@ -26,13 +26,17 @@ def install_entry_links(app: FastAPI) -> None:
     ) -> EntryLinks:
         access = check_entry_read(request, response, entity_id)
         state = request.app.state
+        readers = GameReaders.capture(request.app) if access["entry_links"] else None
         try:
-            return read_entry_links(
+            page = read_entry_links(
                 state.catalog_service, state.detail_projection_service.repository,
                 dataset_id=state.dataset_id, entity_id=entity_id,
                 kind=kind, direction=direction, limit=limit, cursor=cursor, weapon_type=weapon_type,
                 permitted=access["entry_links"],
             )
+            if readers is not None and not readers.current(request.app, request):
+                raise HTTPException(503, "词条关联暂不可用", headers={"Cache-Control": "private, no-store"})
+            return page
         except UnknownLinkEntry as exc:
             raise HTTPException(404, "当前资料库没有该词条") from exc
         except CursorError:

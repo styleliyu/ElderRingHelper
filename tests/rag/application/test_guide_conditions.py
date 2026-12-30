@@ -8,6 +8,7 @@ import pytest
 
 from elden_rag.application import SearchService
 from elden_rag.application.guide_conditions import guide_search_request
+from elden_rag.answering import AnswerService, FakeProvider
 from elden_rag.domain.equipment import NumericPredicate
 from elden_rag.retrieval.base import SearchRequest, StructuredFilters
 from elden_rag.storage import ReadOnlyRepository
@@ -36,6 +37,25 @@ def test_guide_numeric_queries_explain_why_text_matches_do_not_prove_compliance(
     assert not retry.query_conditions.get("issues")
     text = guide.search(SearchRequest(query, automatic_conditions=False))
     assert not text.query_conditions.get("issues")
+
+
+@pytest.mark.parametrize("query", [
+    "不带出血的武器", "禁止有出血的直剑", "武器，排除已知出血", "武器，没有中毒和冻伤",
+    "不要智信需求的武器", "不需要智力或信仰的直剑", "不带出血的盾牌", "weapons without bleed",
+])
+@pytest.mark.parametrize("has_numeric_facts", [False, True])
+def test_guide_text_cannot_replace_a_zero_condition_written_without_digits(guide, query, has_numeric_facts):
+    if has_numeric_facts:
+        guide.guide_numeric_filter = lambda conditions, kinds: None
+    result = guide.search(SearchRequest(query))
+    assert result.status == "ambiguous" and not result.groups and not result.weak_results
+    assert result.query_conditions["branches"] and result.query_conditions["issues_en"]
+    answer = AnswerService(FakeProvider(), search_service=guide).answer_from_search_response(result)
+    assert answer.status == "insufficient_evidence" and not answer.generation_diagnostics["provider_invoked"]
+    ignored = tuple(c["id"] for c in result.query_conditions["applied"] if c["id"].startswith("condition:"))
+    for options in ({"ignored_conditions": ignored}, {"automatic_conditions": False}):
+        retry = guide.search(SearchRequest(query, **options))
+        assert not retry.query_conditions.get("issues") and not retry.query_conditions.get("branches")
 
 
 @pytest.mark.parametrize("query", ["武器+12", "焰星短刃+12", "满强化的刀", "S faith scaling weapons"])

@@ -42,6 +42,90 @@ def test_public_release_audit_passes() -> None:
     assert report.violations == ()
 
 
+def test_legacy_notice_requires_the_live_public_catalogue_and_all_permissions(monkeypatch):
+    from elden_rag.retrieval.base import current_record
+
+    with ReadOnlyRepository.open_manifest(RELEASE, public_only=True) as reader:
+        evidence_id = "demo:acquisition:ember-blade"
+        row = reader.get_evidence_many([evidence_id])[evidence_id]
+        source, = row["source_refs"]
+        assert current_record(reader, row)
+        for changes in (
+            {"revoked": True}, {"withdrawn": True}, {"display_allowed": False},
+            {"reviewed": False}, {"publicly_releasable": 0}, {"usage_restrictions": "local"},
+            {"usage_restrictions": source["usage_restrictions"] + "?"}, {"revision": "stale"},
+            {"dataset": "different"}, {"source_id": "different"}, {"license": "unknown"},
+        ):
+            assert not current_record(reader, {**row, "source_refs": [{**source, **changes}]})
+        assert not current_record(reader, {**row, "publicly_releasable": 0})
+        monkeypatch.setattr(reader, "verified_database_identity", None)
+        assert not current_record(reader, row)
+
+
+@pytest.mark.parametrize("at_mount", [False, True])
+def test_public_title_listing_cannot_survive_manifest_drift(tmp_path, at_mount):
+    root = tmp_path / "release"
+    shutil.copytree(RELEASE.parent, root)
+    path = root / RELEASE.name
+    if at_mount:
+        path.write_text(json.dumps({**json.loads(path.read_bytes()), "build_id": "outer"}), encoding="utf-8")
+    with ReadOnlyRepository.open_manifest(path, public_only=True) as reader:
+        with TestClient(create_app(SearchService(reader), mcp_enabled=False), **EXTERNAL) as client:
+            if at_mount:
+                _assert_player_only(client)
+            for changes in ({"build_id": "later"}, {"withdrawn": True}, {"options": {"revoked": True}}):
+                original = reader._current_manifest
+                try:
+                    reader._current_manifest = {**original, **changes}
+                    response = client.post("/v1/search", json={"query": "焰星短刃"})
+                    assert response.status_code == 503 and "no-store" in response.headers["cache-control"]
+                finally:
+                    reader._current_manifest = original
+
+
+def test_public_acquisition_must_still_match_live_sources(monkeypatch):
+    from elden_rag.answering.acquisition_gate import acquisition_page
+    from elden_rag.retrieval import SearchRequest
+
+    with ReadOnlyRepository.open_manifest(RELEASE, public_only=True) as reader:
+        with SearchService(reader) as service:
+            page = service.search(SearchRequest(query="焰星短刃在哪里获得"))
+            assert acquisition_page(page, reader).require_route
+            read = reader.get_evidence_many
+
+            def changed(ids):
+                rows = read(ids)
+                value = rows["demo:acquisition:ember-blade"]
+                value["source_refs"] = [{**value["source_refs"][0], "record_ids": ["different"]}]
+                return rows
+
+            with monkeypatch.context() as edits:
+                edits.setattr(reader, "get_evidence_many", changed)
+                assert acquisition_page(page, reader).page is None
+            monkeypatch.setattr(reader, "verified_database_identity", None)
+            assert acquisition_page(page, reader).page is None
+
+
+def test_public_reader_opens_the_literal_verified_path(tmp_path):
+    selected = tmp_path / "资料%20#1"
+    sibling = tmp_path / "资料 #1"
+    for path in (selected, sibling):
+        shutil.copytree(RELEASE.parent, path)
+    database = json.loads(RELEASE.read_bytes())["database_path"]
+    other = sqlite3.connect(sibling / database)
+    try:
+        with other:
+            other.execute("UPDATE acquisitions SET region = 'UnverifiedSibling'")
+    finally:
+        other.close()
+    with ReadOnlyRepository.open_manifest(selected / RELEASE.name, public_only=True) as reader:
+        actual = reader._connection.execute("PRAGMA database_list").fetchone()[2]
+        assert reader.verified_public_release and (selected / database).samefile(actual)
+        with SearchService(reader, defer_retrieval=True) as service:
+            detail = service.get_entity("demo:weapon:ember-blade")
+            assert detail.acquisitions and "UnverifiedSibling" not in str(detail.acquisitions)
+
+
 def test_public_named_questions_keep_only_their_titled_summary(client):
     for query, expected in [
         ("焰星短刃在哪里获得", {"demo:weapon:ember-blade"}),
@@ -111,8 +195,32 @@ def test_public_evidence_requires_bound_release_metadata(tmp_path, change):
     path.write_text(json.dumps(manifest), encoding="utf-8")
     with ReadOnlyRepository.open_manifest(path, public_only=change != "reader") as repo:
         assert not repo.verified_public_release
-        with TestClient(create_app(SearchService(repo), mcp_enabled=False), **EXTERNAL) as external:
+        service = SearchService(repo)
+        if repo.public_only:
+            for read in (service.get_entity, service.get_entity_projection):
+                doc = read("demo:weapon:ember-blade")
+                assert doc.status == "found"
+                assert not doc.stats and not doc.facts and not doc.acquisitions
+        with TestClient(create_app(service, mcp_enabled=False), **EXTERNAL) as external:
             _assert_player_only(external)
+
+
+def test_verified_public_structured_rows_require_a_live_file_binding(client, monkeypatch):
+    from elden_rag.storage import overlay
+
+    service = client.app.state.search_service
+    key = "demo:weapon:ember-blade"
+    original = service.get_entity(key)
+    assert original.stats or original.acquisitions
+    assert service.get_entity_projection(key, include_relations=False).stats == original.stats
+
+    def missing(_path):
+        raise FileNotFoundError("release withdrawn")
+
+    monkeypatch.setattr(overlay, "file_identity", missing)
+    assert not service.repository.verified_public_release
+    restricted = service.get_entity(key)
+    assert not restricted.stats and not restricted.facts and not restricted.acquisitions
 
 
 @pytest.mark.parametrize("component", ["facade", "catalog", "quest", "exact", "file"])

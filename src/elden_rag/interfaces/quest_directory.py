@@ -8,11 +8,12 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from elden_rag.application.quest_directory import QuestDirectory, QuestDirectoryReader
 from elden_rag.application.wiki_topics import TopicUnavailable
 from elden_rag.interfaces.quest_rewards import _item_snapshot
+from elden_rag.interfaces.reader_locks import bind_reader
 from elden_rag.storage import RepositoryVersionError
 
 
 def install_quest_directory(app: FastAPI) -> None:
-    reader = QuestDirectoryReader()
+    get_reader = bind_reader(app, QuestDirectoryReader())
     private = {"Cache-Control": "private, no-store"}
 
     def mount(request: Request, sources: tuple) -> tuple:
@@ -34,7 +35,7 @@ def install_quest_directory(app: FastAPI) -> None:
             access, sources = snapshot
             catalog, repository, facade, _ = sources
             mounted = mount(request, sources)
-            result = reader.read(
+            result = get_reader(request).read(
                 catalog, repository, dataset_id=request.app.state.dataset_id, access=access,
                 read_detail=getattr(facade, "get_entry_detail", None), mount=mounted,
             )

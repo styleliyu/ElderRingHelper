@@ -23,14 +23,19 @@ export class DatasetRequestQueue {
     this.interactive.add(signal);
   }
 
-  run<T>(id: string, signal: AbortSignal, request: () => Promise<T>, metadata = false): Promise<T> {
+  run<T>(id: string, signal: AbortSignal, request: (active: AbortSignal) => Promise<T>, metadata = false,
+    selection?: AbortSignal): Promise<T> {
     return new Promise<T>((resolve, reject) => {
+      // Queue priority belongs to the original caller, even when a child request
+      // also needs cancellation on a change to the parent library.
+      let active: AbortController | undefined;
       let started = false;
       let done = false;
       const finish = (): boolean => {
         if (done) return false;
         done = true;
         signal.removeEventListener("abort", cancel);
+        selection?.removeEventListener("abort", cancel);
         if (started) this.active--;
         else {
           const index = this.pending.indexOf(job);
@@ -41,7 +46,9 @@ export class DatasetRequestQueue {
         return true;
       };
       const cancel = () => {
-        if (finish()) reject(new DOMException("Cancelled", "AbortError"));
+        if (!finish()) return;
+        active?.abort();
+        reject(new DOMException("Cancelled", "AbortError"));
       };
       const job: Pending = {
         id, signal, metadata,
@@ -49,15 +56,17 @@ export class DatasetRequestQueue {
           started = true;
           this.active++;
           try {
-            const value = await request();
+            if (selection) active = new AbortController();
+            const value = await request(active?.signal ?? signal);
             if (finish()) resolve(value);
           } catch (error) {
             if (finish()) reject(error);
           }
         },
       };
-      if (signal.aborted) return cancel();
+      if (signal.aborted || selection?.aborted) return cancel();
       signal.addEventListener("abort", cancel, { once: true });
+      selection?.addEventListener("abort", cancel, { once: true });
       this.pending.push(job);
       this.drain();
     });

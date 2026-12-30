@@ -15,12 +15,12 @@ Implements the Batch E contract:
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterator
 from datetime import date
-import json
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from elden_rag.domain.entry_detail import (
     DatasetDiffData,
@@ -33,12 +33,22 @@ from elden_rag.domain.entry_detail import (
     MechanicSection,
     MechanicThresholdRow,
 )
+from elden_rag.ingest.review_input import load_review_json
 
 MECHANIC_DECLARATION_SCHEMA_VERSION = 1
 
 MechanicStatus = Literal["published", "pending_verification", "excluded"]
 MechanicEvidenceLevel = Literal["game_param", "game_text", "author_manual", "pending"]
 MechanicModDiffStatus = Literal["added", "modified", "unchanged"]
+
+
+def _integer_version(value: Any) -> int:
+    if type(value) is not int:
+        raise ValueError("expected an integer schema version")
+    return value
+
+
+_SchemaVersion = Annotated[Literal[1], BeforeValidator(_integer_version)]
 
 
 class MechanicSourceRef(BaseModel):
@@ -84,7 +94,7 @@ class MechanicDeclaration(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal[1] = MECHANIC_DECLARATION_SCHEMA_VERSION
+    schema_version: _SchemaVersion = MECHANIC_DECLARATION_SCHEMA_VERSION
     mechanic_id: str = Field(pattern=r"^er:mechanic:[a-z0-9][a-z0-9._:-]*$")
     dataset_id: str = Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")
     release: str = Field(min_length=1)
@@ -122,6 +132,9 @@ class MechanicDeclaration(BaseModel):
                 raise ValueError(
                     f"published mechanic {self.mechanic_id} requires non-empty source_refs"
                 )
+            if any(not value.strip() for ref in self.source_refs
+                   for value in (ref.source_id, ref.locator, ref.revision)):
+                raise ValueError("published mechanic has blank source evidence")
             if self.evidence_level == "pending":
                 raise ValueError(
                     f"published mechanic {self.mechanic_id} cannot have evidence_level='pending'"
@@ -143,22 +156,25 @@ class MechanicDeclaration(BaseModel):
         return self
 
 
+def _records(data: bytes) -> Iterator[Any]:
+    raw = data.decode("utf-8").strip()
+    if raw.startswith("["):
+        yield from load_review_json(raw)
+    else:
+        for line in raw.splitlines():
+            if line.strip():
+                yield load_review_json(line)
+
+
 def load_mechanic_declarations(path: Path) -> list[MechanicDeclaration]:
     """Load and strictly validate JSONL or JSON array mechanic declarations."""
-    raw = path.read_text(encoding="utf-8").strip()
-    if not raw:
-        return []
-    records: list[Any]
-    if raw.startswith("["):
-        parsed = json.loads(raw)
-        if not isinstance(parsed, list):
-            raise ValueError("mechanic declaration JSON must be a list")
-        records = parsed
-    else:
-        records = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    return parse_mechanic_declarations(path.read_bytes())
+
+
+def parse_mechanic_declarations(data: bytes) -> list[MechanicDeclaration]:
     declarations: list[MechanicDeclaration] = []
     seen_keys: set[tuple[str, str]] = set()
-    for item in records:
+    for item in _records(data):
         decl = MechanicDeclaration.model_validate(item)
         key = (decl.dataset_id, decl.mechanic_id)
         if key in seen_keys:
@@ -284,7 +300,7 @@ class TutorialClaim(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal[1] = MECHANIC_DECLARATION_SCHEMA_VERSION
+    schema_version: _SchemaVersion = MECHANIC_DECLARATION_SCHEMA_VERSION
     claim_id: str = Field(min_length=1)
     dataset: str = Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")
     release: str = Field(min_length=1)
@@ -303,18 +319,24 @@ class TutorialClaim(BaseModel):
     param_corroboration: str | None = None
     notes: str | None = None
 
+    @model_validator(mode="after")
+    def require_approved_evidence(self) -> "TutorialClaim":
+        if self.review_status == "approved" and any(
+            not value.strip() for value in (self.claim_id, self.page_or_table, self.value, self.source_digest)
+        ):
+            raise ValueError("approved tutorial claim has blank evidence")
+        return self
+
 
 def load_tutorial_claims(path: Path) -> list[TutorialClaim]:
     """Load and strictly validate atomic tutorial claims from JSONL or JSON array."""
-    raw = path.read_text(encoding="utf-8").strip()
-    if not raw:
-        return []
-    records = json.loads(raw) if raw.startswith("[") else [json.loads(line) for line in raw.splitlines() if line.strip()]
-    if not isinstance(records, list):
-        raise ValueError("tutorial claims input must be a list or JSONL")
+    return parse_tutorial_claims(path.read_bytes())
+
+
+def parse_tutorial_claims(data: bytes) -> list[TutorialClaim]:
     claims: list[TutorialClaim] = []
     seen_ids: set[str] = set()
-    for item in records:
+    for item in _records(data):
         claim = TutorialClaim.model_validate(item)
         if claim.claim_id in seen_ids:
             raise ValueError(f"duplicate tutorial claim_id: {claim.claim_id}")
@@ -454,6 +476,8 @@ __all__ = [
     "declaration_to_dataset_diff_section",
     "declaration_to_entity_and_enrichment",
     "load_mechanic_declarations",
+    "parse_mechanic_declarations",
+    "parse_tutorial_claims",
     "load_published_mechanics_for_dataset",
     "load_tutorial_claims",
     "summarize_mechanic_declarations",

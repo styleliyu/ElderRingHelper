@@ -75,6 +75,24 @@ it("offers to add a guide from a single-library base page without changing the c
   expect(writes).not.toHaveBeenCalled();
 });
 
+it("keeps late image controls before the full-width replacement links in reading and tab order", async () => {
+  const host = document.createElement("main");
+  document.body.append(host);
+  const image = { url: "/media/entry-images/ei-1234567890abcdef/detail/10000.webp", width: 160, height: 160 };
+  const dispose = mountEntryDetailPage(host, {
+    api: { datasetId: base.dataset, iconSearch: vi.fn() } as unknown as ApiClient, entityId: base.entity_id,
+    initialDetail: { ...detail(base, [mod]), image: { thumbnail: image, detail: image } },
+    query: new URLSearchParams(), navigate: vi.fn(), currentUrl: () => location.href,
+    selectedDatasets: [base.dataset], similarAvailable: Promise.resolve(true),
+  });
+  try {
+    const tools = host.querySelector<HTMLElement>(".entry-tools")!;
+    await vi.waitFor(() => expect(tools.querySelector(".icon-trigger")).not.toBeNull());
+    expect(tools.lastElementChild?.classList.contains("entry-replacements")).toBe(true);
+    expect(tools.querySelector(".entry-replacements .entry-replacement__compare")).not.toBeNull();
+  } finally { dispose(); host.remove(); }
+});
+
 it("carries only the confirmed original configuration into a replacement comparison", async () => {
   const weapon = (level: number) => {
     const response = detail(base, [mod]);

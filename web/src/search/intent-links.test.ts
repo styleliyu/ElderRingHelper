@@ -7,7 +7,7 @@ import { SavedLibrary } from "../saved";
 import { intentLink } from "./intent-links";
 import { mountMultiSearchPage } from "./multi";
 import { createGroup, renderGroupPage } from "./multi-results";
-import { renderSearchResult } from "./page";
+import { mountSearchPage, renderSearchResult } from "./page";
 
 const person: PlayerSearchResult = {
   group_id: "person", entity_id: "er:npc:2", article_entity_id: "er:npc:1",
@@ -95,14 +95,48 @@ describe("verified intent sections", () => {
     }
   });
 
-  it.each([false, true])("preserves the selected libraries on place links (plain title %s)", async plain => {
+  it.each(["verified", "fuzzy", "weak", "degraded", "ordinary", "other library", "unscoped", "conflict"])(
+    "handles a role on an ambiguous place title (%s)", async variant => {
+      const api = new ApiClient({ mode: "fixture", datasetId: variant === "other library" ? "convergence" : "eldenring" });
+      const item = { ...grace, hit_channels: variant === "fuzzy" ? ["exact", "fuzzy"] : ["exact"] };
+      if (variant === "ordinary") delete item.intent_section;
+      const weak = variant === "weak";
+      vi.spyOn(api, "search").mockResolvedValue({
+        schema_version: "1", build_id: "test", status: "ambiguous",
+        facet_scope: variant === "unscoped" ? "unavailable" : "strong_matches",
+        query_conditions: { issues: variant === "conflict" ? ["conflicting roles"] : [] },
+        total: weak ? 0 : 1, weak_results: weak ? [item] : [],
+        groups: weak ? [] : [{ name: "location", total: 1, results: [item] }],
+        degraded_reason: variant === "degraded" ? "unavailable" : null,
+      });
+      const host = document.createElement("main");
+      document.body.append(host);
+      const stop = mountSearchPage(host, {
+        api, query: new URLSearchParams({ q: "亚坛高原赐福" }), navigate: vi.fn(),
+        currentUrl: () => "http://localhost/ui/#/search",
+      });
+      try {
+        await vi.waitFor(() => expect(host.querySelector(".result-link")).not.toBeNull());
+        const link = host.querySelector<HTMLAnchorElement>(".result-link")!;
+        expect(link.hash).toBe(entryHash(variant === "verified" ? grace.entity_id : grace.article_entity_id!));
+        expect(host.querySelectorAll(".result-intent-section")).toHaveLength(variant === "verified" ? 1 : 0);
+      } finally {
+        stop();
+        host.remove();
+      }
+    },
+  );
+
+  it.each([[false, false], [true, false], [false, true]])(
+    "preserves the selected libraries on place links (plain title %s, ambiguous %s)", async (plain, ambiguous) => {
     const ids = ["convergence", "eldenring"];
     const api = new ApiClient({ mode: "fixture" });
     vi.spyOn(api, "forDataset").mockImplementation(datasetId => {
       const local = new ApiClient({ mode: "fixture", datasetId });
       const result = plain ? plateau : datasetId === "eldenring" ? grace : { ...grace, intent_section: undefined };
       vi.spyOn(local, "search").mockResolvedValue({
-        schema_version: "1", build_id: "test", status: "ok", total: 1, weak_results: [],
+        schema_version: "1", build_id: "test", status: ambiguous ? "ambiguous" : "ok",
+        total: 1, weak_results: [], facet_scope: "strong_matches",
         groups: [{ name: "location", total: 1, results: [result] }],
       });
       return local;

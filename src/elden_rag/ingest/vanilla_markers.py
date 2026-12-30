@@ -50,6 +50,11 @@ def verify_vanilla_markers(markers: Iterable[dict], treasures: Iterable[dict],
         if not matches:
             rejected['no_original_position_match'] += 1
             continue
+        # The content builder expands this object into a pickup. Only the
+        # three coordinates above have been independently matched.
+        if any(set(row['position']) != {'x', 'y', 'z'} for row in matches):
+            rejected['unexpected_position_fields'] += 1
+            continue
         unique = {(r['map_id'], r['part'], tuple(sorted(r['position'].items()))) for r in matches}
         if len(unique) != 1:
             rejected['ambiguous_original_instance'] += 1

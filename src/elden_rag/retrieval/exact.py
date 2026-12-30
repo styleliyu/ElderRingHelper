@@ -16,9 +16,11 @@ from elden_rag.retrieval.base import (
     SearchRequest,
     coerce_request,
     content_scope_allows,
+    current_reader,
+    current_record,
 )
 from elden_rag.retrieval.fuzzy import FuzzyAliasIndex, FuzzySearchConfig
-from elden_rag.retrieval.name_terms import title_matches
+from elden_rag.retrieval.name_terms import current_alias, title_matches
 from elden_rag.retrieval.ranking import RankingConfig, load_ranking_config
 from elden_rag.retrieval.readers import ExactReader
 
@@ -190,6 +192,8 @@ class ExactRetriever:
             anchor_entity_ids = tuple(entity_id for entity_id in anchor_entity_ids if entity_id in allowed)
         scope_kwargs = {"allowed_entity_ids": allowed} if allowed is not None else {}
         self._fuzzy_diagnostics = self._empty_fuzzy_diagnostics()
+        if (allowed is not None and not allowed) or not current_reader(self.repository):
+            return ()
         aliases = list(
             self.repository.find_alias_matches(
                 request.normalized_query, limit=10000,
@@ -207,6 +211,7 @@ class ExactRetriever:
         aliases = [
             match for match in aliases
             if allowed is None or match["entity_id"] in allowed
+            if current_alias(self.repository, match)
             if (not request.entity_types or match["entity"].get("entity_type") in request.entity_types)
             and content_scope_allows(match["entity"].get("is_dlc"), request.content_scope)
         ]
@@ -214,7 +219,7 @@ class ExactRetriever:
         fragments = []
         if (not has_exact_match and not anchor_entity_ids and callable(name_finder)
                 and not getattr(self.repository, "is_mod_guide", False) and " " in request.normalized_query):
-            fragments = title_matches(request, name_finder, tuple(request.normalized_query.split()))
+            fragments = title_matches(request, name_finder, tuple(request.normalized_query.split()), repository=self.repository)
             aliases.extend(fragments)
         if allow_fuzzy and not fragments and not anchor_entity_ids and not has_exact_match and self.fuzzy_config.enabled:
             if self._fuzzy_index is None:
@@ -224,13 +229,6 @@ class ExactRetriever:
         grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
         seen_matches: set[tuple[str, str, str]] = set()
         for match in aliases:
-            entity = match["entity"]
-            if allowed is not None and match["entity_id"] not in allowed:
-                continue
-            if request.entity_types and entity["entity_type"] not in request.entity_types:
-                continue
-            if not content_scope_allows(entity.get("is_dlc"), request.content_scope):
-                continue
             key = (
                 str(match["entity_id"]),
                 str(match["alias_type"]),
@@ -249,7 +247,7 @@ class ExactRetriever:
                 if allowed is not None and entity_id not in allowed:
                     continue
                 entity = self.repository.get_entity(entity_id)
-                if entity is None:
+                if not current_record(self.repository, entity, entity_id):
                     continue
                 if request.entity_types and entity.get("entity_type") not in request.entity_types:
                     continue
@@ -306,6 +304,9 @@ class ExactRetriever:
                     else None
                 ),
             )
+            # Recheck after evidence reads, only for groups in the result window.
+            if not all(current_alias(self.repository, match) for match in matches):
+                continue
             matched_values = tuple(dict.fromkeys(str(match["alias"]) for match in matches))
             reasons = tuple(
                 self._match_reason(match) for match in matches
@@ -369,7 +370,7 @@ class ExactRetriever:
                     },
                 )
             )
-        return tuple(candidates)
+        return tuple(candidates) if current_reader(self.repository) else ()
 
     def _evidence_ids(
         self,
@@ -395,6 +396,8 @@ class ExactRetriever:
         public_only = bool(getattr(self.repository, "public_only", False))
         has_text = False
         for chunk in chunks:
+            if not chunk.get("evidence_id") or not current_record(self.repository, chunk, entity_id):
+                continue
             owners = chunk.get("entity_ids")
             if owners is not None and (not isinstance(owners, (list, tuple)) or entity_id not in owners):
                 continue
@@ -424,6 +427,17 @@ class ExactRetriever:
                     continue
                 if rank == 4:
                     public_summaries.append(chunk)
+            elif (rank == 4 and allow_local_descriptions and description and text.strip() == description
+                  and isinstance(owners, (tuple, list)) and tuple(owners) == (entity_id,)
+                  and self._normalise_name(str(chunk.get("title") or "")) in names
+                  and any(source.get("source_id") for source in chunk.get("sources") or ())
+                  and (chunk.get("content_type") == "item_description"
+                       or chunk.get("content_type") == "character_profile"
+                       and entity.get("entity_type") in ("character", "npc", "boss")
+                       and any(source.get("table") == "biography" for source in chunk["sources"]))):
+                # Some records keep the heading only in the title column.
+                # A linked mention or a sibling's similar body is insufficient.
+                rank = 3
             elif rank < 4 and chunk.get("content_type") in _NAMED_RECORDS:
                 # A prefix or suffix is also how another article mentions this one.
                 title = self._normalise_name(str(chunk.get("title") or ""))

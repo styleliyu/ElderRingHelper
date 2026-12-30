@@ -155,8 +155,15 @@ class VectorRetriever:
                 search_k=search_k,
                 evidence_limit=evidence_limit,
             )
-        except Exception:
-            store.close()
+        except BaseException as exc:
+            # The caller still owns the adapter and repository. The opened
+            # store transfers to the retriever only on a successful return.
+            try:
+                store.close()
+            except BaseException as cleanup:
+                if exc.__cause__ is not None:
+                    raise exc from BaseExceptionGroup("Vector open failures", [exc.__cause__, cleanup])
+                raise exc from cleanup
             raise
 
     def retrieve(self, request: SearchRequest | str, **kwargs: Any) -> tuple[Candidate, ...]:

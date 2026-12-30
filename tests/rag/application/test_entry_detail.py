@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
@@ -17,11 +17,410 @@ from elden_rag.application import (
     SearchService,
 )
 from elden_rag.domain.entry_detail import (
+    DetailContext,
+    DetailSectionKind,
     EvidenceItem,
     EvidenceRelatedEntity,
     EntryDetailRequest,
     WeaponSection,
 )
+
+
+def test_each_selectable_section_has_a_typed_not_applicable_result():
+    service = EntryDetailService(_response("item"))
+    assert set(get_args(DetailSectionKind)) == service._VALID_SECTION_KINDS
+    for kind in get_args(DetailSectionKind):
+        section = service._not_applicable_section(kind, DetailContext())
+        assert section.kind == kind and section.data is None
+        assert section.availability == "not_applicable"
+
+
+@pytest.mark.parametrize("public", [True, False])
+def test_explicit_enemy_and_quest_sections_on_unrelated_items_do_not_break_the_detail(public):
+    fake = _response("item", public_only=public)
+    fake.quest_enabled = True
+    detail = EntryDetailService(fake).get_detail(
+        EntryDetailRequest(entity_id="er:fixture:1", include=("enemy", "questline", "drops"))
+    )
+    assert [(s.kind, s.availability) for s in detail.sections] == [
+        ("enemy", "not_applicable"), ("questline", "not_applicable"), ("drops", "not_applicable"),
+    ]
+
+
+def test_narrow_enemy_request_does_not_hydrate_unrelated_chapters():
+    fake = _response("creature")
+    service = EntryDetailService(fake)
+    fake.repository.drops_for_creature = lambda _: pytest.fail("unexpected drop read")
+    fake.repository.enrichments_for_entity = lambda _: pytest.fail("unexpected biography read")
+    fake.repository.entities_for_chunk = lambda *a, **k: pytest.fail("unexpected evidence read")
+    req = EntryDetailRequest(entity_id="er:fixture:1", include=("enemy",))
+    section, = service.get_detail(req).sections
+    assert section.kind == "enemy" and section.availability == "no_data"
+
+
+def test_evidence_batches_even_repeated_and_unknown_owners_without_borrowing_an_alias():
+    fake = _response("item")
+    ids = ["101", "102", "101", "103", "102", "103"]
+    original = fake.get_entity("er:fixture:1")
+    original.evidence = [
+        {"evidence_id": str(i), "evidence_type": "chunk", "text": f"独立片段{i}",
+         "source_refs": [{"source_id": "local-source", "table": "GoodsName", "record_ids": [key]}]}
+        for i, key in enumerate(ids)
+    ]
+    fake.get_entity = lambda _: original
+    entity = {"entity_id": "er:goods:101", "entity_type": "item", "name_zh": "来源"}
+    fake.repository.get_entity = lambda key: entity if key == "er:goods:101" else None
+    request = EntryDetailRequest(entity_id="er:fixture:1", include=("evidence",))
+    expected = EntryDetailService(fake).get_detail(request)
+    batches = []
+
+    def many(keys):
+        batches.append(tuple(keys))
+        return {key: entity for key in batches[-1] if key == entity["entity_id"]}
+
+    fake.repository.get_entity = lambda _: pytest.fail("one lookup per evidence row")
+    fake.repository.get_entities_many = many
+    result = EntryDetailService(fake).get_detail(request)
+    assert result == expected
+    assert {row.owner_entity_id for row in result.sections[0].data.items} == {None, "er:goods:101"}
+    assert set(batches[0]) == {"er:goods:101", "er:goods:102", "er:goods:103"}
+    assert len(batches) <= 2 and len({key for batch in batches for key in batch}) == sum(map(len, batches))
+
+
+@pytest.mark.parametrize("change", [{"entity_id": "er:goods:102"}, {"entity_id": None}, {"build_id": "other"}])
+def test_batch_projection_discards_mismatched_rows_and_unrequested_owners(change):
+    fake = _response("item")
+    key = "er:goods:101"
+    other = "er:goods:102"
+    row = {"entity_id": key, "name_zh": "来源", "build_id": fake.build_id}
+    fake.repository.get_entities_many = lambda keys: {key: row | change, other: row | {"entity_id": other}}
+    fake.repository.get_entity = lambda _: pytest.fail("untrusted ID should not be looked up again")
+    assert EntryDetailService(fake)._entity_rows(fake.repository, [key]) == {}
+
+
+def _mod_weapon_pair():
+    primary, variant = "er:weapon:7", "er:weapon:8"
+    fake = _response("weapon", entity_id=primary)
+    read = fake.get_entity
+    base = read(primary).entity | {
+        "identity_id": "er:identity:entry:mod:weapon:7", "identity_primary": True,
+        "form_id": "affinity:standard", "build_id": fake.build_id,
+    }
+    members = {primary: base, variant: base | {
+        "entity_id": variant, "form_id": "affinity:heavy", "identity_primary": False,
+    }}
+    calls = []
+
+    def source(key):
+        result = read(key)
+        result.entity = members[key].copy()
+        return result
+
+    def ids(key):
+        calls.append(("ids", key))
+        return tuple(members)
+
+    def many(keys):
+        calls.append(("many", tuple(keys)))
+        return {key: members[key].copy() for key in keys if key in members}
+
+    fake.get_entity = source
+    fake.repository.identity_member_ids = ids
+    fake.repository.get_entities_many = many
+    fake.repository.detail_records_for_entity = lambda _: ()
+    return fake, primary, variant, calls
+
+
+def test_mod_affinity_redirect_reads_one_complete_group_per_request():
+    fake, primary, variant, calls = _mod_weapon_pair()
+    service = EntryDetailService(fake)
+    for number in (1, 2):
+        result = service.get_detail(EntryDetailRequest(entity_id=variant, include=("weapon",)))
+        assert result.entry.entity_id == primary
+        assert [item.entity_id for item in result.weapon_affinities.variants] == [primary, variant]
+        assert calls == [("ids", variant), ("many", (primary, variant))] * number
+
+
+@pytest.mark.parametrize("fault", [
+    {"identity_primary": True}, {"identity_primary": "0"}, {"entity_id": "er:weapon:99"},
+    {"build_id": "stale"}, {"identity_id": "er:identity:entry:other:weapon:7"},
+    {"entity_type": "shield"}, {"form_id": "affinity:standard"}, {"form_id": None},
+    {"form_id": "affinity:普通"}, {"form_id": "affinity: standard "},
+])
+def test_invalid_mod_member_cannot_supply_an_affinity_or_a_redirect(fault):
+    fake, primary, variant, _ = _mod_weapon_pair()
+    read = fake.repository.get_entities_many
+
+    def wrong(keys):
+        rows = read(keys)
+        if variant in rows:
+            rows[variant].update(fault)
+        return rows
+
+    fake.repository.get_entities_many = wrong
+    service = EntryDetailService(fake)
+    for requested in (primary, variant):
+        result = service.get_detail(requested)
+        assert result.entry.entity_id == requested
+        assert result.weapon_affinities is None
+
+
+@pytest.mark.parametrize("bad_id", ["er:weapon:fake", "er:weapon:²", "er:weapon:" + "9" * 4500],
+                         ids=["letters", "unicode", "oversized"])
+def test_bad_member_number_cannot_crash_the_article(bad_id):
+    fake, primary, variant, _ = _mod_weapon_pair()
+    fake.repository.identity_member_ids = lambda _: (primary, bad_id)
+    fake.repository.get_entities_many = lambda _: {
+        primary: fake.get_entity(primary).entity, bad_id: fake.get_entity(variant).entity | {"entity_id": bad_id},
+    }
+    result = EntryDetailService(fake).get_detail(primary)
+    assert result.entry.entity_id == primary and result.weapon_affinities is None
+
+
+@pytest.mark.parametrize("change", [
+    {"entity_id": "er:weapon:99"}, {"identity_primary": False}, {"build_id": "old"}, {"identity_id": "other"},
+])
+def test_affinity_redirect_revalidates_the_fetched_primary(change):
+    fake, primary, variant, _ = _mod_weapon_pair()
+    read = fake.get_entity
+
+    def changed(key):
+        result = read(key)
+        if key == primary:
+            result.entity.update(change)
+        return result
+
+    fake.get_entity = changed
+    result = EntryDetailService(fake).get_detail(variant)
+    assert result.entry.entity_id == variant
+    assert result.weapon_affinities is None
+
+
+@pytest.mark.parametrize(("values", "expected"), [
+    ([True, True], True), ([False, True], False), ([True, False], False), ([1], False), ([], False),
+])
+def test_skill_replacement_and_affinities_share_unambiguous_mechanical_evidence(values, expected):
+    fake, primary, _, _ = _mod_weapon_pair()
+    fake.repository.detail_records_for_entity = lambda _: [
+        {"computed": {"inputs": {"infusion_enabled": value}}} for value in values
+    ]
+    fake.repository.skills_for_weapon = lambda _: [{
+        "skill_entity_id": "er:skill:200", "name_zh": "试验", "is_replaceable": False,
+        "compatibility_category": "current_parameter_configuration",
+    }]
+    result = EntryDetailService(fake).get_detail(EntryDetailRequest(entity_id=primary, include=("skill",)))
+    assert result.sections[0].data.active_slot.is_replaceable is expected
+    assert (result.weapon_affinities.note is None) is expected
+
+
+@pytest.mark.parametrize(("scope", "change"), [
+    ("record", {"detail_kind": "shield"}), ("record", {"context": "invalid"}),
+    ("computed", {"detail_kind": "armor"}), ("computed", {"withdrawn": True}),
+    ("computed", {"member_id": "er:weapon:8"}), ("computed", {"unknown": True}),
+    ("inputs", {"entity_id": "er:weapon:8"}), ("inputs", {"context": "pve"}),
+    ("inputs", {"game_version": "old"}), ("inputs", {"build_id": "foreign"}),
+    ("inputs", {"withdrawn": True}), ("inputs", {"visibility": "public_only"}),
+    ("inputs", {"reviewed": False}), ("inputs", {"source_refs": [{"revoked": True}]}),
+    ("inputs", {"source_refs": [{"table": "EquipParamWeapon", "record_id": "8"}]}),
+])
+@pytest.mark.parametrize("enabled", [True, False])
+def test_unverified_infusion_cannot_establish_availability_or_skill_replacement(scope, change, enabled):
+    fake, primary, _, _ = _mod_weapon_pair()
+    inputs = {"infusion_enabled": enabled}
+    computed = {"inputs": inputs}
+    record = {"entity_id": primary, "detail_kind": "weapon", "game_version": "v1",
+              "context": "shared", "computed": computed}
+    {"record": record, "computed": computed, "inputs": inputs}[scope].update(change)
+    fake.repository.detail_records_for_entity = lambda _: [record]
+    fake.repository.skills_for_weapon = lambda _: [{
+        "skill_entity_id": "er:skill:200", "name_zh": "试验", "is_replaceable": False,
+        "compatibility_category": "current_parameter_configuration",
+    }]
+    result = EntryDetailService(fake).get_detail(EntryDetailRequest(entity_id=primary, include=("skill",)))
+    assert result.sections[0].data.active_slot.is_replaceable is False
+    assert "尚未确认" in (result.weapon_affinities.note or "")
+
+
+@pytest.mark.parametrize(("scope", "change"), [
+    ("member", {"revoked": True}), ("record", {"entity_id": "er:weapon:9"}),
+    ("record", {"build_id": "different"}), ("record", {"detail_kind": "shield"}),
+    ("record", {"game_version": "old"}), ("record", {"affinity": "keen"}),
+    ("record", {"upgrade_level": 2}), ("record", {"visibility": "public_only"}),
+    ("record", {"withdrawn": True}), ("computed", {"member_id": "er:weapon:9"}),
+    ("projection", {"context": "pvp"}), ("row", {"entity_id": "er:weapon:9"}),
+    ("row", {"member_id": "er:weapon:9"}), ("row", {"context": "pve"}),
+    ("row", {"game_version": "other"}), ("row", {"build_id": "old"}),
+    ("row", {"upgrade_level": 12.75}), ("row", {"upgrade_level": "12"}),
+    ("row", {"affinity": "keen"}), ("row", {"unknown": True}), ("row", {"revoked": True}),
+    ("member", {"display_allowed": False}), ("member", {"public_only": True}),
+    ("member", {"game_version": "old"}), ("record", {"source_refs": [{"withdrawn": True}]}),
+    ("record", {"source_refs": [{"game_version": "old"}]}),
+    ("row", {"display_allowed": False}), ("row", {"availability": "no_data"}),
+    ("row", {"equipment_type": "shield"}), ("row", {"not_applicable_fields": ["upgrade_level"]}),
+    ("row", {"attack_power": {"physical": True}}), ("row", {"attack_power": {"physical": "300"}}),
+    ("row", {"attack_power": {"physical": -10}}), ("row", {"attack_power": {"fire": float("inf")}}),
+    ("row", {"weight": True}), ("row", {"weight": -1}),
+    ("ref", {"record_id": "9"}), ("ref", {"game_version": "other"}), ("ref", {"withdrawn": True}),
+    ("ref", {"public_only": True}), ("ref", {"display_allowed": False}), ("ref", {"unknown": True}),
+    ("ref", {"revision": "other"}),
+    ("duplicate", {"weight": 300}), ("duplicate", {"affinity": "厚重"}), ("valid", {}),
+])
+def test_concrete_affinity_checks_each_coordinate_before_using_its_measurement(scope, change):
+    fake, primary, variant, _ = _mod_weapon_pair()
+    fake.repository.manifest["options"] = {"detail_game_version": "v1"}
+    ref = {"table": "EquipParamWeapon", "record_id": "8", "game_version": "v1"}
+    point = {"upgrade_level": 12, "affinity": None, "weight": 7, "source_refs": [ref]}
+    projection = {"schema_version": "p10-equipment-v1", "rows": [point]}
+    computed = {"equipment": projection}
+    record = {"entity_id": variant, "detail_kind": "weapon", "game_version": "v1",
+              "context": "shared", "computed": computed}
+    if scope == "member":
+        read = fake.repository.get_entities_many
+
+        def amended(keys):
+            members = read(keys)
+            members[variant].update(change)
+            return members
+
+        fake.repository.get_entities_many = amended
+    elif scope == "duplicate":
+        projection["rows"].append(point | change)
+    elif scope != "valid":
+        {"record": record, "computed": computed, "projection": projection, "row": point, "ref": ref}[scope].update(change)
+    fake.repository.detail_records_for_entity = lambda key: [{
+        "entity_id": primary, "game_version": "v1", "context": "shared",
+        "computed": {"equipment": {"schema_version": "p10-equipment-v1", "rows": [
+            {"upgrade_level": 12, "affinity": None, "weight": 3},
+        ]}},
+    }]
+    fake.repository.detail_records_for_entities = lambda ids: {variant: (record,)}
+    service = EntryDetailService(fake)
+
+    def selected(affinity):
+        result = service.get_detail(EntryDetailRequest(
+            entity_id=primary, include=("weapon",), affinity=affinity, upgrade_level=12, context="shared",
+        ))
+        return result.sections[0]
+
+    section = selected("heavy")
+    if scope == "valid":
+        assert [s.weight for s in section.data.stats] == [7]
+    else:
+        assert section.availability == "no_data" and section.data is None
+    assert [s.weight for s in selected(None).data.stats] == [3]
+
+
+@pytest.mark.parametrize(("levels", "primary", "changed"), [
+    ((0, 1), 0, {}), ((0, 2), 0, {}), ((1, 2), 0, {}), ((0, 1), 1, {}),
+    ((0, 1), 0, {"withdrawn": True}), ((0, 1), 0, {"build_id": "stale"}),
+    ((0, 1), 0, {"entity_id": "er:goods:9"}), ((0, 1), 0, {"upgrade_level": True}),
+])
+def test_reinforcement_requires_a_complete_chain_bound_to_the_base(levels, primary, changed):
+    keys = ("er:goods:7", "er:goods:8")
+    fake = _response("spirit_ash", entity_id=keys[0])
+    response = fake.get_entity(keys[0])
+    members = {key: response.entity | {
+        "entity_id": key, "identity_id": "er:identity:entry:mod:goods:7",
+        "identity_primary": index == primary, "form_id": f"reinforcement:{levels[index]}",
+    } for index, key in enumerate(keys)}
+    stats = {key: [{"entity_id": key, "upgrade_level": levels[index],
+                    "source_refs": response.entity["source_refs"]}] for index, key in enumerate(keys)}
+    stats[keys[1]][0].update(changed)
+    response.entity = members[keys[0]]
+    fake.get_entity = lambda _: response
+    fake.repository.identity_member_ids = lambda _: keys
+    fake.repository.get_entities_many = lambda ids: {k: members[k] for k in ids if k in members}
+    fake.repository.stats_for_entities = lambda _: stats
+    result = EntryDetailService(fake).get_detail(keys[0])
+    if not changed and levels == (0, 1) and primary == 0:
+        assert [item.entity_id for item in result.reinforcement.variants] == list(keys)
+    else:
+        assert result.reinforcement is None
+    assert result.entry.entity_id == keys[0]
+
+
+@pytest.mark.parametrize(("scope", "changed"), [
+    ("member", {"name_zh": "另一件"}), ("member", {"entity_type": "shield"}),
+    ("member", {"build_id": "stale"}), ("member", {"game_id": "Weapon:7"}),
+    ("member", {"source_refs": [{"revoked": True}]}), ("member", {"withdrawn": True}),
+    ("stat", {"entity_id": "er:weapon:9"}), ("stat", {"build_id": "stale"}),
+    ("stat", {"context": "pvp"}), ("stat", {"revoked": True}), ("valid", {}),
+])
+def test_same_name_comparisons_only_use_own_shared_parameters(scope, changed):
+    first, second = "er:weapon:7", "er:weapon:8"
+    fake = _response("weapon", entity_id=first)
+    response = fake.get_entity(first)
+    response.entity.update(game_id="Weapon:7", source_refs=[{"source_id": "convergence:weapons"}])
+    members = {first: response.entity, second: response.entity | {"entity_id": second, "game_id": "Weapon:8"}}
+    stats = {key: [{"entity_id": key, "weight": weight, "context": "shared"}]
+             for key, weight in ((first, 2), (second, 5))}
+    if scope == "member":
+        members[second].update(changed)
+    if scope == "stat":
+        stats[second][0].update(changed)
+    fake.get_entity = lambda _: response
+    fake.repository.same_named_entity_ids = lambda _: (first, second)
+    fake.repository.get_entities_many = lambda ids: {k: members[k] for k in ids if k in members}
+    fake.repository.stats_for_entities = lambda _: stats
+    result = EntryDetailService(fake).get_detail(first)
+    weights = {p.entity_id: p.hint.weight for p in result.same_name_configurations}
+    if scope == "valid":
+        assert weights == {first: 2, second: 5}
+    else:
+        assert weights.get(second) is None
+
+
+def test_mod_weapon_detail_reads_each_mechanical_record_once_and_rechecks_next_request():
+    key, second = "er:weapon:7", "er:weapon:8"
+    fake = _response("weapon", entity_id=key)
+    response = fake.get_entity(key)
+    primary = response.entity
+    primary.update(identity_id="er:identity:entry:mod:weapon:7", identity_primary=True)
+    primary["source_refs"][0]["source_id"] = "tht:weapons"
+    variant = primary | {"entity_id": second, "identity_primary": False, "form_id": "affinity:heavy"}
+    members = {key: primary, second: variant}
+    fake.get_entity = lambda _: response
+    fake.repository.identity_member_ids = lambda _: tuple(members)
+    fake.repository.same_named_entity_ids = lambda _: tuple(members)
+    fake.repository.get_entities_many = lambda ids: {k: members[k] for k in ids}
+    fake.repository.stats_for_entities = lambda ids: {k: () for k in ids}
+    reads = []
+    enabled = False
+
+    def records(eid):
+        reads.append(eid)
+        return [{"entity_id": eid, "computed": {"inputs": {"infusion_enabled": enabled}},
+                 "base": {"categories": {"weapon_type": 2 if eid == key else 5}}}]
+
+    fake.repository.detail_records_for_entity = records
+    service = EntryDetailService(fake)
+    before = service.get_detail(key)
+    assert [p.hint.weapon_type for p in before.same_name_configurations] == [2, 5]
+    assert before.weapon_affinities.note
+    assert reads == [key, second]
+    enabled = True
+    after = service.get_detail(key)
+    assert after.weapon_affinities.note != before.weapon_affinities.note
+    assert reads == [key, second] * 2
+
+
+@pytest.mark.parametrize("computed", [
+    [None], [{"inputs": None}], [{"inputs": {}}], [{"inputs": {"infusion_enabled": 1}}],
+    [{"inputs": {"infusion_enabled": b}} for b in (True, False)],
+])
+def test_mod_affinity_requires_an_unambiguous_boolean_to_announce_availability(computed):
+    fake = _response("weapon", entity_id="er:weapon:7")
+    primary = fake.get_entity("er:weapon:7").entity | {
+        "identity_id": "er:identity:entry:mod:weapon:7", "identity_primary": True,
+    }
+    variant = primary | {"entity_id": "er:weapon:8", "identity_primary": False, "form_id": "affinity:heavy"}
+    members = {value["entity_id"]: value for value in (primary, variant)}
+    fake.repository.identity_member_ids = lambda _: tuple(members)
+    fake.repository.get_entities_many = lambda _: members
+    fake.repository.detail_records_for_entity = lambda _: [{"computed": value} for value in computed]
+    data = EntryDetailService(fake)._weapon_affinities(primary)
+    assert data and data.note and "尚未确认" in data.note
+    assert tuple(v.entity_id for v in data.variants) == tuple(members)
 
 
 @pytest.mark.parametrize("public", [False, True])
@@ -389,6 +788,46 @@ def test_acquisition_public_record_provenance_uses_release_only() -> None:
     assert [source.source_id for source in item.source_refs] == ["release:fixture-release"]
     assert "private-source" not in item.model_dump_json()
     assert "private-revision" not in item.model_dump_json()
+
+
+def test_acquisition_label_cache_respects_reader_scope_and_transient_errors():
+    fake = _response("weapon")
+    details = EntryDetailService(fake)
+    calls = []
+
+    def find(name, limit):
+        calls.append(name)
+        if len(calls) == 1:
+            raise ValueError("temporary lookup failure")
+        if fake.repository.public_only:
+            return []
+        return [{"entity_type": "location", "name_zh": "外城"}]
+
+    fake.repository.find_entities_by_name = find
+    assert details._lookup_name_zh("Outer Town") is None
+    assert details._lookup_name_zh("Outer Town") == "外城"
+    assert details._lookup_name_zh("Outer Town") == "外城"
+    assert len(calls) == 2
+    fake.repository.public_only = True
+    assert details._lookup_name_zh("Outer Town") is None
+    fake.repository = _response("weapon", place_names={"Outer Town": "别城"}).repository
+    assert details._lookup_name_zh("Outer Town") == "别城"
+
+
+def test_geography_cache_rechecks_visibility_and_bound_reader(monkeypatch):
+    from elden_rag.application import entry_detail_service as module
+
+    fake = _response("weapon")
+    fake.repository.iter_entities = lambda: iter(["old"])
+    monkeypatch.setattr(module, "load_repository_geography_map", lambda _: {})
+    monkeypatch.setattr(module, "build_location_disambiguation", lambda rows, _: ({"1": rows[0]}, {}))
+    details = EntryDetailService(fake)
+    assert details._location_disambiguation() == ({"1": "old"}, {})
+    fake.repository.public_only = True
+    assert details._location_disambiguation() == ({}, {})
+    fake.repository = _response("weapon").repository
+    fake.repository.iter_entities = lambda: iter(["new"])
+    assert details._location_disambiguation() == ({"1": "new"}, {})
 
 
 @pytest.mark.parametrize("second_name", ["同名地点", None])

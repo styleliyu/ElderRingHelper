@@ -17,12 +17,48 @@ _EN = "|".join(map(re.escape, ENGLISH_STATUSES))
 _BUILDUP = r"(?:积累|累积|累计)(?:值|量)?"
 _STATUS = rf"(?:(?:{_CN})(?:\s*{_BUILDUP})?|(?:{_EN})(?:\s+build[ -]?up)?\b)"
 _ALL = rf"(?:异常(?:状态)?|状态异常){_BUILDUP}|status(?: effect)? build[ -]?up\b"
+_PROHIBITION = r"(?:不允许|不准|不许|不得|不可(?:以)?|严禁|禁止|拒绝|不希望)"
 _SHORT_ALL = re.compile(
-    r"(不带|没有|无|不含|不能有|不能带|不附带|不要带?|排除)(?:任何|任意)?(?:异常状态|状态异常|异常)(?:效果)?"
+    rf"(不带|没有|无|不含|不能有|不能带|不附带|不要带?|排除|{_PROHIBITION}(?:有|带有?)?)"
+    r"(?:任何|任意)?(?:异常状态|状态异常|异常)(?:效果)?"
     r"(?!的?(?:抗性|耐性|伤害|免疫|恢复|减免|积累|累积|累计))"
     r"(?=$|[，,；;。？！!?]|的|且|并|也|但)"
 )
 _LIST = rf"(?:{_CN})(?:\s*{_BUILDUP})?(?:\s*(?:、|和|与|及|以及|或(?:者)?)\s*(?:{_CN})(?:\s*{_BUILDUP})?){{0,6}}"
+_FRAME = r"(?:^|(?<=[，,；;（(])|但是?|也|同时|并且|且)"
+_REQUEST_FRAME = re.compile(
+    rf"({_FRAME})\s*(?:既要?|要|必须)(?=(?:有|带有?|附带|不能有|不带|不附带|没有)(?:{_CN}))"
+)
+_EITHER = re.compile(
+    rf"({_FRAME})\s*(?:有|带有?)?((?:{_CN})(?:\s*或者?\s*(?:{_CN})){{1,6}})"
+    r"\s*(?:都可以|均可|都行|就可以)(?=$|[\s，,。！？?；;）)]|的|且|并|但|也)"
+)
+_OPTIONAL = re.compile(
+    rf"{_FRAME}\s*(?:"
+    rf"(?:可以|允许|不要求|不强制|不介意)(?:不带有?|不附带|没有|不含有?)\s*{_LIST}|"
+    rf"(?:不介意|不强制|不一定要|不要求|允许|可以|不(?:用)?排除|(?<=但)能)(?:带有?|附带|有|含有?)\s*{_LIST}"
+    rf"|(?:带不带|有无|有|带有?|没有|不带有?)\s*{_LIST}\s*(?:均可|都可以|也可以|都行|也行|都无所谓)"
+    rf"|{_LIST}\s*(?:都|均)?(?:不限|可有可无|无所谓))"
+    r"(?=$|[\s，,。！？?；;）)]|的|且|并|但|也)(?:但是?)?"
+)
+_PREFERENCE = re.compile(
+    rf"(?:最好|尽量|优先)\s*(?:不带|没有|不要|带有?|附带|有|含有?)\s*(?:{_CN})"
+    rf"|{_PROHIBITION}(?:有|带有?|附带)\s*{_LIST}\s*(?:也可以|均可|都行)"
+)
+_QUANTIFIED = re.compile(
+    rf"(?P<items>{_LIST})\s*(?P<scope>全?都|均|一律|至少\s*[1一]\s*[项个种])\s*"
+    r"(?:(?P<positive>要有|有|不为[零0]|不等于[零0])|"
+    r"(?P<op>至少|至多|不高于|不超过|不低于|不大于|不小于|大于|小于|低于|高于|为|是|等于|[=<>])"
+    r"\s*(?P<amount>零|\d+))(?=$|[\s，,。！？?；;（）()]|的|且|并|也|但)"
+)
+_COUNT = re.compile(
+    rf"(?:{_CN})(?:\s*{_BUILDUP})?\s*(?:恰好|刚好|至多|最多|至少|仅有|只有)\s*"
+    r"(?:[0-9]+|[零一二两三四五六七八九十]+)\s*[项个种]"
+)
+_SHARED_VALUE = re.compile(
+    rf"(?P<items>{_LIST})\s*(?P<each>全?都|均|一律)?\s*(?:为|是|等于|=)\s*(?P<value>零|\d+(?:\.\d+)?)"
+    r"(?=$|[\s，,。！？?；;（）()]|的|且|并|也|但)"
+)
 _POST_NEGATIVE = re.compile(
     rf"(?P<items>{_LIST}|{_ALL})\s*(?:全?都|均|一律)?\s*"
     r"(?P<negative>不要|排除|不能有|不能带|不可以有|不带|不能附带|没有|为零)"
@@ -32,7 +68,8 @@ _SUBJECT = re.compile(rf"{_CN}|(?:{_EN})\b|{_ALL}", re.I)
 _PHRASE = re.compile(
     r"(?:(?P<exclude>(?:排除|不想要|不想带|不要|别(?=有|带|附带|含))(?:已知)?(?:会|能)?(?:附带|带|含|造成)?有?的?"
     r"|\b(?:excluding|exclude)(?:\s+those with)?(?:\s+any)?(?:\s+known)?\s+)"
-    r"|(?P<absent>没有|无|不能有|不可以有|不具有|不具备|没(?:附带|带|含)有?|"
+    rf"|(?P<absent>{_PROHIBITION}(?:会|能)?(?:附带|附加|带|含|造成|引发|施加|产生)?有?|"
+    rf"(?:不|非)(?=(?:{_CN}))|没有|无|不能有|不可以有|不具有|不具备|没(?:附带|带|含)有?|"
     r"不(?:会|能|可以)?(?:附带|附加|带|含|造成|引发|施加|产生)有?|(?:不|没)(?=自带|天生带|原生带)"
     r"|\b(?:without|no|zero|neither|(?:do|does)(?: not|n['’]t) (?:cause|inflict|have))\s+)"
     r"|(?P<present>(?<![自生不])(?:附带|带|含)有?|(?<![没不所带])有|(?:会|能)?(?:造成|施加|引发|产生)"
@@ -59,7 +96,7 @@ _TAIL = re.compile(
     r"|(?:and|or|but|nor|with|without|excluding|that|which|at|in|on|for)\b)", re.I,
 )
 _NEGATED = re.compile(
-    r"(?:不|并非|不是|未|不要|没|没有|无法|不能|不会|不想|无需|不需要|排除|除了|\bnot|\bnever|\bno)\s*$", re.I,
+    rf"(?:{_PROHIBITION}|不|并非|不是|未|不要|没|没有|无法|不能|不会|不想|无需|不需要|排除|除了|\bnot|\bnever|\bno)\s*$", re.I,
 )
 _UNRESOLVED = re.compile(
     r"\s*(?:、|和|与|及|以及|and\s+|nor\s+)\s*"
@@ -148,23 +185,68 @@ def status_constraints(text: str, *, named_weapon: bool) -> tuple[str, str]:
     """Return canonical phrases and a clarification for ambiguous negatives."""
     if not (_SUBJECT.search(text) or _SHORT_ALL.search(text)):
         return text, ""
-    text = re.sub(rf"有无(?=(?:自带|天生带)?(?:{_CN}))", "有", text)
-    text = _ZERO.sub(lambda m: "无异常积累" if m["all"] else m["field"] + "=0", text)
     result = []
     issue = ""
     previous = 0
     equipment = named_weapon or any(word in text for word in _TARGETS) or has_english_target(text, _TARGETS)
     if equipment:
+        # An explicitly optional buildup cannot become a hard positive (or
+        # negative) on another branch. Preferences need an actual sort policy.
+        if _PREFERENCE.search(text):
+            return text, _UNCLEAR
+        text = _EITHER.sub(r"\1有\2", text)
+        text = _OPTIONAL.sub(" ", text)
+        text = _REQUEST_FRAME.sub(r"\1", text)
         text = _SHORT_ALL.sub(r"\1异常积累", text)
+
+    text = re.sub(rf"有无(?=(?:自带|天生带)?(?:{_CN}))", "有", text)
+    if equipment:
+        def quantified(match: re.Match[str]) -> str:
+            nonlocal issue
+            fields = re.findall(_CN, match["items"])
+            if len(fields) < 2:
+                return match[0]
+            if ("或" in match["items"]
+                    or re.search(r"(?:带|有|无|含|不|不要|造成|排除|不是|并非|自带)\s*$", match.string[:match.start()])):
+                issue = _UNCLEAR
+                return match[0]
+            join = "或" if match["scope"].startswith("至少") else "且"
+            if match["positive"]:
+                bound = "大于0"
+            else:
+                op = "等于" if match["op"] in ("为", "是") else match["op"]
+                bound = op + ("0" if match["amount"] == "零" else match["amount"])
+            return "(" + join.join(_name(field) + "积累" + bound for field in fields) + ")"
+
+        # Resolve the quantifier before interpreting the last field's numerical value.
+        text = _QUANTIFIED.sub(quantified, text)
+        if _COUNT.search(text):
+            issue = _UNCLEAR
 
         def post_negative(match: re.Match[str]) -> str:
             nonlocal issue
+            if match.re is _SHARED_VALUE and not match["each"]:
+                if not re.search(r"、|和|与|及|或", match["items"]):
+                    return match[0]  # Single numeric comparisons belong to the ordinary parser.
+                if "或" in match["items"]:
+                    issue = _UNCLEAR
+                    return match[0]
             if re.search(r"(?:带|有|无|含|不|不要|造成|排除|不是|并非|自带)\s*$", match.string[:match.start()]):
                 issue = _UNCLEAR
                 return match[0]
+            if match.re is _SHARED_VALUE:
+                if match["value"] not in ("0", "零"):
+                    issue = _UNCLEAR
+                    return match[0]
+                return "不带" + match["items"]
             prefix = "排除" if match["negative"] in {"不要", "排除"} else "不带"
             return prefix + match["items"]
 
+        # Consume a shared zero before the single-field rewrite can detach
+        # the last status from its list (e.g. 出血和中毒积累均为0).
+        text = _SHARED_VALUE.sub(post_negative, text)
+    text = _ZERO.sub(lambda m: "无异常积累" if m["all"] else m["field"] + "=0", text)
+    if equipment:
         text = _POST_NEGATIVE.sub(post_negative, text)
     if equipment and _UNKNOWN.search(text):
         return text, _UNCLEAR

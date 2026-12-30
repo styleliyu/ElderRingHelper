@@ -5,6 +5,7 @@ from collections import Counter
 from contextlib import closing
 from dataclasses import asdict
 from hashlib import sha256
+from itertools import permutations
 import json
 import os
 from pathlib import Path
@@ -141,6 +142,32 @@ def test_conversion_disagreement_suppresses_only_that_grid(local, change):
     repo, _, _, _, _, anchor, save = local
     save([anchor, dict(anchor, id=2, **change)])
     assert {p.layer for p in pins.world_graces(repo)} == {"M00", "M10"}
+
+
+@pytest.mark.synthetic_contract
+@pytest.mark.parametrize("axis", ["X", "Y", "Z"])
+def test_grace_projection_checks_the_span_of_all_anchors_in_any_order(axis):
+    anchor = dict(dstAreaNo=60, dstGridXNo=42, dstGridZNo=37, srcPosX=0, srcPosY=0, srcPosZ=0,
+                  dstPosX=0, dstPosY=0, dstPosZ=0)
+    for delta, accepted in ((0.04, True), (0.08, False)):
+        points = [anchor | {"dstPos" + axis: offset} for offset in (0, -delta, delta)]
+        for order in permutations(points):
+            result = pins._project("er:place:1", (32, 7, 0), (0, 0, 0), list(order), ("1", "0", "0"), 0)
+            assert (result is not None) == accepted
+
+
+@pytest.mark.synthetic_contract
+@pytest.mark.parametrize(("axis", "grid", "edge", "sign"), [
+    ("X", 28, -128, 1), ("X", 68, 128, -1),
+    ("Z", 64, 128, -1), ("Z", 24, -128, 1),
+])
+def test_grace_projection_rejects_any_anchor_outside_the_canvas(axis, grid, edge, sign):
+    anchor = dict(dstAreaNo=60, dstGridXNo=42, dstGridZNo=37, srcPosX=0, srcPosY=0, srcPosZ=0,
+                  dstPosX=0, dstPosY=0, dstPosZ=0)
+    anchor["dstGrid" + axis + "No"] = grid
+    points = [anchor | {"dstPos" + axis: edge + sign * offset} for offset in (0.02, -0.02)]
+    for order in permutations(points):
+        assert pins._project("er:place:1", (32, 7, 0), (0, 0, 0), list(order), ("1", "0", "0"), 0) is None
 
 
 @pytest.mark.synthetic_contract

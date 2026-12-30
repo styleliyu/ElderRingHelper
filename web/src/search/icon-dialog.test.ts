@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiClient } from "../api/client";
+import { ApiClient, ApiClientError } from "../api/client";
+import { fixtureEntryDetail } from "../api/fixtures";
 import { entryHash } from "../router";
 import { encodeSelection, iconSearchButton, matchesImageHeader, squareCrop } from "./icon-dialog";
 import { mountSearchPage } from "./page";
@@ -40,6 +41,70 @@ it("uses only the source entity for similar icons and aborts on close", async ()
     dialog.dispatchEvent(new Event("close"));
     expect(search.mock.calls[0]![1].aborted).toBe(true);
   } finally { trigger.remove(); }
+});
+
+it.each(["foreign", "blank"])("does not send a similar icon from a %s source edition", mode => {
+  const source = fixtureEntryDetail("er:weapon:dark-moon-greatsword");
+  if (mode === "foreign") Object.assign(source, { dataset_id: "convergence" });
+  else source.build_id = " ";
+  const search = vi.fn();
+  const controller = new AbortController();
+  const trigger = iconSearchButton(search, "eldenring", () => ({ entity_id: source.entry.entity_id }), true,
+    controller.signal, { api: new ApiClient({ mode: "fixture" }), source });
+  document.body.append(trigger);
+  try {
+    trigger.click();
+    expect(search).not.toHaveBeenCalled();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  } finally { controller.abort(); trigger.remove(); }
+});
+
+it.each(["fetch", "body"])("discards a cancelled %s after switching away and back to the same library", async stage => {
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  let active: AbortSignal | undefined;
+  const api = new ApiClient({ fetcher: async (_, init) => {
+    active = init!.signal!;
+    const response = new Response(JSON.stringify({ dataset_id: "eldenring", build_id: "v1", cards: [] }));
+    if (stage === "fetch") await pending;
+    else {
+      const read = response.json.bind(response);
+      response.json = async () => { await pending; return read(); };
+    }
+    return response;
+  } });
+  const page = new AbortController();
+  const trigger = iconSearchButton(api.iconSearch.bind(api), "eldenring", () => ({ entity_id: "er:weapon:101" }),
+    true, page.signal, { api });
+  document.body.append(trigger);
+  try {
+    trigger.click();
+    const dialog = trigger.nextElementSibling as HTMLDialogElement;
+    await Promise.resolve();
+    api.setDataset("convergence");
+    api.setDataset("eldenring");
+    expect(active?.aborted).toBe(true);
+    finish();
+    await vi.waitFor(() => expect(dialog.querySelector('[aria-busy="true"]')).toBeNull());
+    expect(dialog.isConnected).toBe(false);
+    expect(dialog.textContent).not.toContain("重试");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  } finally { finish(); page.abort(); trigger.remove(); }
+});
+
+it("offers a retry after a real timeout and accepts a verified empty response", async () => {
+  const search = vi.fn().mockRejectedValueOnce(new ApiClientError("timeout", "timeout"))
+    .mockResolvedValueOnce({ dataset_id: "eldenring", build_id: "v1", cards: [] });
+  const trigger = iconSearchButton(search, "eldenring", () => ({ entity_id: "er:weapon:100" }), true);
+  document.body.append(trigger);
+  trigger.click();
+  const dialog = trigger.nextElementSibling as HTMLDialogElement;
+  try {
+    await vi.waitFor(() => expect(dialog.textContent).toContain("重试"));
+    dialog.querySelector<HTMLButtonElement>("[role=status] button")!.click();
+    await vi.waitFor(() => expect(dialog.textContent).toContain("没有找到足够相似的图标"));
+    expect(search.mock.calls.map(([body]) => body)).toEqual([{ entity_id: "er:weapon:100" }, { entity_id: "er:weapon:100" }]);
+  } finally { dialog.dispatchEvent(new Event("close")); trigger.remove(); }
 });
 
 it("refines a similar icon by text alone and cancels back to cached results without sending pixels", async () => {
@@ -326,6 +391,60 @@ describe("upload dialog lifetime", () => {
     } finally { view.remove(); }
   });
 
+  it.each([
+    { dataset_id: "eldenring" },
+    { dataset_id: "eldenring", build_id: "  " },
+    { dataset_id: "eldenring", build_id: 1 },
+    { dataset_id: "convergence", build_id: "base" },
+    { build_id: "base" },
+  ])("rejects an unverified empty crop response %j before saving it", async fields => {
+    const view = await setup();
+    try {
+      view.decode.mockResolvedValue(image(128));
+      view.search.mockResolvedValueOnce({ ...fields, cards: [] })
+        .mockResolvedValueOnce({ dataset_id: "eldenring", build_id: "base", cards: [] });
+      const { dialog, send } = view.open();
+      drop(dialog);
+      await vi.waitFor(() => expect(send.disabled).toBe(false));
+      dialog.querySelector<HTMLButtonElement>(".icon-crop-saved button")!.click();
+      send.click();
+      await vi.waitFor(() => expect(dialog.querySelector('[aria-busy="true"]')).toBeNull());
+      expect(dialog.textContent).toContain("图标检索暂不可用");
+      expect(dialog.textContent).not.toContain("没有找到足够相似");
+      const saved = dialog.querySelector(".icon-crop-saved [aria-pressed]")!;
+      expect(saved.textContent).toContain("未查");
+      dialog.querySelector<HTMLButtonElement>("[role=status] button")!.click();
+      await vi.waitFor(() => expect(saved.textContent).toContain("已查 · 无匹配"));
+      expect(view.search.mock.calls[1]![0]).toEqual(view.search.mock.calls[0]![0]);
+      expect(view.decode).toHaveBeenCalledOnce();
+    } finally { view.remove(); }
+  });
+
+  it("keeps the verified image fallback when an empty text refinement lacks its edition", async () => {
+    const view = await setup();
+    try {
+      view.decode.mockResolvedValue(image(128));
+      view.search.mockResolvedValueOnce({ dataset_id: "eldenring", build_id: "base", cards: [{
+        match: "strong", thumbnail: "/media/entry-images/thumb/1.webp",
+        entries: [{ id: "er:weapon:100", type: "weapon", name: "旧剑" }],
+      }] }).mockResolvedValueOnce({ dataset_id: "eldenring", cards: [] });
+      const { dialog, send } = view.open();
+      drop(dialog);
+      await vi.waitFor(() => expect(send.disabled).toBe(false));
+      send.click();
+      await vi.waitFor(() => expect(dialog.querySelector(".visual-card")).not.toBeNull());
+      const input = dialog.querySelector<HTMLInputElement>(".icon-query input")!;
+      input.value = "blade";
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+      await vi.waitFor(() => expect(dialog.querySelector('[aria-busy="true"]')).toBeNull());
+      expect(dialog.textContent).toContain("图标检索暂不可用");
+      expect(dialog.textContent).not.toContain("没有同时匹配");
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      expect(dialog.querySelector(".visual-card")?.textContent).toContain("旧剑");
+      expect(view.search).toHaveBeenCalledTimes(2);
+    } finally { view.remove(); }
+  });
+
   it.each(["pending", "changed"])("clears %s filters without resending, then accepts explicit confirmation", async mode => {
     const view = await setup();
     try {
@@ -350,6 +469,33 @@ describe("upload dialog lifetime", () => {
       expect(view.search).toHaveBeenCalledTimes(3);
       expect(view.search.mock.calls[2]?.[0]).toEqual(view.search.mock.calls[0]?.[0]);
     } finally { view.remove(); }
+  });
+
+  it.each([true, false])("ignores a late response to previous filters (success = %s)", async success => {
+    const view = await setup();
+    const page = new AbortController();
+    let scope = "one", finish!: () => void;
+    const trigger = iconSearchButton(view.api.iconSearch.bind(view.api), "eldenring", () => ({ scope }),
+      false, page.signal, { api: view.api });
+    document.body.append(trigger);
+    try {
+      view.decode.mockResolvedValue(image(128));
+      view.search.mockReturnValueOnce(new Promise((resolve, reject) => {
+        finish = () => success ? resolve({ dataset_id: "eldenring", build_id: "old", cards: [] }) : reject(new Error());
+      }));
+      trigger.click();
+      const dialog = trigger.nextElementSibling as HTMLDialogElement;
+      const send = dialog.querySelector<HTMLButtonElement>(".icon-editor > button")!;
+      drop(dialog);
+      await vi.waitFor(() => expect(send.disabled).toBe(false));
+      send.click();
+      scope = "two";
+      finish();
+      await vi.waitFor(() => expect(dialog.querySelector('[aria-busy="true"]')).toBeNull());
+      expect(dialog.textContent).not.toMatch(/重试|没有找到足够相似/);
+      expect(dialog.querySelector<HTMLElement>(".icon-query")?.hidden).toBe(true);
+      expect(view.search).toHaveBeenCalledOnce();
+    } finally { page.abort(); trigger.remove(); view.remove(); }
   });
 
   it("never submits a crop to a changed client even without page disposal", async () => {
@@ -842,7 +988,7 @@ describe("upload dialog lifetime", () => {
       const failed = image(), valid = image(160);
       view.decode.mockResolvedValueOnce(failed).mockResolvedValue(valid);
       view.drawImage.mockImplementationOnce(() => { throw new Error("preview failed"); });
-      view.search.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ dataset_id: "eldenring", cards: [] });
+      view.search.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ dataset_id: "eldenring", build_id: "base", cards: [] });
       const { dialog, canvas, send } = view.open();
       drop(dialog);
       await vi.waitFor(() => expect(dialog.textContent).toContain("无法读取图片"));

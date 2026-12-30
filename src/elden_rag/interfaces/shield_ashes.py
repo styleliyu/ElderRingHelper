@@ -8,13 +8,14 @@ from fastapi import FastAPI, HTTPException, Query, Request, Response
 
 from elden_rag.application.shield_ashes import ShieldAshes, read_shield_ashes
 from elden_rag.application.weapon_effects import UnknownWeaponEntry
+from elden_rag.interfaces.reader_locks import bind_reader
 from elden_rag.interfaces.weapon_effects import _affinity_snapshot
 from elden_rag.storage.shield_ashes import ShieldAshReader
 from elden_rag.storage.weapon_matrix import AFFINITIES
 
 
 def install_shield_ashes(app: FastAPI, project_root: Path) -> None:
-    reader = ShieldAshReader(project_root)
+    reader = bind_reader(app, ShieldAshReader(project_root))
 
     @app.get("/v1/entries/{entity_id}/shield-ashes", response_model=ShieldAshes)
     def shield_ashes(
@@ -23,14 +24,14 @@ def install_shield_ashes(app: FastAPI, project_root: Path) -> None:
     ) -> ShieldAshes:
         response.headers["Cache-Control"] = "private, no-store"
         params = request.query_params
-        if (affinity not in AFFINITIES or len(params.multi_items()) != 2
-                or params.get("upgrade_level") != str(upgrade_level)):
+        if (affinity not in AFFINITIES or params.get("affinity") != affinity
+                or len(params.multi_items()) != 2 or params.get("upgrade_level") != str(upgrade_level)):
             raise HTTPException(422, "无效的盾牌配置")
         try:
             snapshot = _affinity_snapshot(request, response, entity_id)
             catalog, repository, *_ = snapshot
             result = read_shield_ashes(
-                catalog, repository, reader, entity_id=entity_id, affinity=affinity, level=upgrade_level,
+                catalog, repository, reader(request), entity_id=entity_id, affinity=affinity, level=upgrade_level,
                 dataset_id=request.app.state.dataset_id, permitted=True,
             )
             if snapshot != _affinity_snapshot(request, response, entity_id):

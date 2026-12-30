@@ -1,5 +1,5 @@
 import { button as makeButton, element } from "../dom";
-import type { ApiClient } from "../api/client";
+import { ApiClientError, type ApiClient } from "../api/client";
 import type { EntryDetailResponse } from "../api/types";
 import { displayEntryNames, t } from "../i18n";
 import { entryHash } from "../router";
@@ -785,7 +785,10 @@ export function iconSearchButton(
   trigger.setAttribute("aria-haspopup", "dialog");
   trigger.setAttribute("aria-expanded", "false");
   let closeCurrent: (() => void) | undefined;
-  const unavailable = () => pageSignal?.aborted || (options?.api.datasetId && options.api.datasetId !== dataset);
+  const source = similar ? options?.source : undefined;
+  const unavailable = () => pageSignal?.aborted || (options?.api.datasetId && options.api.datasetId !== dataset)
+    || (source && (typeof source.build_id !== "string" || !source.build_id.trim()
+      || ("dataset_id" in source && source.dataset_id !== dataset)));
   trigger.onclick = () => {
     if (unavailable()) return;
     closeCurrent?.();
@@ -799,9 +802,8 @@ export function iconSearchButton(
     trigger.setAttribute("aria-expanded", "true");
     const lookup = options ? createIconLookup({
       root: options.api, ids: [dataset], client: () => options.api, href: (_, id) => entryHash(id),
-      known: similar ? options.source : undefined,
+      known: source,
     }) : undefined;
-    const source = similar ? options?.source : undefined;
     if (source?.entry && lookup) {
       const name = displayEntryNames(source.entry.name_zh ?? "", source.entry.name_en).primary;
       const check = confirmObject({ owner: dataset, build: source.build_id, id: source.entry.entity_id,
@@ -882,6 +884,17 @@ export function iconSearchButton(
       filter.panel.hidden = false;
       const active = controller = new AbortController();
       const current = () => !active.signal.aborted && dialog.isConnected;
+      const discard = (error?: unknown) => {
+        if (!current()) return true;
+        if (unavailable() || (error instanceof ApiClientError && error.kind === "timeout" && error.code === "dataset_changed")) {
+          dismiss();
+        } else if (review && scope !== undefined && scope !== JSON.stringify(request())) {
+          clear();
+          lookup?.resetScope();
+          review.clear();
+        } else return false;
+        return true;
+      };
       progress.textContent = t("正在匹配图标…", "Matching icons…");
       results.setAttribute("aria-busy", "true");
       if (!similar && !refining) revealIconMatches(filter.panel);
@@ -906,7 +919,8 @@ export function iconSearchButton(
             const book = (await options.api.datasets?.(active.signal))?.datasets.find(b => b.id === dataset && b.available);
             if (!book?.capabilities?.indexed_icon_sources?.includes(dataset)) throw new Error();
             await selected.verify(active.signal);
-            if (!current() || !selected.current()) return;
+            if (!current()) return;
+            if (!selected.current()) throw new Error();
             payload = { reference: selected.reference };
           }
         }
@@ -918,16 +932,9 @@ export function iconSearchButton(
         }
         if (unavailable()) return dismiss();
         const response = cached?.data ?? (refining && !query && original ? original : await search<VisualResponse>(payload, active.signal));
-        if (!current()) return;
-        if (unavailable()) return dismiss();
-        if (review && scope !== JSON.stringify(request())) {
-          clear();
-          lookup?.resetScope();
-          review.clear();
-          return;
-        }
+        if (discard()) return;
         if (response.dataset_id !== dataset || !Array.isArray(response.cards)
-          || (response.cards.length && (typeof response.build_id !== "string" || !response.build_id.trim()))
+          || typeof response.build_id !== "string" || !response.build_id.trim()
           || (source && response.build_id !== source.build_id) || (selected && !selected.current())) throw new Error();
         const matches = source ? withoutSource(response, source.entry.entity_id) : response;
         const next = element("div");
@@ -945,17 +952,16 @@ export function iconSearchButton(
         progress.replaceChildren();
         results.replaceChildren(...next.childNodes);
         review?.remember(results, response, query, original);
-      } catch {
-        if (!current()) return;
-        if (unavailable()) return dismiss();
+      } catch (error) {
+        if (discard(error)) return;
         const retry = button(t("重试", "Retry"));
         retry.onclick = () => { if (current()) void run(); };
-        const error = selected && !selected.primary
+        const message = selected && !selected.primary
           ? t("暂时无法核对此款式，可返回词条切换主图。", "Cannot verify this appearance. Try the primary icon.")
           : t("图标检索暂不可用，请稍后重试。", "Icon search is temporarily unavailable.");
         const retained = results.childElementCount
           ? t("已保留上次结果。", " Previous results are still shown.") : "";
-        progress.replaceChildren(error + retained + " ", retry);
+        progress.replaceChildren(message + retained + " ", retry);
       } finally {
         if (current()) {
           results.setAttribute("aria-busy", "false");

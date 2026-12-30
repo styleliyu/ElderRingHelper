@@ -14,21 +14,25 @@ import argparse
 from contextlib import closing
 from datetime import datetime, timezone
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import sqlite3
 from tempfile import TemporaryDirectory
 
+from elden_rag.evaluation.atlas_release import regular
+from elden_rag.evaluation.player_coverage import sha256
 from elden_rag.evaluation.wiki_inventory import ROOT, inventory
 
 
 def write_report(registry: Path, run: str) -> dict:
-    if not re.fullmatch("[a-z0-9][a-z0-9_-]{0,63}", run):
+    if not re.fullmatch("[a-z0-9][a-z0-9_-]{0,63}", run) or PureWindowsPath(run).is_reserved():
         raise ValueError("invalid_run")
     base = ROOT / "artifacts/rag/wiki-inventory"
     target = base / run
     if base.resolve() != base or target.is_symlink() or target.exists() or registry.resolve().is_relative_to(base):
         raise ValueError("unsafe_output")
+    registry = regular(registry.absolute())
+    registry_digest = sha256(registry)
     base.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=base, prefix=".audit-") as staging:
         folder = Path(staging) / "report"
@@ -36,11 +40,14 @@ def write_report(registry: Path, run: str) -> dict:
         with closing(sqlite3.connect(folder / "evidence.sqlite3")) as db, db:
             db.execute("PRAGMA temp_store=MEMORY")
             summary, batch = inventory(registry, db)
+        summary["registry_sha256"] = registry_digest
         summary["generated_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         for name, data in (("summary", summary), ("first-batch", batch)):
             with (folder / f"{name}.json").open("x", encoding="utf-8") as stream:
                 json.dump(data, stream, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
                 stream.write("\n")
+        if sha256(regular(registry)) != registry_digest:
+            raise ValueError("registry_changed")
         folder.rename(target)
     return summary["totals"]
 

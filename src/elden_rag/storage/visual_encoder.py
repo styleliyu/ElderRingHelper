@@ -24,6 +24,11 @@ class EncoderBinding:
     table: VisualFile | None = None
     layout: VisualFile | None = None
 
+    def check_current(self) -> None:
+        for file in (self.model, self.tokens, self.table, self.layout):
+            if file is not None:
+                file.check_current()
+
 
 def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     obj = dict(pairs)

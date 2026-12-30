@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from elden_rag.application.catalog import CatalogFilters, CatalogQuery, CatalogService
 from elden_rag.application.entry_chapters import displayable_record
 from elden_rag.application.search_facets import _shared_catalog, search_catalog_members, search_facets
-from elden_rag.domain.scope import ScopeCapability, ScopeResolution
+from elden_rag.domain.scope import ContentScope, ScopeCapability, ScopeResolution
 from elden_rag.domain.search import API_SCHEMA_VERSION
 from elden_rag.retrieval.base import SearchRequest, content_scope_allows, normalize_query
 from elden_rag.retrieval.described_places import PlaceDescription
@@ -29,15 +29,23 @@ def _unsupported(filters: CatalogFilters) -> bool:
 
 
 def _titles(
-    catalog: CatalogService, query: str, *, all_terms: bool, sort: str = "name_asc",
-    exact_names: tuple[str, ...] = (),
-) -> list[tuple[int, dict[str, Any]]]:
+    catalog: CatalogService, query: str | None, *, all_terms: bool, sort: str = "name_asc",
+    exact_names: tuple[str, ...] = (), scope: ContentScope = "all", count_types: list[str] | None = None,
+) -> tuple[list[tuple[int, dict[str, Any]]], int | None]:
+    """Count the whole visible type inventory while matching names in the requested scope."""
+    if query is None and not count_types:
+        return [], None
     exact = {normalize_query(name) for name in exact_names}
-    key = normalize_query(query)
+    key = normalize_query(query or "")
     terms = key.split() if all_terms else [key]
     matches = []
+    type_total = 0
     for row in catalog.names_for_browse(sort):
         if not displayable_record(row) or listed_article(catalog, row["id"]) != row["id"]:
+            continue
+        if count_types and _selected(row, count_types):
+            type_total += 1
+        if query is None or not content_scope_allows(row.get("dlc"), scope):
             continue
         names = [normalize_query(name) for name in (row["name"], row["name_en"]) if name]
         if exact and exact.isdisjoint(names):
@@ -46,7 +54,7 @@ def _titles(
             continue
         rank = 0 if key in names else 1 if any(name.startswith(key) for name in names) else 2
         matches.append((rank, row))
-    return matches
+    return matches, type_total if count_types else None
 
 
 def _selected(row: dict[str, Any], types: list[str]) -> bool:
@@ -65,8 +73,8 @@ def title_terms_only(dataset_id: str, request: CatalogQuery | SearchBody) -> boo
 
 
 def _needs_private_index(request: CatalogFilters) -> bool:
-    # These readers have no subsequent SearchService pass to prove the
-    # conditions from a separate, authorized structured source.
+    # These fallback routes run after the full app failed release verification.
+    # A verified catalogue alone cannot re-authorize an equipment query.
     return bool(request.weapon_types or request.armor_slots or request.effects or request.numeric_conditions)
 
 
@@ -74,7 +82,7 @@ def public_game_members(catalog: CatalogService, request: CatalogQuery) -> froze
     """Filter members after text has been matched separately on visible names or media."""
     if request.query.strip():
         raise ValueError("请先按公开名称匹配关键词。")
-    if _shared_catalog(catalog, public=True, repository=None) and _needs_private_index(request):
+    if _needs_private_index(request):
         return frozenset()
     return frozenset(
         member for member in search_catalog_members(catalog, request, public=True)
@@ -88,7 +96,8 @@ def _browse_names(
     aliases: dict[str, str | None] = {}
     ids: Iterable[str]
     if request.require_all_terms and request.query.strip():
-        return frozenset(row["id"] for _, row in _titles(catalog, request.query, all_terms=True)), aliases
+        rows, _ = _titles(catalog, request.query, all_terms=True)
+        return frozenset(row["id"] for _, row in rows), aliases
     if request.name_only and request.query.strip():
         aliases = catalog._name_matches(request.query, public_places=True)
         ids = aliases.keys()
@@ -101,14 +110,13 @@ def _browse_names(
 
 def browse_game_titles(catalog: CatalogService, request: CatalogQuery) -> dict[str, Any]:
     """Keep title selection, pagination and counts on the same public catalogue."""
-    if not _shared_catalog(catalog, public=True, repository=None):
-        ids = _browse_names(catalog, request)[0] if request.require_all_terms and request.query.strip() else None
-        return catalog.browse(request, title_ids=ids, public_places=True)
     if _needs_private_index(request):
         return {
             **public_catalog_counts({"total": 0}), "build_id": catalog.build_id,
             "offset": request.offset, "limit": request.limit, "type_unfiltered_total": None, "items": [],
         }
+    if not _shared_catalog(catalog, public=True, repository=None):
+        return browse_titles(catalog, request)
     base, aliases = _browse_names(catalog, request)
     selected = request.model_copy(update={"query": "", "require_all_terms": False})
     ids = base
@@ -143,14 +151,13 @@ def search_game_titles(
         **body.catalog_filters.model_dump(), types=body.entity_types,
         scope=resolved.effective_scope, query=body.query,
     ).model_copy(update={"query": ""})
-    shared = _shared_catalog(catalog, public=True, repository=None)
-    unavailable = bool(body.filters.model_dump(exclude_defaults=True) or shared and _needs_private_index(selected))
-    rows = [] if unavailable else _titles(catalog, body.query, all_terms=True)
+    if not _shared_catalog(catalog, public=True, repository=None):
+        return search_titles(catalog, body, build_id=build_id, dataset_id=dataset_id, resolved=resolved, scope=scope)
+    unavailable = bool(body.filters.model_dump(exclude_defaults=True) or _needs_private_index(selected))
+    rows, _ = _titles(catalog, None if unavailable else body.query, all_terms=True)
     base = frozenset(row["id"] for _, row in rows)
     members = public_game_members(catalog, selected) if base else frozenset()
-    eligible = base & members if shared else frozenset(
-        article for member in members if (article := listed_article(catalog, member)) in base
-    )
+    eligible = base & members
     result = _title_page(
         catalog, body, [(rank, row) for rank, row in rows if row["id"] in eligible],
         build_id, dataset_id, resolved, scope,
@@ -172,17 +179,11 @@ def search_game_titles(
 
 
 def browse_titles(catalog: CatalogService, request: CatalogQuery) -> dict[str, Any]:
-    rows = [] if _unsupported(request) else _titles(
-        catalog, request.query, all_terms=request.require_all_terms, sort=request.sort,
-        exact_names=tuple(request.exact_names),
+    rows, type_total = _titles(
+        catalog, None if _unsupported(request) else request.query, all_terms=request.require_all_terms,
+        sort=request.sort, exact_names=tuple(request.exact_names), scope=request.scope, count_types=request.types,
     )
     selected = [row for _, row in rows if _selected(row, request.types)]
-    type_total = None
-    if request.types:
-        type_total = sum(
-            _selected(row, request.types) for row in catalog.names_for_browse("name_asc")
-            if displayable_record(row) and listed_article(catalog, row["id"]) == row["id"]
-        )
     return {
         **public_catalog_counts(catalog.summary()),
         "build_id": catalog.build_id, "offset": request.offset, "limit": request.limit,
@@ -197,7 +198,10 @@ def search_titles(
 ) -> PlayerSearchResponse:
     # A private condition must never silently become a successful title match.
     supported = not (_unsupported(body.catalog_filters) or body.filters.model_dump(exclude_defaults=True))
-    rows = _titles(catalog, body.query, all_terms=body.require_all_terms) if supported and body.query.strip() else []
+    rows, _ = _titles(
+        catalog, body.query if supported and body.query.strip() else None, all_terms=body.require_all_terms,
+        scope=resolved.effective_scope,
+    )
     return _title_page(catalog, body, rows, build_id, dataset_id, resolved, scope)
 
 
